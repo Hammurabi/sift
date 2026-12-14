@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Value};
-use std::{net::SocketAddr, path::Path, sync::Arc, thread};
+use std::{io::Write, net::SocketAddr, path::Path, sync::Arc, thread};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const HOME: &str = include_str!("index.html");
@@ -20,6 +20,7 @@ fn header(req: &Request, name: &'static str) -> Option<String> {
 }
 
 fn send(req: Request, status: u16, content_type: &str, body: String) {
+    let mut frame = Vec::with_capacity(body.len() + 768);
     let mut resp = Response::from_data(body.into_bytes()).with_status_code(status);
     for (k,v) in [
         ("Content-Type",content_type),("Cache-Control","no-store"),
@@ -28,7 +29,13 @@ fn send(req: Request, status: u16, content_type: &str, body: String) {
     ] {
         resp.add_header(Header::from_bytes(k.as_bytes(),v.as_bytes()).unwrap());
     }
-    let _ = req.respond(resp);
+    // Encode the complete response before writing to the socket. This keeps
+    // headers and small results in one write on persistent connections.
+    if resp.raw_print(&mut frame, req.http_version().clone(), req.headers(),
+                      req.method() == &Method::Head, None).is_ok() {
+        let mut writer = req.into_writer();
+        let _ = writer.write_all(&frame).and_then(|_| writer.flush());
+    }
 }
 
 fn route(store: &Store, req: &mut Request, path: &str, params: &str) -> Result<Value> {
@@ -58,6 +65,7 @@ fn route(store: &Store, req: &mut Request, path: &str, params: &str) -> Result<V
                 "limit" => s.limit = v.parse()?,
                 "offset" => s.offset = v.parse()?,
                 "lexical" => s.lexical = v.parse()?,
+                "explore" => s.explore = v.parse()?,
                 _ => {}
             }
         }

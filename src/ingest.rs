@@ -3,7 +3,7 @@
 //! so a malformed file can leave earlier, valid records already committed.
 
 use std::collections::BinaryHeap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,7 +26,7 @@ const MAX_EXPANDED: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Args, Debug)]
 pub struct Import {
-    /// Local JSON Lines or WET archive, optionally gzip-compressed.
+    /// Local JSON Lines or WET archive, optionally gzip-compressed. Use - for stdin.
     pub path: PathBuf,
     #[arg(long, default_value = "auto", value_parser = ["auto", "wet", "jsonl"])]
     pub format: String,
@@ -36,6 +36,11 @@ pub struct Import {
     /// Maximum eligible documents submitted to the index, including duplicates.
     #[arg(long, default_value_t = 1_000_000)]
     pub limit: u64,
+    /// Remove the local WET source only after a complete, error-free import.
+    /// Limits, blocked or skipped conversions, and incomplete reads keep it.
+    /// This is opt-in and never applies to stdin or JSON Lines.
+    #[arg(long)]
+    pub discard_wet: bool,
 }
 
 #[derive(Args, Debug)]
@@ -70,6 +75,9 @@ struct Stats {
     stop: &'static str,
     sources: Vec<String>,
     archive_bytes_reserved: u64,
+    archive_retries: u32,
+    discarded_wet: bool,
+    non_wet_records: u64,
 }
 
 struct Sink<'a> {
@@ -160,7 +168,20 @@ impl<'a> Sink<'a> {
                 .take(200)
                 .collect();
         }
-        self.bytes += doc.text.len() + doc.title.len() + doc.description.len() + doc.url.len();
+        // JSONL may carry a link graph. Limit the retained allocation as well
+        // as the item count, including when the input array is extremely long.
+        doc.links.truncate(256);
+        let mut link_bytes = 0;
+        doc.links.retain(|link| {
+            if link.is_empty() || link.len() > 8192 || link_bytes + link.len() > MAX_HEADER {
+                return false;
+            }
+            link_bytes += link.len();
+            true
+        });
+        doc.links.shrink_to_fit();
+        self.bytes += doc.text.len() + doc.title.len() + doc.description.len()
+            + doc.url.len() + link_bytes + doc.links.len() * std::mem::size_of::<String>();
         self.pending.push(doc);
         self.stats.submitted += 1;
         if self.stats.submitted >= self.limit {
@@ -201,6 +222,7 @@ fn line<R: BufRead>(reader: &mut R, scratch: &mut Vec<u8>, limit: usize) -> Resu
 #[derive(Default)]
 struct WetHeader {
     conversion: bool,
+    info: bool,
     url: String,
     language: String,
     time: String,
@@ -236,7 +258,10 @@ fn header<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> Result<Option<WetHeader>>
                 );
                 length = Some(val.parse::<usize>().context("invalid Content-Length")?);
             }
-            "warc-type" => h.conversion = val.eq_ignore_ascii_case("conversion"),
+            "warc-type" => {
+                h.conversion = val.eq_ignore_ascii_case("conversion");
+                h.info = val.eq_ignore_ascii_case("warcinfo");
+            }
             "warc-target-uri" => h.url = val.to_owned(),
             "warc-date" => h.time = val.to_owned(),
             "warc-identified-content-language" => h.language = val.to_owned(),
@@ -280,6 +305,8 @@ fn wet_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
         let Some(bytes) = body(&mut r, &h)? else {
             if h.conversion {
                 out.stats.oversized += 1;
+            } else if !h.info {
+                out.stats.non_wet_records += 1;
             }
             continue;
         };
@@ -365,9 +392,30 @@ fn process<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result
     out.flush()
 }
 
+fn pipe<R: Read>(mut input: R, wet: bool, out: &mut Sink<'_>) -> Result<()> {
+    // A pipe can deliver the two gzip magic bytes in separate reads.
+    let mut prefix = Vec::with_capacity(2);
+    input.by_ref().take(2).read_to_end(&mut prefix)?;
+    let gzip = prefix.as_slice() == b"\x1f\x8b";
+    process(io::Cursor::new(prefix).chain(input), gzip, wet, out)
+}
+
+fn same_source(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return false;
+        }
+    }
+    after.is_file()
+        && before.len() == after.len()
+        && before.modified().is_ok_and(|t| Some(t) == after.modified().ok())
+        && before.created().ok() == after.created().ok()
+}
+
 pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
     let mut out = Sink::new(store, opts.tier.as_deref(), opts.limit)?;
-    let file = File::open(&opts.path).with_context(|| format!("open {}", opts.path.display()))?;
     let name = opts.path.to_string_lossy().to_ascii_lowercase();
     let suffix = name.strip_suffix(".gz").unwrap_or(&name);
     let wet = match opts.format.as_str() {
@@ -377,8 +425,32 @@ pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
         _ => anyhow::bail!("expected format auto, wet or jsonl"),
     };
     out.stats.sources.push(opts.path.display().to_string());
-    process(file, name.ends_with(".gz"), wet, &mut out)
+    ensure!(!opts.discard_wet || (wet && name != "-"),
+        "--discard-wet requires a local WET file");
+    if name == "-" {
+        pipe(io::stdin().lock(), wet, &mut out).context("import stdin")?;
+        return out.finish();
+    }
+    if opts.discard_wet {
+        ensure!(fs::symlink_metadata(&opts.path)?.is_file(),
+            "--discard-wet requires a regular file, not a symlink");
+    }
+    let file = File::open(&opts.path).with_context(|| format!("open {}", opts.path.display()))?;
+    let before = file.metadata()?;
+    process(&file, name.ends_with(".gz"), wet, &mut out)
         .with_context(|| format!("import {}", opts.path.display()))?;
+    // process() has flushed the final batch. A limit hit exactly on the last
+    // record still stops before verified EOF, so it must retain the file.
+    let s = &out.stats;
+    if opts.discard_wet && s.stop.is_empty() && s.submitted > 0 && s.rejected == 0
+        && s.oversized == 0 && s.blocked == 0 && s.non_wet_records == 0 && s.full == 0
+    {
+        ensure!(same_source(&before, &fs::symlink_metadata(&opts.path)?),
+            "WET input changed during import; source retained");
+        drop(file);
+        fs::remove_file(&opts.path).context("import committed but WET removal failed")?;
+        out.stats.discarded_wet = true;
+    }
     out.finish()
 }
 
@@ -438,28 +510,68 @@ fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<S
     Ok(paths)
 }
 
-fn fetch(client: &Client, path: &str, remaining: u64) -> Result<Option<(impl Read, u64)>> {
+// Never shorten a server-requested delay. If it exceeds the wait budget,
+// return the error and let a later invocation resume.
+fn retry_delay(status: u16, attempt: u32, header: Option<&str>, clock: i64) -> Result<Duration> {
+    ensure!(matches!(status, 429 | 503) && attempt < 3,
+        "archive HTTP {status} after {} request(s)", attempt + 1);
+    let wait = match header.map(str::trim) {
+        Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u64>().context("Retry-After too large")?
+        }
+        Some(s) => chrono::DateTime::parse_from_rfc2822(s)
+            .map(|date| date.timestamp().saturating_sub(clock).max(0) as u64)
+            .unwrap_or_default(),
+        None => 0,
+    };
+    ensure!(wait <= 120, "archive HTTP {status}: Retry-After {wait}s exceeds wait budget");
+    Ok(Duration::from_secs(wait.max(2 << attempt)))
+}
+
+fn fetch(client: &Client, path: &str, budget: u64, stats: &mut Stats)
+    -> Result<Option<io::Take<reqwest::blocking::Response>>>
+{
     ensure!(
         path == MANIFEST || valid_path(path),
         "path outside pinned archive"
     );
-    let response = client
-        .get(format!("https://data.commoncrawl.org/{path}"))
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .send()?;
-    ensure!(
-        response.status() == reqwest::StatusCode::OK,
-        "archive HTTP {}",
-        response.status()
-    );
-    let len = response
-        .content_length()
-        .context("archive object has no Content-Length")?;
-    ensure!(len > 0, "empty archive response");
-    if len > remaining {
-        return Ok(None);
+    let mut attempt = 0;
+    loop {
+        let remaining = budget.saturating_sub(stats.archive_bytes_reserved);
+        if remaining == 0 {
+            return Ok(None);
+        }
+        let response = client
+            .get(format!("https://data.commoncrawl.org/{path}"))
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()?;
+        let status = response.status();
+        if status == reqwest::StatusCode::OK {
+            let len = response
+                .content_length()
+                .context("archive object has no Content-Length")?;
+            ensure!(len > 0, "empty archive response");
+            if len > remaining {
+                return Ok(None);
+            }
+            stats.archive_bytes_reserved += len;
+            return Ok(Some(response.take(len)));
+        }
+        let after = response.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|h| h.to_str().ok());
+        let delay = retry_delay(status.as_u16(), attempt, after, now())?;
+        // Never consume error payloads. Reserve declared bytes anyway and
+        // budget one read buffer for an error without a declared length.
+        let charge = response.content_length().unwrap_or(64 * 1024);
+        drop(response);
+        stats.archive_bytes_reserved += charge.min(remaining);
+        if charge >= remaining {
+            return Ok(None);
+        }
+        stats.archive_retries += 1;
+        attempt += 1;
+        std::thread::sleep(delay);
     }
-    Ok(Some((response.take(len), len)))
 }
 
 pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
@@ -481,8 +593,8 @@ pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600))
         .build()?;
-    let (raw, len) = fetch(&client, MANIFEST, budget)?.context("manifest exceeds input budget")?;
-    out.stats.archive_bytes_reserved += len;
+    let raw = fetch(&client, MANIFEST, budget, &mut out.stats)?
+        .context("manifest exceeds input budget")?;
     let paths = sample(
         BufReader::new(MultiGzDecoder::new(raw)),
         opts.files as usize,
@@ -498,11 +610,10 @@ pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
             break;
         }
         std::thread::sleep(Duration::from_secs(2));
-        let Some((raw, length)) = fetch(&client, &path, remaining)? else {
+        let Some(raw) = fetch(&client, &path, budget, &mut out.stats)? else {
             out.stats.stop = "input budget";
             break;
         };
-        out.stats.archive_bytes_reserved += length;
         out.stats.sources.push(path.clone());
         process(raw, true, true, &mut out).with_context(|| format!("decode {path}"))?;
     }
@@ -535,7 +646,73 @@ mod tests {
             format: "auto".into(),
             tier: None,
             limit: 100,
+            discard_wet: false,
         }
+    }
+
+    #[test]
+    fn retries_are_finite_and_respect_server_backoff() -> Result<()> {
+        for (i, seconds) in [2, 4, 8].into_iter().enumerate() {
+            assert_eq!(retry_delay(503, i as u32, None, 0)?.as_secs(), seconds);
+        }
+        assert_eq!(retry_delay(429, 0, Some("23"), 0)?.as_secs(), 23);
+        let date = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let clock = epoch("2015-10-21T07:27:31Z");
+        assert_eq!(retry_delay(429, 1, Some(date), clock)?.as_secs(), 29);
+        assert!(retry_delay(503, 3, None, 0).is_err());
+        assert!(retry_delay(403, 0, None, 0).is_err());
+        assert!(retry_delay(429, 0, Some("121"), 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn discard_is_explicit_and_requires_verified_eof() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path(), None)?;
+        let path = tmp.path().join("local.wet.gz");
+        let mut args = opts(path.clone());
+        let valid = member("conversion", "one", b"An archived observation.")?;
+        fs::write(&path, &valid)?;
+        assert_eq!(import(&mut store, &args)?["discarded_wet"], false);
+        assert!(path.exists());
+        args.discard_wet = true;
+        args.limit = 1;
+        assert_eq!(import(&mut store, &args)?["stop"], "limit");
+        assert!(path.exists());
+        args.limit = 10;
+        fs::write(&path, &valid[..valid.len() - 4])?;
+        assert!(import(&mut store, &args).is_err());
+        assert!(path.exists());
+        let mut rejected = valid.clone();
+        rejected.extend(member("conversion", "bad", &[0xff])?);
+        fs::write(&path, rejected)?;
+        assert_eq!(import(&mut store, &args)?["discarded_wet"], false);
+        assert!(path.exists());
+        fs::write(&path, valid)?;
+        assert_eq!(import(&mut store, &args)?["discarded_wet"], true);
+        assert!(!path.exists());
+        args.path = PathBuf::from("-");
+        args.format = "wet".to_owned();
+        assert!(import(&mut store, &args).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_accepts_raw_and_compressed_wet_and_bounds_json_links() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path(), None)?;
+        let compressed = member("conversion", "a", b"Compressed input")?;
+        let other = member("conversion", "b", b"Raw input")?;
+        let mut out = Sink::new(&mut store, None, 100)?;
+        pipe(compressed.as_slice(), true, &mut out)?;
+        pipe(MultiGzDecoder::new(other.as_slice()), true, &mut out)?;
+        assert_eq!(out.stats.indexed, 2);
+        let links = vec!["https://example.org/test"; 1024];
+        let row = serde_json::json!({"url":"https://example.org/c", "text":"Links", "links":links});
+        let data = serde_json::to_vec(&row)?;
+        json_stream(data.as_slice(), &mut out)?;
+        assert_eq!(out.pending[0].links.len(), 256);
+        Ok(())
     }
 
     #[test]

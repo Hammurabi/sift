@@ -28,6 +28,7 @@ pub struct Search {
     pub site: String,
     pub vector: Option<Vec<f32>>,
     pub lexical: bool,
+    pub explore: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -323,6 +324,8 @@ impl Parser<'_> {
 struct Candidate {
     id: i64,
     quality: f64,
+    seo: f64,
+    pagerank: f64,
     timestamp: i64,
     bm25: f64,
     lexical_rank: usize,
@@ -330,20 +333,50 @@ struct Candidate {
     score: f64,
 }
 
+// An existing contentless FTS cannot be rebuilt from clipped display text.
+// Match weights to the actual column order, including unmodified v0.1 stores.
+fn layout(db: &Connection) -> Result<(&'static str, &'static str, &'static str)> {
+    let mut stmt = db.prepare_cached(
+        "SELECT name,EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='ranks')
+         FROM pragma_table_info('fts') WHERE cid=0",
+    )?;
+    let (first, has_ranks): (String, bool) =
+        stmt.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let weights = match first.as_str() {
+        "body" => "bm25(1.0,5.0,0.4)",
+        "title" => "bm25(5.0,1.0,0.4)",
+        _ => bail!("unsupported FTS column order"),
+    };
+    let (join, signals) = if has_ranks {
+        (
+            "LEFT JOIN ranks r ON r.id=d.id",
+            "coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)",
+        )
+    } else {
+        ("", "0.0,0.0")
+    };
+    Ok((weights, join, signals))
+}
+
 fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Vec<Candidate>> {
-    let mut by_id = BTreeMap::new();
+    let (weights, join, signals) = layout(db)?;
+    let mut results = Vec::new();
     let browse = plan.expression.is_empty() && vector.is_none();
     if browse || !plan.expression.is_empty() {
         let (query, order) = if browse {
             (
-                "SELECT d.id,d.quality,d.timestamp,0.0 FROM docs d WHERE 1",
+                format!(
+                    "SELECT d.id,d.quality,d.timestamp,0.0,{signals} FROM docs d {join} WHERE 1"
+                ),
                 "d.timestamp DESC,d.id",
             )
         } else {
             (
-                "SELECT d.id,d.quality,d.timestamp,-fts.rank FROM fts \
-              JOIN docs d ON d.id=fts.rowid WHERE fts MATCH ? \
-              AND rank MATCH 'bm25(5.0,1.0,0.4)'",
+                format!(
+                    "SELECT d.id,d.quality,d.timestamp,-fts.rank,{signals} FROM fts \
+                     JOIN docs d ON d.id=fts.rowid {join} WHERE fts MATCH ? \
+                     AND fts.rank MATCH '{weights}'"
+                ),
                 "fts.rank",
             )
         };
@@ -362,19 +395,24 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
                 quality: row.get(1)?,
                 timestamp: row.get(2)?,
                 bm25: row.get(3)?,
-                lexical_rank: by_id.len() + 1,
+                seo: row.get::<_, f64>(4)?.clamp(0.0, 1.0),
+                pagerank: row.get::<_, f64>(5)?.clamp(0.0, 1.0),
+                lexical_rank: results.len() + 1,
                 ..Candidate::default()
             };
-            by_id.insert(id, item);
+            results.push(item);
         }
     }
 
     let mut semantic_hits = 0;
     if let Some(v) = vector {
+        // Only hybrid retrieval needs an index to fuse duplicate hits by ID.
+        let mut by_id: BTreeMap<i64, usize> =
+            results.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
         // Metadata restrictions are repeated for semantic-only matches. An
         // explicit Boolean/field/phrase query may never admit a nonlexical hit.
         let sql = format!(
-            "SELECT quality,timestamp FROM docs d WHERE d.id=?{}",
+            "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?{}",
             plan.filters
         );
         let mut meta = db.prepare_cached(&sql)?;
@@ -384,26 +422,30 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
             if !similarity.is_finite() || similarity <= 0.0 {
                 continue;
             }
-            let item = match by_id.entry(id) {
-                Entry::Occupied(existing) => existing.into_mut(),
+            let index = match by_id.entry(id) {
+                Entry::Occupied(existing) => *existing.get(),
                 Entry::Vacant(_) if plan.structured => continue,
                 Entry::Vacant(slot) => {
                     args[0] = Sql::Integer(id);
                     let mut rows = meta.query(params_from_iter(args.iter()))?;
                     let Some(row) = rows.next()? else { continue };
-                    slot.insert(Candidate {
+                    let index = results.len();
+                    results.push(Candidate {
                         id,
                         quality: row.get(0)?,
                         timestamp: row.get(1)?,
+                        seo: row.get::<_, f64>(2)?.clamp(0.0, 1.0),
+                        pagerank: row.get::<_, f64>(3)?.clamp(0.0, 1.0),
                         ..Candidate::default()
-                    })
+                    });
+                    slot.insert(index);
+                    index
                 }
             };
             semantic_hits += 1;
-            item.vector_rank = semantic_hits;
+            results[index].vector_rank = semantic_hits;
         }
     }
-    let mut results = by_id.into_values().collect::<Vec<_>>();
     let now = store::now();
     let rrf = |rank: usize| {
         if rank == 0 {
@@ -415,7 +457,11 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
     for item in &mut results {
         let age = now.saturating_sub(item.timestamp).max(0) as f64;
         let fresh = 1.0 / (1.0 + age / (30.0 * 86400.0));
-        let boost = 1.0 + 0.08 * item.quality.clamp(0.0, 1.0) + 0.04 * fresh;
+        let boost = 1.0
+            + 0.08 * item.quality.clamp(0.0, 1.0)
+            + 0.04 * fresh
+            + 0.03 * item.seo
+            + 0.05 * item.pagerank;
         item.score = if browse {
             1.0 / item.lexical_rank as f64
         } else if semantic_hits > 0 {
@@ -424,8 +470,18 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
             item.bm25 * boost
         };
     }
-    results.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
     Ok(results)
+}
+
+// Evaluate every score in the fixed candidate window. The suffix never needs
+// ordering, but it still counts for pagination and the semantic indicator.
+fn order_prefix(items: &mut [Candidate], end: usize) {
+    let cmp = |a: &Candidate, b: &Candidate| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id));
+    let count = end.min(items.len());
+    if count < items.len() {
+        items.select_nth_unstable_by(count, cmp);
+    }
+    items[..count].sort_unstable_by(cmp);
 }
 
 // Display retained text verbatim, never synthesize evidence for an omitted
@@ -478,6 +534,8 @@ struct Hit {
     tier: String,
     timestamp: i64,
     score: f64,
+    seo: f64,
+    pagerank: f64,
     snippet: String,
 }
 
@@ -502,10 +560,42 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<H
             tier: r.get(3)?,
             timestamp: item.timestamp,
             score: item.score,
+            seo: item.seo,
+            pagerank: item.pagerank,
             snippet: excerpt(&text, terms),
         });
     }
     Ok(output)
+}
+
+// The first result stays pinned. Convert the requested source indices to
+// destinations, then apply the permutation without copying snippet strings.
+fn diversify(query: &str, hits: &mut [Hit]) -> Result<()> {
+    let views: Vec<_> = hits
+        .iter()
+        .map(|h| (h.title.as_str(), h.snippet.as_str(), h.url.as_str()))
+        .collect();
+    let order = crate::explore::order(query, &views);
+    ensure!(
+        order.len() == hits.len() && order.first() == Some(&0),
+        "invalid exploration order"
+    );
+    let mut dest = vec![usize::MAX; hits.len()];
+    for (to, from) in order.into_iter().enumerate() {
+        ensure!(
+            from < hits.len() && dest[from] == usize::MAX,
+            "invalid exploration index"
+        );
+        dest[from] = to;
+    }
+    for i in 0..hits.len() {
+        while dest[i] != i {
+            let j = dest[i];
+            hits.swap(i, j);
+            dest.swap(i, j);
+        }
+    }
+    Ok(())
 }
 
 pub fn search(db: &Connection, options: &Search) -> Result<Value> {
@@ -551,9 +641,14 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     } else {
         None
     };
-    let ranked = candidates(db, &plan, v)?;
-    let begin = if rerank { 0 } else { options.offset };
-    let end = (options.offset + limit).max(if rerank { RERANK } else { 0 });
+    let mut ranked = candidates(db, &plan, v)?;
+    // Process a consistent prefix on every page that intersects it, even if
+    // the caller requests just one result at a time.
+    let explore = options.explore && options.offset < RERANK && !prompt.is_empty();
+    let reorder = rerank || explore;
+    let begin = if reorder { 0 } else { options.offset };
+    let end = (options.offset + limit).max(if reorder { RERANK } else { 0 });
+    order_prefix(&mut ranked, end);
     let window = &ranked[begin.min(ranked.len())..end.min(ranked.len())];
     let mut anchors = plan.terms.clone();
     anchors.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -585,6 +680,10 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         }
     }
 
+    if explore && hits.len() > 1 {
+        let n = hits.len().min(RERANK);
+        diversify(&prompt, &mut hits[..n])?;
+    }
     let more = ranked.len() > options.offset + limit;
     let mut visible = Vec::with_capacity(limit);
     // Inference can be slow. Drop pages withdrawn or replaced while the
@@ -601,7 +700,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "window_limited": more && options.offset + limit > MAX_OFFSET,
         "candidates": ranked.len(),
         "semantic": ranked.iter().any(|c| c.vector_rank > 0),
-        "reranked": reranked, "warnings": warnings,
+        "reranked": reranked, "explore": options.explore, "warnings": warnings,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
     }))
 }
@@ -645,6 +744,118 @@ mod tests {
             q: q.to_string(),
             lexical: true,
             ..Search::default()
+        }
+    }
+
+    // Construct both on-disk layouts without relying on a writer migration.
+    fn fixture(body_first: bool) -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        let fields = if body_first {
+            "body,title,url"
+        } else {
+            "title,body,url"
+        };
+        db.execute_batch(&format!(
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY, title TEXT, description TEXT,
+                url TEXT, quality REAL DEFAULT 0, timestamp INTEGER DEFAULT 4000000000,
+                body BLOB DEFAULT X'', lang TEXT DEFAULT 'en', tier TEXT DEFAULT 'compact');
+             CREATE VIRTUAL TABLE fts USING fts5({fields},content='',contentless_delete=1);
+             INSERT INTO docs(id,title,description,url) VALUES
+                (1,'guide','lithium cells','https://example.org/a'),
+                (2,'lithium','guide cells','https://example.org/b');
+             INSERT INTO fts(rowid,title,body,url) SELECT id,title,description,url FROM docs;"
+        ))?;
+        Ok(db)
+    }
+
+    #[test]
+    fn legacy_and_body_first_have_identical_weights_and_hits() -> Result<()> {
+        let old = fixture(false)?;
+        let new = fixture(true)?;
+        new.execute_batch("CREATE TABLE ranks(id INTEGER PRIMARY KEY,seo REAL,pagerank REAL)")?;
+        for q in ["lithium", "intitle:lithium", "inurl:example", "\"lithium cells\""] {
+            let a = search(&old, &lexical(q))?;
+            let b = search(&new, &lexical(q))?;
+            assert_eq!(a["results"], b["results"]);
+            assert!(!a["results"].as_array().unwrap().is_empty());
+        }
+        let result = search(&old, &lexical("lithium"))?;
+        assert_eq!(result["results"][0]["id"], 2);
+        assert_eq!(result["results"][0]["seo"], 0.0);
+        assert_eq!(result["results"][0]["pagerank"], 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn rank_signals_break_ties_within_a_bounded_boost() -> Result<()> {
+        let db = fixture(true)?;
+        db.execute_batch("CREATE TABLE ranks(id INTEGER PRIMARY KEY,seo REAL,pagerank REAL)")?;
+        let first = search(&db, &lexical("cells"))?;
+        assert_eq!(first["results"][0]["id"], 1);
+        let base = first["results"][0]["score"].as_f64().unwrap();
+        db.execute_batch("INSERT INTO ranks(id,seo,pagerank) VALUES(2,0.75,1.0)")?;
+        let promoted = search(&db, &lexical("cells"))?;
+        let top = &promoted["results"][0];
+        assert_eq!(top["id"], 2);
+        assert_eq!(top["seo"], 0.75);
+        assert_eq!(top["pagerank"], 1.0);
+        let score = top["score"].as_f64().unwrap();
+        assert!(base < score && score <= base * 1.08);
+        assert_eq!(promoted["results"][1]["seo"], 0.0);
+        assert_eq!(promoted["explore"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn explore_preserves_the_first_hit_and_page_boundaries() -> Result<()> {
+        let db = fixture(true)?;
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM ids WHERE i<35)
+             INSERT INTO docs(id,title,description,url)
+             SELECT i,'guide','cells sample','https://lab.example/'||i FROM ids;
+             INSERT INTO fts(rowid,title,body,url) SELECT id,title,description,url FROM docs WHERE id>=3;",
+        )?;
+        let mut opts = lexical("cells");
+        opts.limit = 35;
+        let normal = search(&db, &opts)?;
+        opts.explore = true;
+        let full = search(&db, &opts)?;
+        let rows = full["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 35);
+        assert_eq!(full["explore"], true);
+        assert_eq!(rows[0], normal["results"][0]);
+        assert_eq!(&rows[30..], &normal["results"].as_array().unwrap()[30..]);
+        opts.limit = 7;
+        for offset in (0..35).step_by(7) {
+            opts.offset = offset;
+            let page = search(&db, &opts)?;
+            assert_eq!(page["candidates"], 35);
+            assert_eq!(page["has_more"], offset + 7 < 35);
+            assert_eq!(
+                page["results"].as_array().unwrap().as_slice(),
+                &rows[offset..offset + 7]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selected_prefix_matches_full_order_across_ties() {
+        let mut items: Vec<_> = (1..=WINDOW as i64)
+            .rev()
+            .map(|id| Candidate {
+                id,
+                score: (id % 17) as f64,
+                ..Candidate::default()
+            })
+            .collect();
+        let mut expected: Vec<_> = items.iter().map(|c| c.id).collect();
+        expected.sort_by_key(|&id| (-(id % 17), id));
+        for n in [1, 10, RERANK, 100, 999, WINDOW - 1, WINDOW] {
+            order_prefix(&mut items, n);
+            let got: Vec<_> = items[..n].iter().map(|c| c.id).collect();
+            assert_eq!(got.as_slice(), &expected[..n]);
+            assert_eq!(items.len(), WINDOW);
         }
     }
 

@@ -30,6 +30,9 @@ jobs:
         run: python -I tests/http.py ${{ matrix.binary }}
       - name: Measure the public fixture
         run: python -I tools/benchmark.py ${{ matrix.binary }}
+      - name: Measure pinned CPU and persistent HTTP throughput
+        if: runner.os == 'Linux'
+        run: python -I tools/transport.py ${{ matrix.binary }}
       - name: Keep the tested executable
         uses: actions/upload-artifact@v5
         with:

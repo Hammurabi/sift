@@ -4,6 +4,8 @@
 *.sqlite*
 *.db-*
 *.wet.gz
+*.wet
+*.warc
 *.warc.gz
 *.part
 *.log

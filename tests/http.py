@@ -58,6 +58,21 @@ def main():
             assert b"SIFT" in request("/")
             assert request("/api/stats")["documents"] == 6
             assert request("/api/search?q=solar&limit=1")["has_more"]
+            explored = request("/api/search?q=solar&explore=true")
+            assert explored["explore"] and "pagerank" in explored["results"][0]
+            assert 0 <= explored["results"][0]["seo"] <= 1
+            assert request("/api/search", {"q":"solar","explore":True})["explore"]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                begin = time.perf_counter()
+                for _ in range(64):
+                    conn.request("POST", "/api/search", json.dumps({"q":"solar"}),
+                                 {"Content-Type":"application/json"})
+                    response = conn.getresponse()
+                    assert response.status == 200 and len(json.load(response)["results"]) >= 2
+                print("Repeated HTTP mean ms", round((time.perf_counter()-begin)*1000/64,3))
+            finally:
+                conn.close()
             assert request("/api/search", {"q": "الطاقة", "lang": "ar"})["results"][0]["lang"] == "ar"
             assert "solar" in request("/api/suggest?q=sol")["suggestions"]
             request("/api/search?q=solar", status=403, Host="untrusted.example")

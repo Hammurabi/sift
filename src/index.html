@@ -57,7 +57,6 @@ svg{display:block}
 .brand svg{width:100%}
 .brand .mark{color:var(--accent)}
 .box{width:var(--column);position:relative;min-width:0;z-index:2}
-#form{position:relative}
 .search{padding:9px 9px 9px 22px;border-radius:20px;background:var(--paper);display:flex;align-items:center;gap:13px;box-shadow:var(--shadow);border:1px solid var(--outline);transition:box-shadow .16s,border-color .16s}
 .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--wash),var(--shadow)}
 .search>.icon{width:24px;height:24px;color:var(--muted)}
@@ -66,7 +65,25 @@ input::placeholder{color:var(--muted);opacity:.9}
 .search .action{height:46px;min-width:58px;border-radius:12px}
 .clear{flex:none;width:32px;height:32px;border-radius:50%;color:var(--muted)}
 kbd{font:13px var(--mono);color:var(--muted);background:var(--bg);border:1px solid var(--rule);padding:4px 7px;border-radius:5px}
-.hints{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 10px;margin:20px auto 0}
+.tools,.modes,.hints,.filter-actions{display:flex;align-items:center}
+.tools{gap:12px;margin:16px 3px 0}
+.modes{padding:3px;gap:2px;background:var(--soft);border-radius:12px}
+.modes button,#filters{font-size:13px;font-weight:500;gap:6px;height:32px;padding:0 12px;border-radius:9px;color:var(--muted)}
+.modes .icon,#filters .icon,.details .icon{width:16px;height:16px}
+.modes button:hover,#filters:hover{color:var(--ink)}
+.modes [aria-pressed=true]{color:var(--link);background:var(--paper);box-shadow:0 1px 4px #1928501c}
+#filters{padding:0 9px;margin-left:auto}
+#filters:hover{background:var(--soft)}
+.hints{gap:8px 10px;margin-left:auto}
+#modeText{margin:0 auto 0 0;font-size:13px;color:var(--muted)}
+.filter-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.filter-grid label{display:grid;gap:5px;font-size:13px;color:var(--body);min-width:0}
+.filter-grid input{background:var(--bg);border:1px solid var(--outline);border-radius:9px;padding:0 9px;font-size:15px;height:40px}
+.filter-grid input:focus{border-color:var(--accent)}
+.filter-actions{justify-content:space-between;margin-top:18px}
+.signals p{margin:12px 0 4px;font-size:13px}
+.signals .source-name{font-size:15px;margin:0 0 5px;overflow-wrap:anywhere;font-weight:500;color:var(--body)}
+.hints[hidden]{display:none}
 .hint{color:var(--muted);font-size:13px;padding:5px 10px;border-radius:8px;border:1px solid var(--rule);background:var(--paper)}
 .hint:hover,.copy:hover,.sheet-row:hover code{background:var(--wash);color:var(--link)}
 .hint .icon{width:15px;height:15px}
@@ -74,15 +91,15 @@ kbd{font:13px var(--mono);color:var(--muted);background:var(--bg);border:1px sol
 .suggestions [role=option]{padding:9px 12px;border-radius:10px;display:flex;align-items:center;gap:14px;cursor:pointer;overflow-wrap:anywhere}
 .suggestions .icon{color:var(--muted)}
 .suggestions [aria-selected=true],.suggestions [role=option]:hover{background:var(--soft)}
-.has-query .hero{align-items:center;flex-direction:row;gap:26px;padding:20px clamp(20px,3vw,54px);margin:0;max-width:1460px}
-.has-query .brand{width:102px}
+.has-query .hero{align-items:flex-start;flex-direction:row;gap:26px;padding:20px clamp(20px,3vw,54px) 14px;margin:0}
+.has-query .brand{width:102px;margin-top:13px}
 .has-query .nav{float:right;padding:29px 3vw 0 8px}
 .has-query .search{gap:12px;border-radius:16px;padding:6px 6px 6px 18px;box-shadow:0 2px 8px #1d2c510a}
 .has-query input{height:42px;font-size:17px}
 .has-query .search .action{height:42px;padding:0 12px;min-width:48px;border-radius:10px}
 .has-query .hints,.has-query #terrain{display:none}
 #main{border-top:1px solid var(--rule);padding:0 clamp(20px,3vw,54px) 55px}
-.results{margin:auto;max-width:calc(1460px - 2 * clamp(20px,3vw,54px))}
+.results{max-width:1460px}
 .content{margin-left:128px;max-width:var(--column)}
 .toolbar,.origin,.foot,.sheet-top,.pager{display:flex;align-items:center;gap:8px}
 .toolbar{justify-content:space-between;min-height:68px}
@@ -104,7 +121,9 @@ kbd{font:13px var(--mono);color:var(--muted);background:var(--bg);border:1px sol
 [data-theme=dark] .hit a:visited{color:#c5a1fa}
 .hit p{margin:0;font-size:15.5px;line-height:1.58;color:var(--body);overflow-wrap:anywhere}
 .hit mark{font-weight:650;color:var(--ink);background:none}
-.foot{margin-top:10px;gap:16px}
+.foot{margin-top:8px;gap:14px;flex-wrap:wrap}
+.foot .details{padding:4px 0;gap:5px}
+.foot .details:hover{color:var(--link)}
 .foot a,.foot button,.foot span{font-size:12px;color:var(--muted)}
 .foot button:hover{color:var(--link)}
 .pager{padding:20px 0;border-top:1px solid var(--rule);justify-content:space-between;flex-wrap:wrap}
@@ -138,7 +157,7 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
 @media(max-width:910px){
   .has-query .nav{position:absolute;top:0;right:0;float:none;padding:14px 16px 0 0}
   .has-query .hero{align-items:flex-start;flex-direction:column;gap:18px;padding:20px 20px 14px}
-  .has-query .brand{width:90px}
+  .has-query .brand{width:90px;margin-top:0}
   .has-query .box{width:100%}
   .has-query #statsText,.has-query .guide-label{display:inline}
   .has-query .dot{margin:0 9px 0 2px}
@@ -162,7 +181,12 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
   .search .action,.has-query .search .action{min-width:44px;padding:0 10px;height:42px;border-radius:10px}
   .clear{width:27px}
   kbd{display:none}
-  .hints{gap:7px;margin-top:17px}
+  .tools{margin:11px 0 0;gap:8px;flex-wrap:wrap}
+  .hints{display:none}
+  #modeText{order:3;width:100%;font-size:12px;text-align:left;margin-left:5px}
+  .modes button,#filters{padding:0 9px;font-size:12px;gap:5px}
+  .filter-grid input{font-size:16px}
+  .foot{gap:11px}
   .hint{padding:6px 8px;font-size:12px;gap:5px}
   .hint .icon{width:14px;height:14px}
   .suggestions{max-height:33svh}
@@ -182,7 +206,10 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
   .sheet-row{padding:12px 0;gap:8px}
   .sheet-row code{font-size:12px}
 }
-@media(max-width:375px){.hint .icon{display:none}.hero{padding:0 10px}.hints{gap:5px}.toolbar .quiet{padding:7px}}
+@media(max-width:745px){.hints{display:none}}
+@media(max-width:420px){.filter-grid{grid-template-columns:1fr;gap:8px}}
+@media(max-width:460px){.signals .metric:nth-child(2){align-items:flex-start;flex-direction:column;gap:2px}}
+@media(max-width:375px){.modes .icon{display:none}.hero{padding:0 10px}.toolbar .quiet{padding:7px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -203,6 +230,10 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
   <symbol id="exclude" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12h9"/></symbol>
   <symbol id="insert" viewBox="0 0 24 24"><path d="M19 5 5 19m0-13v13h13"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+  <symbol id="priority" viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h6"/></symbol>
+  <symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m16.4 7.6-2.7 6.1-6.1 2.7 2.7-6.1Z"/></symbol>
+  <symbol id="adjust" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6m0-10v.3"/></symbol>
   <clipPath id="disc"><circle cx="40" cy="40" r="38"/></clipPath>
 </defs>
 </svg>
@@ -234,7 +265,15 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
       </div>
       <div id="suggest" class="suggestions" role="listbox" aria-label="Suggestions" hidden></div>
     </form>
-    <div class="hints" id="hints"></div>
+    <div class="tools">
+      <div class="modes" role="group" aria-label="Result ordering">
+        <button id="relevance" type="button" aria-pressed="true" title="Prioritize the strongest matches"><svg class="icon" aria-hidden="true"><use href="#priority"/></svg>Relevance</button>
+        <button id="explore" type="button" aria-pressed="false" title="Show different angles with less repetition across sources"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>Explore</button>
+      </div>
+      <p id="modeText" role="status" hidden>Show different angles with less repetition across sources.</p>
+      <div class="hints" id="hints"></div>
+      <button id="filters" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#adjust"/></svg>Filters</button>
+    </div>
   </div>
 </header>
 <main id="main" hidden>
@@ -298,6 +337,11 @@ function modal(title, ...items) {
   $('sheetTitle').textContent = title;
   body.replaceChildren(...items);
   if (!sheet.open) sheet.showModal();
+}
+function metric(dl,label,value) {
+  const row=element('div','metric');
+  row.append(element('dt',null,label),element('dd',null,value));
+  dl.append(row);
 }
 $('dismiss').onclick = () => sheet.close();
 sheet.onclick = e => {
@@ -363,20 +407,15 @@ async function loadStats(open=false) {
     document.querySelector('.dot').classList.add('up');
     if (open && sheet.open && $('sheetTitle').textContent==='Index statistics') {
       const dl=element('dl');
-      const metric=(label,value)=>{
-        const row=element('div','metric');
-        row.append(element('dt',null,label),element('dd',null,value));
-        dl.append(row);
-      };
-      metric('Indexed pages',format(data.documents));
+      metric(dl,'Indexed pages',format(data.documents));
       for(const [k,label] of [['full','Full'],['passage','Passage'],['compact','Compact']]){
-        if(data.tiers?.[k]!=null) metric(label,format(data.tiers[k]));
+        if(data.tiers?.[k]!=null) metric(dl,label,format(data.tiers[k]));
       }
       for(const [k,label] of [['queue','Queued URLs'],['blocked','Blocked'],['evictions','Evictions']]){
-        if(data[k]!=null) metric(label,format(data[k]));
+        if(data[k]!=null) metric(dl,label,format(data[k]));
       }
-      if(data.bytes!=null) metric('Storage used',size(data.bytes));
-      if(data.budget_bytes!=null) metric('Storage budget',size(data.budget_bytes));
+      if(data.bytes!=null) metric(dl,'Storage used',size(data.bytes));
+      if(data.budget_bytes!=null) metric(dl,'Storage budget',size(data.budget_bytes));
       const link=element('a',null,'View JSON');
       link.href='/api/stats';
       link.append(icon('exit'));
@@ -400,6 +439,7 @@ const tips=[
   [null,'Language','lang:en'],
   [null,'Either term','(index OR crawl)'],
   [null,'URL contains','inurl:docs'],
+  [null,'URL extension','filetype:pdf'],
   [null,'Word prefix','comput*'],
   [null,'On or after','after:2025-01-01'],
   [null,'Before','before:2026-01-01']
@@ -423,9 +463,67 @@ function guide() {
     b.append(element('code',null,example),icon('insert'));
     return b;
   });
-  modal('Search guide',element('p',null,'Select an example to add it to your search. Replace the highlighted words with your own.'),...rows,element('p',null,'Press / to focus search. Use ↑ and ↓ for suggestions, Enter to search, and Esc to close.'));
+  modal('Search guide',element('p',null,'Relevance puts the strongest matches first. Explore varies the sources and perspectives in the first 30 matches for your search terms.'),
+    element('p',null,'Select an example to add it to your search. Replace the highlighted words with your own.'),...rows,element('p',null,'Press / to focus search. Use ↑ and ↓ for suggestions, Enter to search, and Esc to close.'));
 }
 $('guide').onclick=guide;
+
+// Leave quoted text, negated filters and unrelated operators untouched.
+function refinements(query) {
+  const values={};
+  const rest=query.replace(/"[^"]*"|(?:^|\s)(site|lang|after|before):([^\s"()]+)/gi,
+    (part,key,value)=>{
+      if(!key) return part;
+      values[key.toLowerCase()]=value;
+      return '';
+    }).trim();
+  return {values,rest};
+}
+function withFilters({rest,values}) {
+  return [rest,...Object.entries(values).filter(([,v])=>v).map(([k,v])=>k+':'+v)].filter(Boolean).join(' ');
+}
+function filterDialog() {
+  const state=refinements(input.value);
+  const form=element('form');
+  const grid=element('div','filter-grid');
+  const fields={};
+  for(const [key,name,placeholder] of [['site','Domain','example.org'],['lang','Language code','en'],['after','On or after'],['before','Before']]){
+    const label=element('label',null,name);
+    const field=fields[key]=element('input');
+    field.type=placeholder?'text':'date';
+    field.placeholder=placeholder||'';
+    field.value=state.values[key]||'';
+    field.autocomplete='off';
+    field.oninput=()=>{field.setCustomValidity('');fields.before.setCustomValidity('')};
+    label.append(field);
+    grid.append(label);
+  }
+  const actions=element('div','filter-actions');
+  const apply=element('button','action','Apply filters');
+  apply.type='submit';
+  actions.append(button('quiet',null,'Clear filters',()=>{
+    for(const field of Object.values(fields)) {field.value='';field.setCustomValidity('')}
+    fields.site.focus();
+  }),apply);
+  form.append(grid,element('p',null,'Dates use the capture or index time in UTC. Domains include subdomains.'),actions);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const getValue=key=>fields[key].value.trim();
+    if(getValue('site') && /[\s:/\\@?#*()"]/.test(getValue('site')))
+      fields.site.setCustomValidity('Enter a domain without a protocol or path.');
+    if(getValue('lang') && !/^[a-z0-9-]{1,32}$/i.test(getValue('lang')))
+      fields.lang.setCustomValidity('Use a language code such as en or ar.');
+    if(getValue('after') && getValue('before') && getValue('after')>=getValue('before'))
+      fields.before.setCustomValidity('Choose a later date for the upper limit.');
+    if(!form.reportValidity()) return;
+    for(const key of Object.keys(fields)) state.values[key]=getValue(key);
+    sheet.close();
+    navigate(withFilters(state));
+  };
+  modal('Search filters',form);
+  fields.site.focus();
+}
+$('filters').onclick=filterDialog;
 
 let suggestTimer, suggestRequest, options=[], selected=-1;
 function dismiss() {
@@ -533,6 +631,24 @@ function highlight(target,text,terms) {
     if(part) target.append(terms.has(part.toLowerCase())?element('mark',null,part):part);
   }
 }
+function details(hit) {
+  const panel=element('div','signals');
+  const dl=element('dl');
+  const captured=new Date(hit.timestamp*1000);
+  const score=(x,fallback)=>Number.isFinite(x) && x>0 ? String(+x.toPrecision(4)) : fallback;
+  metric(dl,'Storage tier',({compact:'Compact',passage:'Passage',full:'Full'})[hit.tier]||'Unknown');
+  metric(dl,'Captured or indexed',hit.timestamp>0 && Number.isFinite(captured.valueOf()) ?
+    captured.toISOString().slice(0,19).replace('T',' ')+' UTC' : 'Unknown');
+  metric(dl,'SEO',score(hit.seo,'Unavailable'));
+  metric(dl,'PageRank',score(hit.pagerank,'Unranked'));
+  const name=element('p','source-name',hit.title||hit.url);
+  name.dir='auto';
+  panel.append(name,dl,
+    element('p',null,'Scores range from 0 to 1. SEO reflects on-page signals. PageRank weighs links from other pages in this index.'));
+  if(!hit.pagerank) panel.append(element('p',null,'A missing or zero PageRank means this page has no rank yet. The local link graph may be missing or incomplete.'));
+  if(!hit.seo) panel.append(element('p',null,'Older records may have no SEO score.'));
+  modal('Source details',panel);
+}
 function result(hit,n,terms) {
   const article=element('article','hit');
   let url;
@@ -571,21 +687,37 @@ function result(hit,n,terms) {
   }
   const foot=element('div','foot');
   if(hit.lang && hit.lang!=='und') foot.append(element('span',null,hit.lang.toUpperCase()));
-  if(hit.tier) foot.append(element('span',null,({compact:'Compact index',passage:'Passage index',full:'Full index'})[hit.tier]||hit.tier));
+  const detail=button('details','info','Source details',()=>details(hit));
+  detail.setAttribute('aria-haspopup','dialog');
+  foot.append(detail);
   if(url) {
-    const site=button('',null,'More from this site',()=>navigate(activeQuery.replace(/(^|\s)site:\S+/gi,' ').trim()+' site:'+url.hostname));
+    const site=button('',null,'More from this site',()=>{
+      const state=refinements(activeQuery);
+      state.values.site=url.hostname;
+      navigate(withFilters(state));
+    });
     foot.append(site);
   }
   if(foot.childElementCount) article.append(foot);
   return article;
 }
 const limit=10;
-let activeQuery='', activeRequest;
-function navigate(query,offset=0) {
+let activeQuery='', activeRequest, exploring=false;
+function setMode(on) {
+  if(exploring===on) return;
+  const draft=input.value;
+  navigate(activeQuery,0,on);
+  if(draft!==activeQuery) {input.value=draft;syncInput()}
+}
+$('explore').onclick=()=>setMode(true);
+$('relevance').onclick=()=>setMode(false);
+function navigate(query,offset=0,mode=exploring) {
   const q=query.trim();
-  const params=new URLSearchParams({q});
+  const params=new URLSearchParams();
+  if(q) params.set('q',q);
+  if(mode) params.set('explore','true');
   if(offset) params.set('offset',String(offset));
-  const target=q?'/?'+params:'/';
+  const target=params.toString()?'/?'+params:'/';
   if(location.pathname+location.search!==target) history.pushState(null,'',target);
   input.blur();
   window.scrollTo(0,0);
@@ -599,8 +731,15 @@ function notice(title,message,action) {
 async function run() {
   activeRequest?.abort();
   const params=new URLSearchParams(location.search);
+  exploring=params.get('explore')==='true';
+  $('explore').setAttribute('aria-pressed',String(exploring));
+  $('relevance').setAttribute('aria-pressed',String(!exploring));
+  $('modeText').hidden=!exploring;
+  $('hints').hidden=exploring;
+  document.querySelector('.brand').href=exploring?'/?explore=true':'/';
   const q=activeQuery=(params.get('q')||'').trim();
   const offset=Math.max(0,Math.min(1000,parseInt(params.get('offset'),10)||0));
+  $('modeText').textContent=offset>=30?'Explore varies the first 30 matches. Later results follow relevance.':'Show different angles with less repetition across sources.';
   input.value=q;
   syncInput();
   document.body.classList.toggle('has-query',!!q);
@@ -615,7 +754,9 @@ async function run() {
   hits.replaceChildren(element('div','loading'));
   const start=performance.now();
   try {
-    const data=await get('search?'+new URLSearchParams({q,limit,offset}),request.signal);
+    const search=new URLSearchParams({q,limit,offset});
+    if(exploring) search.set('explore','true');
+    const data=await get('search?'+search,request.signal);
     if(request.signal.aborted) return;
     const elapsed=Number.isFinite(data.elapsed_ms)?+data.elapsed_ms.toFixed(2):Math.round(performance.now()-start);
     const warnings=Array.isArray(data.warnings)?data.warnings.slice():[];
@@ -637,7 +778,7 @@ async function run() {
     const terms=new Set(q.replace(/(^|\s)-?\w+:\S+|(^|\s)-\S+|\b(?:OR|AND|NOT)\b/g,' ').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)||[]);
     rows.forEach((hit,i)=>hits.append(result(hit,offset+i+1,terms)));
     $('copyAll').hidden=false;
-    $('copyAll').onclick=()=>copy(JSON.stringify({query:q,sources:rows.map(({id,url,title,snippet,timestamp,lang,tier},i)=>({citation:offset+i+1,id,url,title,snippet,timestamp,lang,tier}))},null,2),'Sources copied as JSON');
+    $('copyAll').onclick=()=>copy(JSON.stringify({query:q,explore:exploring,sources:rows.map(({id,url,title,snippet,timestamp,lang,tier,seo,pagerank},i)=>({citation:offset+i+1,id,url,title,snippet,timestamp,lang,tier,seo,pagerank}))},null,2),'Sources copied as JSON');
     if(offset || data.has_more) {
       pager.hidden=false;
       const prev=button('page','back','Previous',()=>navigate(q,Math.max(0,offset-limit)));

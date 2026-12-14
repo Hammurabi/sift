@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use sift::{
     crawl, ingest,
     query::{self, Search},
-    server,
+    ranking, server,
     store::{canonical_url, Store},
 };
 use std::{net::SocketAddr, path::PathBuf, time::Instant};
@@ -38,6 +38,13 @@ enum Action {
     Seed(ingest::Seed),
     /// Discover, fetch and refresh public web pages with Skim.
     Crawl(crawl::Crawl),
+    /// Propagate PageRank over the currently indexed public links.
+    Rank {
+        #[arg(long, default_value_t=20, value_parser=clap::value_parser!(u32).range(1..=100))]
+        iterations: u32,
+    },
+    /// Explain a page's local authority, SEO score and link evidence.
+    Inspect { url: String },
     /// Search a store. Output is a JSON response with source URLs.
     Search {
         query: String,
@@ -52,6 +59,9 @@ enum Action {
         /// Suppress model endpoints for this query.
         #[arg(long)]
         lexical: bool,
+        /// Prefer relevant hits that add new information.
+        #[arg(long)]
+        explore: bool,
         /// JSON array of 256 or 512 floats in the configured embedding space.
         #[arg(long)]
         vector: Option<String>,
@@ -155,6 +165,8 @@ fn run() -> Result<Value> {
         Action::Import(opts) => ingest::import(&mut store, &opts),
         Action::Seed(opts) => ingest::seed(&mut store, &opts),
         Action::Crawl(opts) => crawl::run(&mut store, &opts),
+        Action::Rank { iterations } => ranking::rebuild(&mut store.db, iterations),
+        Action::Inspect { url } => ranking::inspect(&store.db, &url),
         Action::Search {
             query: q,
             limit,
@@ -162,6 +174,7 @@ fn run() -> Result<Value> {
             site,
             lang,
             lexical,
+            explore,
             vector,
         } => {
             let vector = vector
@@ -176,6 +189,7 @@ fn run() -> Result<Value> {
                     lang,
                     site,
                     lexical,
+                    explore,
                     vector,
                 },
             )

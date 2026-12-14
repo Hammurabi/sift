@@ -9,6 +9,10 @@
 //! indexed body doubles the next interval, a changed body halves it. The
 //! multiplier stays in [1/4, 8]. With the default, that is 42 hours to 56 days.
 //! A new base affects future schedules on completion, not pending deadlines.
+//!
+//! PageRank receives followed hyperlinks from indexable documents, including
+//! those at maximum depth. Discovery also considers navigation hints, feeds
+//! and sitemaps. Those sources do not confer a ranking vote.
 #[path = "robots.rs"]
 mod robots;
 #[path = "feed.rs"]
@@ -105,7 +109,9 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn checked(mut u: Url) -> Result<Url> {
+/// Validate syntax and literal addresses. This is not a DNS check. Network
+/// requests also resolve, verify and pin the address in Network::get.
+pub(crate) fn checked(mut u: Url) -> Result<Url> {
     u.set_fragment(None);
     ensure!(u.as_str().len() <= MAX_URL, "URL too long");
     ensure!(matches!(u.scheme(), "https" | "http") && u.port().is_none(),
@@ -268,7 +274,33 @@ impl Restrictions {
 #[derive(Default)]
 struct Page {
     doc: Option<Document>,
+    // Includes metadata-only discovery hints, never passed to PageRank as-is.
     links: Vec<String>,
+}
+
+fn metadata(text: &str, limit: usize) -> String {
+    let mut value = String::new();
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() || c.is_control() {
+            space = !value.is_empty();
+            continue;
+        }
+        if value.len() + (space as usize) + c.len_utf8() > limit { break; }
+        if space { value.push(' '); }
+        space = false;
+        value.push(c);
+    }
+    value
+}
+
+fn excluded_element(el: ElementRef<'_>) -> bool {
+    matches!(el.value().name(), "script" | "style" | "template" | "svg"
+        | "noscript" | "iframe" | "canvas")
+        || el.value().attr("hidden").is_some()
+        || el.value().attr("inert").is_some()
+        || el.value().attr("data-nosnippet").is_some()
+        || el.value().attr("aria-hidden") == Some("true")
 }
 
 fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Result<Page> {
@@ -277,43 +309,74 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
     let html = Html::parse_document(text);
     let select = |s: &str| Selector::parse(s).expect("static selector");
     let mut description = String::new();
-    for el in html.select(&select("meta[name][content]")) {
+    let mut alt_title = String::new();
+    let mut alt_description = String::new();
+    for el in html.select(&select("meta[content]")) {
         let name = el.value().attr("name").unwrap_or("").trim();
+        let property = el.value().attr("property").unwrap_or("").trim();
         let value = el.value().attr("content").unwrap_or("");
         if name.eq_ignore_ascii_case("robots") || name.eq_ignore_ascii_case(token) {
             rules.apply(value);
-        } else if name.eq_ignore_ascii_case("description") {
-            description = value.chars().take(512).collect();
+        } else if name.eq_ignore_ascii_case("description") && description.is_empty() {
+            description = metadata(value, 1024);
+        } else if property.eq_ignore_ascii_case("og:title") && alt_title.is_empty() {
+            alt_title = metadata(value, 512);
+        } else if property.eq_ignore_ascii_case("og:description") && alt_description.is_empty() {
+            alt_description = metadata(value, 1024);
         }
     }
+    if description.is_empty() { description = alt_description; }
     let mut page = Page::default();
+    let mut outgoing = Vec::new();
     if !rules.nofollow {
-        let root = html.select(&select("base[href]")).next()
-            .and_then(|el| base.join(el.value().attr("href")?).ok())
-            .and_then(|u| checked(u).ok()).unwrap_or_else(|| base.clone());
+        let root = match html.select(&select("base[href]")).next() {
+            Some(el) => base.join(el.value().attr("href").unwrap_or("")).ok()
+                .and_then(|u| checked(u).ok()),
+            None => Some(base.clone()),
+        };
         let mut seen = HashSet::new();
-        for el in html.select(&select("a[href],area[href],link[rel][href]")) {
+        // Process anchors first. A canonical hint for the same destination
+        // must neither mint a vote nor mask an actual followed hyperlink.
+        let anchors = select("a[href],area[href]");
+        let hints = select("link[rel][href]");
+        for el in html.select(&anchors).chain(html.select(&hints)) {
+            let hint = el.value().name() == "link";
             let rel = el.value().attr("rel").unwrap_or("").to_ascii_lowercase();
-            if rel.split_whitespace().any(|v| matches!(v, "nofollow" | "sponsored" | "ugc")) {
+            if rel.split(|c: char| c.is_whitespace() || c == ',')
+                .any(|v| matches!(v, "nofollow" | "noindex" | "sponsored" | "ugc")) {
                 continue;
             }
-            if el.value().name() == "link" && !rel.split_whitespace()
+            if hint && !rel.split_whitespace()
                 .any(|v| matches!(v, "next" | "prev" | "alternate" | "canonical")) {
                 continue;
             }
+            if excluded_element(el) || el.ancestors().enumerate().any(|(depth, a)|
+                depth > 80 || ElementRef::wrap(a).is_some_and(excluded_element))
+            { continue; }
             let href = el.value().attr("href").unwrap_or("").trim();
             if href.is_empty() || href.starts_with('#') || href.len() > MAX_URL { continue; }
-            if let Some(u) = root.join(href).ok().and_then(|u| checked(u).ok()) {
-                if u != *base && seen.insert(u.clone()) { page.links.push(u.to_string()); }
+            let parsed = match &root {
+                Some(root) => root.join(href),
+                None => Url::parse(href),
+            };
+            if let Some(u) = parsed.ok().and_then(|u| checked(u).ok()) {
+                if u != *base && seen.insert(u.clone()) {
+                    if !hint && !rules.exclude { outgoing.push(u.to_string()); }
+                    page.links.push(u.into());
+                }
             }
             if page.links.len() >= MAX_LINKS { break; }
         }
     }
     if rules.exclude { return Ok(page); }
 
-    let title = html.select(&select("title, h1")).next()
-        .map(|el| el.text().collect::<String>().trim().chars().take(300).collect::<String>())
-        .filter(|s| !s.is_empty()).unwrap_or_else(|| base.to_string());
+    let title = html.select(&select("head title")).next()
+        .map(|el| metadata(&el.text().collect::<String>(), 512))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!alt_title.is_empty()).then_some(alt_title))
+        .or_else(|| html.select(&select("h1")).find(|el| !excluded_element(*el))
+            .map(|el| metadata(&el.text().collect::<String>(), 512)).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| base.to_string());
     let lang = html.root_element().value().attr("lang").unwrap_or("")
         .split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
     let root = html.select(&select("main")).next()
@@ -324,11 +387,8 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
         for (depth, a) in n.ancestors().enumerate() {
             if depth > 80 { continue 'node; }
             if let Some(el) = ElementRef::wrap(a) {
-                if matches!(el.value().name(), "script" | "style" | "template" | "svg"
-                    | "noscript" | "nav" | "footer" | "iframe" | "canvas" | "head")
-                    || el.value().attr("hidden").is_some()
-                    || el.value().attr("data-nosnippet").is_some()
-                    || el.value().attr("aria-hidden") == Some("true")
+                if matches!(el.value().name(), "nav" | "footer" | "head")
+                    || excluded_element(el)
                 { continue 'node; }
             }
         }
@@ -339,7 +399,7 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
     }
     if !body.is_empty() {
         page.doc = Some(Document { url: base.to_string(), title, text: body, description, lang,
-            timestamp: now(), ..Default::default() });
+            links: outgoing, timestamp: now(), ..Default::default() });
     }
     Ok(page)
 }
@@ -425,6 +485,7 @@ struct Job {
 
 enum Change {
     Same,
+    Revalidate,
     Remove,
     Redirect(String),
     Page(Page, Option<String>, Option<String>),
@@ -458,13 +519,26 @@ fn fetch(net: &Network, j: &Job, cfg: &Crawl) -> Result<(Change, Vec<String>)> {
     }
     let outcome = match res.status().as_u16() {
         304 if rules.exclude => Change::Remove,
+        // Validators describe the representation, not its current link policy.
+        // Remove old votes and request a full representation on the next job.
+        304 if rules.nofollow && (j.etag.is_some() || j.modified.is_some()) => Change::Revalidate,
         304 if j.etag.is_some() || j.modified.is_some() => Change::Same,
         301 | 302 | 303 | 307 | 308 if j.hops < 5 =>
             Change::Redirect(redirect(&u, &res)?.to_string()),
+        200 if rules.exclude && rules.nofollow => Change::Remove,
         200 => {
-            let tag = validator(&res, "etag");
-            let modified = validator(&res, "last-modified");
-            let page = parse_body(&u, res, bot_name(cfg), rules)?;
+            let (tag, modified) = if rules.nofollow {
+                // Avoid a cycle of 304, purge, then full GET on every refresh.
+                (None, None)
+            } else {
+                (validator(&res, "etag"), validator(&res, "last-modified"))
+            };
+            // An explicit header exclusion supersedes an extraction error.
+            let exclude = rules.exclude;
+            let page = match parse_body(&u, res, bot_name(cfg), rules) {
+                Err(_) if exclude => return Ok((Change::Remove, maps)),
+                result => result?,
+            };
             Change::Page(page, tag, modified)
         }
         204 | 301 | 302 | 303 | 307 | 308 | 400 | 401 | 403 | 404 | 410 | 451 => Change::Remove,
@@ -676,6 +750,7 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
             let mut target = None;
             let mut purge = false;
             let mut changed = None;
+            let revalidate = matches!(&change, Change::Revalidate);
             match change {
                 Change::Same => {
                     changed = Some(false);
@@ -683,7 +758,7 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                     etag = j.etag;
                     modified = j.modified;
                 }
-                Change::Remove => purge = true,
+                Change::Remove | Change::Revalidate => purge = true,
                 Change::Redirect(url) => { purge = true; target = Some(url); }
                 Change::Page(page, tag, date) => {
                     links = page.links;
@@ -710,10 +785,11 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
             }
             if purge && store.remove(&j.url)? { removed += 1; }
             let (step, delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
+            let due = if revalidate { now() } else { now() + delay };
             let tx = store.db.unchecked_transaction()?;
             tx.execute(
                 "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5",
-                params![now() + delay, etag, modified, step, j.url],
+                params![due, etag, modified, step, j.url],
             )?;
             if let Some(url) = target {
                 enqueue(&tx, &url, j.depth, j.hops + 1, &mut room)?;
@@ -737,6 +813,58 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_followed_hyperlinks_vote_even_without_further_discovery() -> Result<()> {
+        let url = Url::parse("https://example.org/page")?;
+        let page = html_page(&url, r#"<head>
+          <base href="https://example.org/library/">
+          <title> Topic   &amp;   context </title>
+          <meta property="og:description" content="alternate">
+          <meta name="Description" content="  A concise   summary ">
+          <link rel="canonical" href="/canonical">
+          <link rel="alternate" href="/feed.xml">
+          </head><body><main>Story
+          <a href="followed#one">one</a><a href="followed#two">two</a>
+          <a rel="external NoFoLLoW" href="/skip">skip</a>
+          <a rel="sponsored" href="/ad">ad</a><a rel="ugc" href="/ugc">u</a>
+          <a rel="noindex" href="/private">hidden</a>
+          <a href="/page">self</a><a href="http://127.0.0.1/">local</a>
+          <div hidden><a href="/hidden">hidden</a></div>
+          <a href="https://example.net/peer">peer</a>
+          </main></body>"#, "SkimBot", Restrictions::default())?;
+        let doc = page.doc.unwrap();
+        assert_eq!(doc.title, "Topic & context");
+        assert_eq!(doc.description, "A concise summary");
+        assert_eq!(doc.links, vec!["https://example.org/library/followed", "https://example.net/peer"]);
+        assert_eq!(page.links.len(), 4);
+        assert!(page.links.iter().any(|u| u.ends_with("/feed.xml")));
+        assert!(page.links.iter().any(|u| u.ends_with("/canonical")));
+        Ok(())
+    }
+
+    #[test]
+    fn crawler_specific_and_http_restrictions_cover_link_graph() -> Result<()> {
+        let url = Url::parse("https://example.org/")?;
+        let text = r#"<meta property="og:title" content="Fallback title">
+            <meta property="og:description" content="Fallback summary">
+            <a href="/target">Target</a>"#;
+        let mut rules = Restrictions::default();
+        rules.apply("nofollow");
+        let page = html_page(&url, text, "SkimBot", rules)?;
+        assert!(page.links.is_empty());
+        let doc = page.doc.unwrap();
+        assert!(doc.links.is_empty());
+        assert_eq!(doc.title, "Fallback title");
+        assert_eq!(doc.description, "Fallback summary");
+        let excluded = format!("<meta name=skimbot content=noindex>{text}");
+        assert!(html_page(&url, &excluded, "SkimBot", Restrictions::default())?.doc.is_none());
+        let nofollow = format!("<meta name=robots content=nofollow>{text}");
+        let page = html_page(&url, &nofollow, "SkimBot", Restrictions::default())?;
+        assert!(page.doc.unwrap().links.is_empty());
+        assert!(page.links.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn discovery_prior_limits_traps_and_preserves_actual_urls() {

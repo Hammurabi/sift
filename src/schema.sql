@@ -1,5 +1,5 @@
 PRAGMA application_id=1397311060;
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 CREATE TABLE IF NOT EXISTS limits(id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS counters(id INTEGER PRIMARY KEY, evicted INTEGER NOT NULL);
 INSERT OR IGNORE INTO counters VALUES (1,0);
@@ -17,12 +17,13 @@ CREATE TABLE IF NOT EXISTS docs(
     digest BLOB NOT NULL UNIQUE,
     description TEXT NOT NULL,
     size INTEGER NOT NULL,
-    utility REAL NOT NULL
+    utility REAL NOT NULL,
+    signature BLOB
 );
 CREATE INDEX IF NOT EXISTS eviction ON docs(utility,timestamp);
 CREATE INDEX IF NOT EXISTS by_time ON docs(timestamp DESC,id);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
-    title,body,url,content='',contentless_delete=1,
+    body,title,url,content='',contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS vocab USING fts5vocab(fts,'row');

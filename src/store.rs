@@ -29,6 +29,8 @@ pub struct Document {
     pub timestamp: i64,
     pub quality: f64,
     pub embedding: Option<Vec<f32>>,
+    /// Public, followed links from HTML or supplied explicitly in JSONL.
+    pub links: Vec<String>,
 }
 
 impl Default for Document {
@@ -43,6 +45,7 @@ impl Default for Document {
             timestamp: 0,
             quality: 0.5,
             embedding: None,
+            links: Vec::new(),
         }
     }
 }
@@ -174,7 +177,7 @@ impl Store {
         let db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 1, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 2, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -190,6 +193,13 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(SCHEMA)?;
+        let has_signature: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('docs') WHERE name='signature')",
+            [], |r| r.get(0))?;
+        if !has_signature {
+            tx.execute_batch("ALTER TABLE docs ADD COLUMN signature BLOB;")?;
+        }
+        crate::ranking::init(&tx)?;
         crate::vector::init(&tx)?;
         crate::crawl::init(&tx)?;
         tx.execute_batch(include_str!("counts.sql"))?;
@@ -231,7 +241,8 @@ impl Store {
         let db = Connection::open_with_flags(db_path(&dir)?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         configure(&db)?;
         ensure!(
-            pragma(&db, "application_id")? == 0x53494654 && pragma(&db, "user_version")? == 1,
+            pragma(&db, "application_id")? == 0x53494654
+                && matches!(pragma(&db, "user_version")?, 1 | 2),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -413,6 +424,29 @@ fn purge(db: &Connection, url: &str) -> Result<bool> {
     Ok(db.execute("DELETE FROM docs WHERE url=?", [url])? != 0)
 }
 
+// A capture time alone must not invalidate every term position or graph edge.
+// Length-prefixed fields allow arbitrary user text, including embedded NULs.
+fn signature(d: &Document) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    h.update(&d.quality.to_bits().to_le_bytes());
+    let fields = [&d.title, &d.lang, &d.tier, &d.description, &d.text];
+    for s in fields.into_iter().chain(d.links.iter()) {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    }
+    h.update(&(d.links.len() as u64).to_le_bytes());
+    if let Some(v) = &d.embedding {
+        h.update(&(v.len() as u64).to_le_bytes());
+        for value in v {
+            h.update(&value.to_bits().to_le_bytes());
+        }
+        h.update(std::env::var("SIFT_EMBED_MODEL").unwrap_or_default().as_bytes());
+    }
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    out
+}
+
 fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
@@ -424,6 +458,16 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         .optional()?;
     if old.is_some_and(|(_, t)| t > d.timestamp) {
         return Ok(Outcome::Duplicate);
+    }
+    let stamp = signature(&d);
+    if let Some((id, ts)) = old {
+        if db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND signature=?")?
+            .exists(params![id, &stamp[..]])? {
+            if ts != d.timestamp {
+                db.execute("UPDATE docs SET timestamp=? WHERE id=?", params![d.timestamp,id])?;
+            }
+            return Ok(Outcome::Updated);
+        }
     }
     let mut hash = blake3::Hasher::new();
     for w in d.text.split_whitespace() {
@@ -472,7 +516,8 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         + d.url.len()
         + d.title.len()
         + d.text.len() / 3
-        + 192
+        + 256
+        + d.links.len().min(16) * 17
         + d.embedding.as_ref().map_or(0, |v| v.len() / 8 + 120);
     let occupied = used(db)?;
     if old.is_none() && occupied + size as u64 > pool * 94 / 100 {
@@ -496,14 +541,15 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     if old.is_some() {
         purge(db, &d.url)?;
     }
-    db.execute("INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
-         digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt()])?;
+    db.execute("INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
+         digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
     let id = db.last_insert_rowid();
     db.execute(
         "INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)",
         params![id, d.title, d.text, d.url],
     )?;
+    crate::ranking::record(db, id, &d)?;
     if let Some(v) = d.embedding {
         crate::vector::index(db, id, &v)?;
     }
