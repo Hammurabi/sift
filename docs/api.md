@@ -31,7 +31,9 @@ Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usa
 | `bootstrap.completed`, `bootstrap.total` | Completed and selected objects. Totals become known when the manifests arrive. `bootstrap.cci` and `bootstrap.wet` provide selected source details. |
 | `bootstrap.documents`, `bootstrap.urls` | Submitted WET records and newly scheduled CCI URLs from checkpointed objects. Duplicates and replay can make these differ from current `documents` and `queue`. |
 | `crawl.state`, `crawl.workers`, `crawl.next_due` | Worker state, concurrency limit and earliest scheduled deadline. Host and IP delays still apply. |
-| `crawl.jobs`, `indexed`, `updated`, `failed`, `unchanged`, `refused`, `retired` | Live job counters under `crawl`, reset at process startup. A refused candidate lost storage admission. A retired schedule frees queue space. |
+| `crawl.in_flight` | Dispatched live jobs awaiting processing, including any completed responses still in the queue. |
+| `crawl.jobs_per_sec`, `crawl.indexed_per_sec` | Recent throughput over roughly 30 seconds, or the elapsed sample period during startup. The first counts completed URL jobs including failures. The second counts newly indexed pages from live fetching. Both exclude WET imports. |
+| `crawl.jobs`, `indexed`, `updated`, `failed`, `unchanged`, `duplicates`, `removed`, `refused`, `retired` | Live job counters under `crawl`, reset at process startup. A refused candidate lost storage admission. A retired schedule frees queue space. |
 | `last_rank`, `last_maintain` | Last successful automatic run of each task, retained across restarts |
 
 Timestamps are Unix seconds. Missing deadlines and unrun jobs use null. The heartbeat is normally written every three seconds, so current document counts can lead it. To stop collection use the local CLI command `sift --dir ./sift-data stop`. There is no HTTP shutdown endpoint.
@@ -58,6 +60,30 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score`, `seo`, `pagerank` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. The SEO and PageRank signals are normalized to the range 0 through 1. Zero authority can mean that the graph has no links for that page. In Explore mode, the display order can differ from relevance order. See [Ranking and exploration](ranking.md). A reranked prefix uses the reranker's score scale. Scores are not probabilities.
 
 The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
+
+## HTTP result cache
+
+On HTTP searches, `cached` indicates whether the worker reused the result. `elapsed_ms` always belongs to the current request. To request a fresh calculation without populating the cache, send `Cache-Control: no-store` or `Cache-Control: no-cache`. The server returns `Cache-Control: no-store` to discourage storage in browsers and proxies.
+
+```sh
+curl -sS 'http://127.0.0.1:8787/api/search?q=solar'
+curl -sS -H 'Cache-Control: no-store' 'http://127.0.0.1:8787/api/search?q=solar'
+```
+
+The default budget is 8 MiB across all HTTP workers. Use `--query-cache-mib 0` to disable it. Each worker holds its own bounded set of up to 256 responses and hashes the parsed search options, including language, site, mode, offset and limit. The next request may reach another worker and miss. The lookup key is a BLAKE3 digest. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
+
+Workers compare SQLite's data version on the same connection before each eligible lookup. After a database commit, the next lookup on that worker discards its entries. This includes commits to the crawl queue or heartbeat. An entry expires for reuse after ten seconds even on an idle index. Expired entries can occupy memory until checked or evicted. The cache never writes to disk. Frequent writes or unique searches can yield few hits.
+
+Searches requesting more than 30 results and requests with explicit vectors bypass the cache. Configuring an embedding or rerank endpoint also bypasses it unless the request explicitly sets `lexical=true`. Large responses above the 128 KiB entry budget and failed queries are never stored. CLI searches and the in-process benchmark always run through retrieval.
+
+`GET /api/stats` includes `query_cache` for the current HTTP server. The separate CLI process cannot see these in-memory counters.
+
+| Field | Meaning |
+| --- | --- |
+| `hits`, `misses`, `bypasses` | Count of answers reused, eligible requests requiring a calculation, and requests intentionally skipping the cache |
+| `entries`, `bytes`, `limit_bytes` | Entries and budget usage summed across workers. Byte accounting includes serialized payloads and an allowance per entry. It excludes other process memory. |
+| `invalidations`, `evictions` | Worker caches cleared after a database change and entries displaced by space or count limits |
+| `ttl_secs` | Maximum age for reuse |
 
 ## Query language
 

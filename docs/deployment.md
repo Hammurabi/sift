@@ -90,6 +90,7 @@ Run `docker compose up -d` again after editing the file. Compose publishes the o
 | `SIFT_NO_CRAWL=true` | Pause live requests. Automatic seeding can still run. |
 | `SIFT_SEED_SOURCE=both` and `SIFT_SEED_FILES=10` | On a new selection, sample CCI and stream ten WET files. Without a positive WET limit, `both` and `wet` select the entire multi-terabyte archive. |
 | `SIFT_USER_AGENT` | Supply a descriptive crawler identity with your public contact URL. |
+| `SIFT_QUERY_CACHE_MIB` | Total HTTP result cache in MiB, shared as separate worker budgets. Default 8. Zero disables caching for automatic and search-only deployments. |
 | `SIFT_MAX_STORAGE` | Set an operating budget, from 16 MiB through 2 TB. Leave unset to use the stored setting or the 1 TB default. |
 
 See [automatic collection](operations.md#automatic-collection) for worker ranges, one-time selection rules and maintenance. Use a volume quota for a hard physical storage boundary. The archive and live queue survive restarts. SIFT never keeps remote WET input files.

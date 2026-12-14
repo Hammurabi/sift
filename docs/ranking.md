@@ -43,6 +43,12 @@ The SEO number is an inspectable on-page heuristic. It is separate from authorit
 
 Divide by 100 for the stored score. Tokenization and language affect these heuristics. In particular, languages with little whitespace can score differently. Avoid using this score as an admission rule. The relevance multiplier adds up to 8% for page quality, 4% for capture freshness, 3% for SEO and 5% for local authority. Filter-only browsing uses capture order.
 
+## How SIFT chooses a passage
+
+The snippet selector scans the retained text for up to eight distinct query anchors, prioritizing longer terms. Within a 300-character window it rewards whole words, phrases and coverage of different terms. A tighter cluster wins a tie. Repeating the same term cannot earn the score of multiple distinct matches. A query for `solar storage` can therefore show a paragraph where the terms occur together even if a header repeats “storage” many times.
+
+A bounded ring of positions maps matching characters back to the original text. Matching ignores Arabic vocalization and tatweel and handles case changes without rewriting the displayed passage. Each snippet is a contiguous excerpt with ellipses where text was omitted. If the matched text falls outside the retained portion, SIFT can only show the retained opening. The selector changes which evidence is displayed. BM25 still uses the complete indexed text.
+
 ## How Explore changes the result set
 
 The ordinary search path computes a bounded candidate window and orders just the needed prefix. For hybrid queries, lexical and semantic ranks combine using reciprocal rank fusion. If a model reranker is configured, SIFT can rescore up to 30 hits.

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.3.1-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.4.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -30,6 +30,16 @@
 </picture>
 
 <sub>Interface preview with the bundled example records. The browser timing here reflects a local fixture. See measured performance below.</sub>
+
+## New in 0.4
+
+- **A slow origin no longer holds up a batch.** Skim keeps live workers running, commits ready pages and refills slots from other sites. A regression test holds one request open while two other origins finish and become searchable.
+- **Repeated HTTP searches reuse answers.** Each worker checks the database for commits before serving a cached result. The default budget is 8 MiB across workers. Set `--query-cache-mib 0` to turn it off.
+- **Snippets favor a cluster of distinct matches.** A search for `solar storage` can surface the paragraph that connects both terms. SIFT preserves the original wording, including Arabic text.
+- **Less allocation during indexing and retrieval.** Threads reuse Zstandard workspaces and prepared statements. A small compressed snippet with a known size can decode into a buffer sized for its own text.
+- **Measure your collection.** Open *Index statistics* to see requests in flight, recent live throughput, cache reuse and average live bytes per page.
+
+These changes use the existing on-disk format. Back up your store before upgrading. [How the crawler schedules work](docs/operations.md#live-scheduling-and-throughput) · [HTTP cache behavior](docs/api.md#http-result-cache) · [Passage selection](docs/ranking.md#how-sift-chooses-a-passage)
 
 ## Always-on search
 
@@ -110,7 +120,7 @@ Open `http://192.168.1.20:8787/` from a second computer. The same address serves
 
 ## Optional Docker for Linux
 
-The [tested Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49266067567) is an **8.34 MiB compressed download**. The download excludes the search database. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
+The [tested Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49277090794) is an **8.38 MiB compressed download**. The download excludes the search database. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
 
 From the repository root, choose one deployment.
 
@@ -147,10 +157,10 @@ PageRank uses actual followed links and redistributes dangling mass. Explore app
 
 | GitHub runner | Docs imported / s | Searches / s | p50 | p95 | p99 | Store |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Linux x64 | 5,145 | 768 | 1.24 ms | 2.37 ms | 2.46 ms | 10.16 MiB |
-| Windows x64 | 2,172 | 459 | 2.38 ms | 3.73 ms | 4.73 ms | 10.16 MiB |
+| Linux x64 | 5,321 | 686 | 1.04 ms | 2.61 ms | 2.69 ms | 10.16 MiB |
+| Windows x64 | 2,198 | 479 | 2.31 ms | 3.63 ms | 4.74 ms | 10.16 MiB |
 
-[Measured on the 0.3 release build](https://github.com/Hammurabi/sift/actions/runs/49260239031). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
+[Measured on the 0.4 release build](https://github.com/Hammurabi/sift/actions/runs/49277090718). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
 
 Reproduce with Python 3 and the release binary. The fixture generator uses seed 83, eight topics, 113 synthetic hosts and 96 random tokens per document in addition to topic text. It checks index integrity, warms eight query shapes, then times 500 serial top-ten searches inside the Rust process. The import rate includes opening the store and excludes generating the input. Search timing includes ranking and snippets. HTTP, embedding, reranking and live web fetching are outside this measurement.
 
@@ -163,11 +173,41 @@ Run the Python benchmark with `--documents 100000` for a larger synthetic test. 
 
 ### CPU and HTTP
 
-The [Linux transport test](https://github.com/Hammurabi/sift/actions/runs/49260239031) measured **777 searches/s** as the median of three 500-query runs pinned to one logical CPU. Without affinity, the median was 800. The server delivered **604 searches/s** over one persistent loopback connection and **753 searches/s** with four workers and four clients sharing the two available logical CPUs. Each HTTP configuration sent 240 requests after warmup. Reproduce with `python3 -I tools/transport.py ./target/release/sift` on Linux. These numbers describe the synthetic fixture and can vary between shared machines.
+The [Linux transport test](https://github.com/Hammurabi/sift/actions/runs/49277090718) measured **682 searches/s** as the median of three 500-query runs pinned to one logical CPU. Without affinity the median was 682. Both run the retrieval engine directly without HTTP caching.
+
+**What changes when requests repeat?** The same Linux runner had 2 available logical CPUs. Clients repeated eight lexical searches over persistent loopback connections to a stable 10,000-document index. Each configuration ran three times with 240 timed requests after warmup per run. The table gives the median throughput, median p95 latency and total cache hits in the enabled runs.
+
+| HTTP workers / clients | Cache off, searches/s | p95 | Cache on, searches/s | p95 | Hits / requests |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 / 1 | 565 | 2.93 ms | 5,077 | 0.21 ms | 720 / 720 |
+| 4 / 4 | 664 | 11.63 ms | 4,620 | 1.82 ms | 697 / 720 |
+
+Cached throughput measures reuse of previously computed results. Unique queries and frequent writes can yield far lower reuse. Run `python3 -I tools/transport.py ./target/release/sift` on Linux to reproduce both cases.
+
+### What changed from 0.3.1?
+
+A [separate side-by-side run](https://github.com/Hammurabi/sift/actions/runs/49278352127) pinned both Linux binaries to the same logical CPU. Four rounds alternated which binary went first. Each round imported the same 10,000 documents into a new store, checked integrity, warmed the eight queries and timed 1,000 direct searches per version with the HTTP cache out of the picture.
+
+| Median on that runner | 0.3.1 | 0.4.0 |
+| --- | ---: | ---: |
+| Documents imported per second | 4,257 | 5,329 |
+| Direct searches per second | 481 | 496 |
+| p95 latency | 3.64 ms | 3.56 ms |
+| Store on disk | 10,649,600 B | 10,649,600 B |
+
+**Import throughput rose 25.2%.** Direct search throughput rose 3.2% in this run, a small difference given the variation between rounds. The two builds returned the same 73 URL positions across eight top-ten lists. This checks for a ranking change on the fixture. It does not measure relevance across the web.
+
+In a [separate storage test](https://github.com/Hammurabi/sift/actions/runs/49277090718), reusing Zstandard contexts raised compression from 131,113 to 165,164 records/s and decompression from 272,049 to 426,046 records/s on 8,192 short synthetic records. Those rates isolate the codec and exclude indexing.
+
+To repeat the comparison, run the [comparison workflow](https://github.com/Hammurabi/sift/actions/workflows/compare.yml) while both recent successful Linux artifacts are available, or use your own release binaries on Linux.
+
+```sh
+python3 -I .github/check_versions.py ./previous/sift ./target/release/sift
+```
 
 ### From first URL to restart
 
-In the [0.3 network test](https://github.com/Hammurabi/sift/actions/runs/49260238866), two CCI prefixes supplied **16 URLs** and one WET object supplied **21,519 eligible records**. The service retained **21,009 searchable pages**. The queue held 24 URLs, including eight from WET. Two archive workers were observed active together. Restarting skipped all three completed inputs. The only files left were SQLite state and the collector lock.
+In the [0.4 network test](https://github.com/Hammurabi/sift/actions/runs/49276270187), two CCI prefixes supplied **16 URLs** and one WET object supplied **21,519 eligible records**. The service retained **21,009 searchable pages**. The queue held 24 URLs, including eight from WET. Two archive workers were observed active together. Restarting skipped all three completed inputs. The only files left were SQLite state and the collector lock.
 
 The test kept live requests disabled for those archive URLs. A separate empty store fetched a single public example, served a matching result and saved a revisit deadline. This checks the workflow without benchmarking live crawl speed.
 
@@ -261,13 +301,14 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.3 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.4 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 
 ```sh
 cargo test --locked --release --all-targets
 python -I tests/http.py ./target/release/sift
+python -I tests/cache.py ./target/release/sift
 python -I tests/runtime.py ./target/release/sift
 ```
 

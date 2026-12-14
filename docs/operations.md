@@ -61,9 +61,10 @@ The initial selection is stored on the first automatic run with seeding enabled.
 | `--cci-urls` | 128 | Maximum eligible URLs per shard, from 1 to 65,536. The queue may admit fewer. |
 | `--seed-files` | 0 | WET files to stream with `wet` or `both`. **Zero selects the whole multi-terabyte WET collection.** |
 | `--seed-workers` | 4 | 1–16 concurrent archive jobs across both sources. New transfers are staggered by a second. |
-| `--crawl-workers` | 16 | 1–256 concurrent live origins per batch. Robots checks, shared addresses, response times and the queue can reduce actual concurrency. |
+| `--crawl-workers` | 16 | 1–256 simultaneous live origins. Workers start on demand and are reused. Robots checks, shared addresses, response times and the queue can reduce actual concurrency. |
 | `--search-workers` | 4 | 1–32 HTTP workers on `--bind 127.0.0.1:8787` by default |
 | `--max-queue`, `--max-depth` | 100000, 6 | Maximum retained schedules and depth of link discovery |
+| `--query-cache-mib` | 8 | Total in-memory budget for [HTTP search results](api.md#http-result-cache), 0–256 MiB. Also works with `serve`. |
 | `--delay-ms`, `--refresh-hours` | 2000, 168 | Minimum spacing at one site and base revisit time |
 | `--no-crawl`, `--no-seed` | Off | Independently pause live fetching or archive work during this run |
 | `--start-url` | None | Repeat to enqueue public starting points. Existing crawl timers survive. |
@@ -141,6 +142,14 @@ Replace the example with permitted public sites. Supply a descriptive identity w
 Skim accepts default-port public HTTP and HTTPS pages, plain text, sitemaps, RSS and Atom. It bounds decoded responses and follows redirects through the same destination checks. It checks robots rules, site and IP gates, honors crawl directives, schedules retries, and uses ETag or Last-Modified validators where available. It does not execute scripts, solve challenges or extract PDF contents. HTML extraction uses a bounded DOM. JavaScript-only pages and non-UTF-8 sites may yield poor results.
 
 Use `--max-depth`, `--max-queue` and `--limit`. The latter counts URL jobs. Redirects, failures and validation requests affect throughput. Robots requests are additional. Each run stops at the limit, on storage pressure, or when no work is ready. Run again with no seeds to resume. The queue includes future revisits. Set its size for the number of origins and pages you can actually refresh.
+
+### Live scheduling and throughput
+
+Automatic collection assigns at most one outstanding job per origin. When a fetch finishes, the coordinator can store the page and schedule another eligible origin while slower requests continue. The coordinator owns SQLite writes. Workers share client connections, robots policies and host and IP deadlines. The foreground `crawl` command retains its bounded batch behavior.
+
+When many queued URLs belong to the same busy site, the scheduler inspects at most 1,024 due rows in a pass and remembers its place. It fetches full job metadata only for selected requests. After a restart the queue and persisted delays survive. The temporary scan position and outstanding work are reconstructed from the queue.
+
+Open **Index statistics** to compare outstanding jobs with the worker limit. Watch **Jobs/s** and **new pages/s** together. A high fetch rate with few new pages can indicate revisits, duplicates or rejected pages. Both figures measure live collection and exclude archive records. The displayed live bytes per page divide the space used by all active database pages, including queue and graph data, by the number of indexed documents. They exclude the WAL and free database pages.
 
 ### Recrawl policy
 
