@@ -17,15 +17,19 @@ jobs:
       - name: Build from the lockfile
         id: build
         run: cargo build --locked --release
+      - name: Verify directed links, SEO, stable recrawls and WET pipes
+        run: python -I .github/check_index.py ./target/release/sift
       - name: Read a bounded November 2026 WET sample
         run: |
           set -eo pipefail
           engine=./target/release/sift
           dir="$RUNNER_TEMP/cc-sample"
-          "$engine" --dir "$dir" seed --seed pilot-a --files 1 --limit 1000 --input-mib 256
+          "$engine" --dir "$dir" seed --seed pilot-a --files 1 --limit 100000 --input-mib 256
           "$engine" --dir "$dir" check
+          "$engine" --dir "$dir" bench --iterations 96 --query energy --query '"climate change"' --query 'battery storage' --query photography --query 'research -school' --query 'software OR programming' --query solar --query 'intitle:news'
           "$engine" --dir "$dir" stats | tee "$RUNNER_TEMP/stats.json"
           python -c 'import json, sys; assert json.load(open(sys.argv[1]))["documents"] > 0' "$RUNNER_TEMP/stats.json"
+          python -c 'import sys,pathlib; files=list(pathlib.Path(sys.argv[1]).iterdir()); assert files and all(f.name.startswith("sift.sqlite3") for f in files); print("Only SQLite state remains")' "$dir"
       - name: Fetch a single public example and verify lexical retrieval
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
