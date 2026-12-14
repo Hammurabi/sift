@@ -17,6 +17,10 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("SIFT_")}
+    if hasattr(os, "sched_getaffinity"):
+        cpu = min(os.sched_getaffinity(0))
+        os.sched_setaffinity(0, {cpu})
+        print(f"CPU pinned to logical processor {cpu}", flush=True)
     with tempfile.TemporaryDirectory(prefix="sift-index-") as temp:
         root = Path(temp)
         store = root / "store"

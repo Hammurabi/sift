@@ -40,7 +40,7 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
 // Deletions belong to the read snapshot and are never cached. At most 3 MiB
 // of IDs and lengths per worker, even when it serves several stores.
 thread_local! {
-    static MAPS: RefCell<Vec<(blake3::Hash, Rc<Map>)>> = const { RefCell::new(Vec::new()) };
+    static MAPS: RefCell<Vec<(blake3::Hash, Rc<Map>, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default, Clone)]
@@ -116,7 +116,7 @@ impl Map {
         let hash=cache.then(||blake3::hash(data));
         let hit=hash.and_then(|key| MAPS.with(|cell| {
             let mut maps=cell.borrow_mut();
-            let i=maps.iter().rposition(|(h,_)| *h==key)?;
+            let i=maps.iter().rposition(|(h,_,t)| *h==key && *t==tokens)?;
             let entry=maps.remove(i);
             let map=Rc::clone(&entry.1);
             maps.push(entry);
@@ -124,20 +124,21 @@ impl Map {
         }));
         let map=if let Some(m)=hit { m } else {
             let m=Rc::new(Self::unpack(data,n)?);
+            ensure!(m.total()==tokens,"invalid segment token count");
             if let Some(key)=hash {
                 MAPS.with(|cell| {
                     let mut maps=cell.borrow_mut();
-                    let mut size=n+maps.iter().map(|(_,m)|m.ids.len()).sum::<usize>();
+                    let mut size=n+maps.iter().map(|(_,m,_)|m.ids.len()).sum::<usize>();
                     while size>4*MAX_DOCS || maps.len()>=16 {
                         size-=maps.remove(0).1.ids.len();
                     }
-                    maps.push((key,Rc::clone(&m)));
+                    maps.push((key,Rc::clone(&m),tokens));
                 });
             }
             m
         };
         ensure!(map.ids.len()==n && map.ids[0]==row.get::<_,i64>(1)? &&
-            map.ids.last()==Some(&row.get(2)?) && tokens<=MAX_TOKENS && map.total()==tokens,
+            map.ids.last()==Some(&row.get(2)?) && tokens<=MAX_TOKENS,
             "invalid segment bounds");
         Ok(map)
     }
@@ -476,7 +477,14 @@ pub(crate) fn pack_checked(db:&Connection, pressured:impl Fn()->Result<bool>) ->
         if free==0 || free>=last { break; }
         check_space()?;
         last=free;
-        db.execute_batch("PRAGMA incremental_vacuum(4096); PRAGMA wal_checkpoint(PASSIVE)")?;
+        // SQLite emits one row for each page moved. Step to exhaustion
+        // before checkpointing, or a batch only releases its first page.
+        {
+            let mut vacuum=db.prepare("PRAGMA incremental_vacuum(4096)")?;
+            let mut rows=vacuum.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
     }
     db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
     Ok(json!({"sealed":sealed,"rewrites":rewrites,"before":before,"after":stats(db)?,
@@ -633,9 +641,78 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr,
     Ok((total,tokens,df))
 }
 
+#[inline]
+fn inverse_frequency(total:u64, n:u64)->f64 {
+    let x=((total.saturating_sub(n) as f64+0.5)/(n as f64+0.5)).ln();
+    if x<=0.0 {1e-6} else {x}
+}
+
+#[inline]
+fn saturation(weight:u32,penalty:f64)->f64 {
+    let tf=weight as f64/5.0;
+    (tf*2.2)/(tf+penalty)
+}
+
 pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                      args:&[Sql], limit:usize)->Result<Vec<(i64,f64)>> {
     if limit==0 {return Ok(vec![]);}
+    let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
+    let mut filter=if filters.is_empty() {None} else {
+        Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
+    };
+    let mut offer=|item:Ranked| -> Result<()> {
+        if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(()); }
+        if let Some(q)=&mut filter {
+            let id=Sql::Integer(item.0);
+            if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(());}
+        }
+        if heap.len()==limit {
+            *heap.peek_mut().unwrap()=item;
+        } else {
+            heap.push(item);
+        }
+        Ok(())
+    };
+
+    // A positive constant IDF cannot change the ordering of a one-term
+    // query. On a fully sealed snapshot, the directory already gives the
+    // exact average length. Stream term frequencies into the heap once,
+    // then multiply only the winners. No per-document match vectors.
+    if let ([atom],Expr::Atom(0))=(atoms,expr) {
+        if !atom.prefix && atom.terms.len()==1 && db.prepare_cached(
+            "SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
+            let (total,tokens):(i64,i64)=db.prepare_cached(
+                "SELECT coalesce(sum(slots),0),coalesce(sum(tokens),0) FROM packed_segments")?
+                .query_row([],|r| Ok((r.get(0)?,r.get(1)?)))?;
+            if total==0 {return Ok(Vec::new());}
+            ensure!(total>0 && tokens>=total,"bad directory totals");
+            let avg=tokens as f64/total as f64;
+            let mut df=0u64;
+            let mut q=db.prepare_cached("SELECT seg,slots FROM packed_segments ORDER BY hi")?;
+            let mut segments=q.query([])?;
+            while let Some(row)=segments.next()? {
+                let seg:i64=row.get(0)?;
+                let slots=row.get::<_,u32>(1)? as usize;
+                lexicon::lookup(db,seg,&atom.terms[0],false,|_,expected,data| {
+                    let rows=posting::frequencies(data,slots,atom.field)?;
+                    ensure!(atom.field.is_some() || rows.len()==expected as usize,"posting count mismatch");
+                    if !rows.is_empty() {
+                        let m=Map::immutable(db,seg,true)?;
+                        df+=rows.len() as u64;
+                        for (doc,tf) in rows {
+                            let d=doc as usize;
+                            let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
+                            offer(Ranked(m.ids[d],saturation(tf,penalty)))?;
+                        }
+                    }
+                    Ok(false)
+                })?;
+            }
+            let factor=inverse_frequency(total as u64,df);
+            return Ok(heap.into_sorted_vec().into_iter()
+                .map(|Ranked(id,score)|(id,score*factor)).collect());
+        }
+    }
     let mut keep=Vec::<Evidence>::new();
     let mut cost=0usize;
     let mut replay=false;
@@ -652,30 +729,12 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
         Ok(())
     })?;
     if total==0 {return Ok(vec![]);}
-    let idf:Vec<_>=df.into_iter().map(|n|{
-        let x=((total.saturating_sub(n) as f64+0.5)/(n as f64+0.5)).ln();
-        if x<=0.0 {1e-6} else {x}
-    }).collect();
+    let idf:Vec<_>=df.into_iter().map(|n|inverse_frequency(total,n)).collect();
     let avg=tokens as f64/total as f64;
-    let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
-    let mut filter=if filters.is_empty() {None} else {
-        Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
-    };
     let mut accept=|e:Evidence| -> Result<()> {
         let penalty=1.2*(0.25+0.75*e.len as f64/avg);
-        let score=e.freq.iter().map(|&(a,f)| {
-            let tf=f as f64/5.0;
-            idf[a]*((tf*2.2)/(tf+penalty))
-        }).sum();
-        let item=Ranked(e.id,score);
-        if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(()); }
-        if let Some(q)=&mut filter {
-            let id=Sql::Integer(e.id);
-            if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(());}
-        }
-        if heap.len()==limit { heap.pop(); }
-        heap.push(item);
-        Ok(())
+        let score=e.freq.iter().map(|&(a,f)| idf[a]*saturation(f,penalty)).sum();
+        offer(Ranked(e.id,score))
     };
     if replay {
         visit_matches(db,atoms,expr,&mut accept)?;
@@ -786,6 +845,56 @@ mod tests {
     fn page(n:i64)->Document {
         Document {url:format!("https://news.example/{n}"),title:format!("Report {n}"),
           text:format!("daily article {n} about the moon"),timestamp:100+n,..Default::default()}
+    }
+
+    #[test]
+    fn streaming_top_k_matches_general_scoring_across_two_segments() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut store=Store::open(dir.path(),None)?;
+        store.put_batch((1..=128).map(|n|{
+            let mut doc=page(n);
+            doc.text.push_str(&" extra".repeat(n as usize%11));
+            if n%17==0 { doc.text.push_str(" rare"); }
+            doc
+        }).collect())?;
+        let db=&store.db;
+        assert_eq!(rollover(db,64,false)?,64);
+        assert_eq!(stats(db)?["pending_documents"],64);
+        check(db)?;
+        db.execute("UPDATE packed_state SET estimate=?",[AUTO_ESTIMATE])?;
+        maybe_seal(db)?;
+        assert_eq!(stats(db)?["segments"],2);
+        check(db)?;
+        for (word,field) in [("daily",None),("rare",Some(0)),("report",Some(1)),
+                             ("news",Some(2)),("absent",None)] {
+            let atoms=[Atom{terms:vec![word.to_owned()],field,prefix:false}];
+            for limit in [1,7,100] {
+                let run=|expr:&Expr| search(db,&atoms,expr," AND (d.id>?)",&[Sql::Integer(5)],limit);
+                let fast=run(&Expr::Atom(0))?;
+                let general=run(&Expr::And(vec![Expr::Atom(0)]))?;
+                assert_eq!(fast,general);
+                if word!="absent" { assert!(!fast.is_empty()); }
+            }
+        }
+        assert_eq!(pack(db)?["rewrites"],1);
+        check(db)
+    }
+
+    #[test]
+    fn split_unicode_token_keeps_prefix_and_does_not_block_packing() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut store=Store::open(dir.path(),None)?;
+        let mut doc=page(1);
+        doc.text=format!("{} visible", "界".repeat(12000));
+        store.put_batch(vec![doc,page(2)])?;
+        let db=&store.db;
+        let words=vocabulary(db,"界界",8)?;
+        assert_eq!(words.len(),1);
+        pack(db)?;
+        assert_eq!(vocabulary(db,"界界",8)?,words);
+        let atom=Atom{terms:vec!["界界".into()],field:None,prefix:true};
+        assert_eq!(search(db,&[atom],&Expr::Atom(0),"",&[],10)?.len(),1);
+        check(db)
     }
 
     #[test]

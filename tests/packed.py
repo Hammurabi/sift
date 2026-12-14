@@ -111,6 +111,25 @@ def main(root):
     # Keep a small mutable FTS reference while testing mixed generations.
     reference = root / "reference"
     shutil.copytree(store, reference)
+    # Simulate the pre-segment v2 directory with an existing FTS5 tail.
+    # A read-only search must work before the first schema upgrade.
+    legacy = root / "legacy"
+    shutil.copytree(store, legacy)
+    with closing(sqlite3.connect(legacy / "sift.sqlite3")) as db:
+        db.executescript("""
+            DROP TRIGGER packed_new;
+            DROP TRIGGER packed_removed;
+            DROP TABLE packed_dead;
+            DROP TABLE packed_blocks;
+            DROP TABLE packed_maps;
+            DROP TABLE packed_segments;
+            DROP TABLE packed_state;
+            PRAGMA user_version=2;
+        """)
+    assert urls(legacy, "obsidian") == expected["ordering"]
+    assert cli(legacy, "bench", "--iterations", "1")["queries"]
+    seal(legacy)
+    assert urls(legacy, "obsidian") == expected["ordering"]
     seal(store)
     compare(store, expected)
 
