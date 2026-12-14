@@ -1,8 +1,10 @@
 """Pipe one pinned WET object to separate CLI processes without a disk archive."""
 from contextlib import ExitStack
 from email.utils import parsedate_to_datetime
+import errno
 import http.client
 import json
+import os
 import subprocess
 import time
 
@@ -38,6 +40,12 @@ def open_object():
         time.sleep(delay)
 
 
+def pipe_closed(error):
+    # Windows can signal an early reader exit as EINVAL on a pipe write.
+    return isinstance(error, BrokenPipeError) or (
+        os.name == "nt" and error.errno == errno.EINVAL)
+
+
 def stream(binaries, stores, limit, env):
     """Send the same byte stream to each independent importer with bounded buffers."""
     if not binaries or len(binaries) != len(stores):
@@ -65,7 +73,9 @@ def stream(binaries, stores, limit, env):
             for proc in active.copy():
                 try:
                     proc.stdin.write(block)
-                except BrokenPipeError:
+                except OSError as error:
+                    if not pipe_closed(error):
+                        raise
                     # A successful prefix import closes stdin at the limit.
                     active.remove(proc)
         response.close()
@@ -73,12 +83,17 @@ def stream(binaries, stores, limit, env):
         for proc in jobs:
             try:
                 proc.stdin.close()
-            except BrokenPipeError:
-                pass
+            except OSError as error:
+                if not pipe_closed(error):
+                    raise
             status = proc.wait(timeout=240)
             if status:
                 raise subprocess.CalledProcessError(status, proc.args)
             result = json.loads(proc.stdout.read())
+            if result["stop"] == "complete" and (remaining or proc not in active):
+                raise EOFError("importer finished before reading the WET object")
+            if result["stop"] == "limit" and result["submitted"] != limit:
+                raise RuntimeError("unexpected importer record count")
             if result["stop"] not in ("complete", "limit"):
                 raise RuntimeError(f"import stopped at {result['stop']}")
             result["sources"] = [OBJECT]

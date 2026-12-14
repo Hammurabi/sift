@@ -2,7 +2,7 @@ name: Compare packed index builds
 on:
   workflow_dispatch:
   push:
-    paths: ['benchmarks/compare.py', 'benchmarks/migration.py', 'benchmarks/web.py', '.github/workflows/compare-index.yml']
+    paths: ['benchmarks/compare.py', 'benchmarks/migration.py', 'benchmarks/web.py', 'benchmarks/test_stream.py', '.github/workflows/compare-index.yml']
 permissions:
   contents: read
 jobs:
@@ -21,6 +21,8 @@ jobs:
         with:
           path: candidate
           persist-credentials: false
+      - name: Check streaming, early exits and truncated responses offline
+        run: python3 -I candidate/benchmarks/test_stream.py
       - name: Build both locked release binaries with the same toolchain
         id: build
         run: |
