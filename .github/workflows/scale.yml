@@ -1,0 +1,31 @@
+name: SIFT growth experiment
+on:
+  push:
+    branches: [experiments/sift-scaling-20261214]
+    paths: ['experiments/**', '.github/workflows/scale.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: release
+        uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          name: sift-Linux-X64
+          github-token: ${{ github.token }}
+          run-id: 49239740508
+          path: target/release
+      - name: Rebuild from source if the original download expired
+        if: steps.release.outcome != 'success'
+        run: cargo build --release --locked
+      - name: Run serial and concurrent queries and compare WET storage
+        run: |
+          chmod +x target/release/sift
+          python3 -I experiments/scale.py target/release/sift
