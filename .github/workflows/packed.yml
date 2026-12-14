@@ -1,0 +1,21 @@
+name: Packed index comparison
+on:
+  workflow_dispatch:
+  push:
+    paths: ['benchmarks/index.py', '.github/workflows/packed.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
+      - name: Compare synthetic corpus
+        run: python -I benchmarks/index.py target/release/sift
+      - name: Compare a streamed Common Crawl sample
+        if: ${{ !cancelled() && hashFiles('target/release/sift') != '' }}
+        run: python -I benchmarks/index.py target/release/sift --wet
