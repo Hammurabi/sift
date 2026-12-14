@@ -1,0 +1,40 @@
+services:
+  sift:
+    build: .
+    image: sift:local
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    ports:
+      - "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}:8787/tcp"
+    volumes:
+      - "${SIFT_DATA_DIR:-sift-data}:/data"
+    environment:
+      SIFT_BIND_IP: "${SIFT_BIND_IP:-127.0.0.1}"
+      SIFT_PORT: "${SIFT_PORT:-8787}"
+      SIFT_SERVE_ONLY: "${SIFT_SERVE_ONLY:-false}"
+      SIFT_NO_SEED: "${SIFT_NO_SEED:-false}"
+      SIFT_NO_CRAWL: "${SIFT_NO_CRAWL:-false}"
+      SIFT_MAX_STORAGE: "${SIFT_MAX_STORAGE:-}"
+      SIFT_SEARCH_WORKERS: "${SIFT_SEARCH_WORKERS:-4}"
+      SIFT_SEED_WORKERS: "${SIFT_SEED_WORKERS:-4}"
+      SIFT_CRAWL_WORKERS: "${SIFT_CRAWL_WORKERS:-16}"
+      SIFT_SEED_SOURCE: "${SIFT_SEED_SOURCE:-cci}"
+      SIFT_CCI_FILES: "${SIFT_CCI_FILES:-0}"
+      SIFT_CCI_URLS: "${SIFT_CCI_URLS:-128}"
+      SIFT_SEED_FILES: "${SIFT_SEED_FILES:-0}"
+      SIFT_USER_AGENT: "${SIFT_USER_AGENT:-SkimBot/0.3}"
+      SIFT_START_URL: "${SIFT_START_URL:-}"
+      SIFT_MAX_QUEUE: "${SIFT_MAX_QUEUE:-100000}"
+      SIFT_MAX_DEPTH: "${SIFT_MAX_DEPTH:-6}"
+      SIFT_DELAY_MS: "${SIFT_DELAY_MS:-2000}"
+      SIFT_REFRESH_HOURS: "${SIFT_REFRESH_HOURS:-168}"
+      SIFT_RANK_INTERVAL_SECS: "${SIFT_RANK_INTERVAL_SECS:-21600}"
+      SIFT_MAINTENANCE_INTERVAL_SECS: "${SIFT_MAINTENANCE_INTERVAL_SECS:-900}"
+volumes:
+  sift-data:

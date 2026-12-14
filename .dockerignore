@@ -1,0 +1,8 @@
+# Only ship build inputs. Stores, archives, local configuration and VCS stay out.
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!docker/
+!docker/entrypoint.sh

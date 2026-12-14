@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+# Explicit subcommands run directly. The default process supervises automatic
+# collection and turns a Docker stop into a bounded SIFT shutdown.
+if [ "$#" -gt 0 ]; then
+    exec sift --dir /data "$@"
+fi
+for flag in "${SIFT_SERVE_ONLY:-false}" "${SIFT_NO_SEED:-false}" "${SIFT_NO_CRAWL:-false}"; do
+    case "$flag" in
+        true|false) ;;
+        *) echo "Use true or false for SIFT_SERVE_ONLY, SIFT_NO_SEED and SIFT_NO_CRAWL" >&2; exit 2 ;;
+    esac
+done
+set -- --dir /data --lan --allow-host "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}"
+if [ "${SIFT_SERVE_ONLY:-false}" = true ]; then
+    exec sift "$@" serve --bind 0.0.0.0:8787 --workers "${SIFT_SEARCH_WORKERS:-4}"
+fi
+
+set -- "$@" --bind 0.0.0.0:8787 \
+    --search-workers "${SIFT_SEARCH_WORKERS:-4}" \
+    --seed-workers "${SIFT_SEED_WORKERS:-4}" --crawl-workers "${SIFT_CRAWL_WORKERS:-16}" \
+    --seed-source "${SIFT_SEED_SOURCE:-cci}" --seed-files "${SIFT_SEED_FILES:-0}" \
+    --cci-files "${SIFT_CCI_FILES:-0}" --cci-urls "${SIFT_CCI_URLS:-128}" \
+    --max-queue "${SIFT_MAX_QUEUE:-100000}" --max-depth "${SIFT_MAX_DEPTH:-6}" \
+    --delay-ms "${SIFT_DELAY_MS:-2000}" --refresh-hours "${SIFT_REFRESH_HOURS:-168}" \
+    --user-agent "${SIFT_USER_AGENT:-SkimBot/0.3}" \
+    --rank-interval-secs "${SIFT_RANK_INTERVAL_SECS:-21600}" \
+    --maintenance-interval-secs "${SIFT_MAINTENANCE_INTERVAL_SECS:-900}"
+
+if [ "${SIFT_NO_SEED:-false}" = true ]; then set -- "$@" --no-seed; fi
+if [ "${SIFT_NO_CRAWL:-false}" = true ]; then set -- "$@" --no-crawl; fi
+if [ -n "${SIFT_MAX_STORAGE:-}" ]; then set -- "$@" --max-storage "$SIFT_MAX_STORAGE"; fi
+if [ -n "${SIFT_START_URL:-}" ]; then set -- "$@" --start-url "$SIFT_START_URL"; fi
+
+sift "$@" &
+child=$!
+shutdown() {
+    trap '' INT TERM
+    if ! sift --dir /data stop >/dev/null; then
+        kill -TERM "$child" 2>/dev/null || true
+    fi
+    wait "$child" || true
+    exit 0
+}
+trap shutdown INT TERM
+wait "$child"
