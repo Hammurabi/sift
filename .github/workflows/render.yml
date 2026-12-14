@@ -50,6 +50,11 @@ jobs:
             --mount "type=volume,source=$sock,target=/run/sift-render,readonly" \
             --mount "type=bind,source=$exe,target=/sift-test,readonly" \
             --entrypoint /sift-test sift-render:local real_browser_to_index --ignored --nocapture
+      - name: Collect renderer resource counters on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose exec -T renderer sh -c 'cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory.events; df -h /tmp /dev/shm' || true
       - name: Show diagnostics and remove ephemeral resources
         if: always()
         run: |

@@ -141,11 +141,13 @@ def budget(path):
 def measure(path):
     samples = []
     for i in range(5):
+        print(f"Starting render sample {i + 1}/5", flush=True)
         start = time.perf_counter()
         out, _ = render(path, """<main></main><script>
             document.querySelector('main').textContent = navigator.userAgent + ' ' + (6 * 7);
         </script>""")
         samples.append((time.perf_counter() - start) * 1000)
+        print(f"Finished render sample {i + 1}/5 in {samples[-1]:.1f} ms", flush=True)
         assert f">{USER_AGENT} 42<" in out, out
     print(f"Warm browser, five fresh contexts, median inline render {statistics.median(samples):.1f} ms")
 

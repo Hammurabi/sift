@@ -5,7 +5,7 @@
 use crate::{lexicon, posting::{self, Posting}, routing};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
-use std::cell::OnceCell;
+use std::{cell::{OnceCell,RefCell},rc::Rc};
 
 const DOCS: usize = 65_536;
 const TOKENS: usize = 4 * 1024 * 1024;
@@ -271,21 +271,34 @@ impl<'a> Builder<'a> {
                     }
                     Ok(())
                 })?;
-                // Pay for the compressed placement map, row and a safety
-                // margin for page compression before accepting the change.
                 if replacement_bytes<STAGING && saving>meta.len() as i64+256+(tape.0.len()/256) as i64 {
-                    let n:usize=groups.iter().map(|g|g.placements.len()).sum();
-                    self.db.execute("INSERT INTO packed_shared(seg,chunks,placements,reused,data) VALUES(?,?,?,?,?)",
-                        params![self.seg,groups.len() as i64,n as i64,reused as i64,meta])?;
-                } else { edits.clear(); }
+                    // Position gaps in highly regular templates can be very
+                    // compressible on their own. Measure both complete page
+                    // streams before paying for any placement metadata.
+                    let mut alternate=lexicon::Builder::new(self.db,self.seg)?;
+                    self.index.buffer();
+                    alternate.buffer();
+                    let mut changes=edits.into_iter().peekable();
+                    tape.visit(|id,t,df,bytes| {
+                        self.index.push(t,df,bytes)?;
+                        if changes.peek().is_some_and(|v|v.0==id) {
+                            let (_,alt)=changes.next().unwrap();
+                            alternate.push(t,df,&alt)
+                        } else {alternate.push(t,df,bytes)}
+                    })?;
+                    let plain=self.index.footprint()?;
+                    let candidate=alternate.footprint()?+meta.len()+256;
+                    if candidate+plain/256<plain {
+                        let n:usize=groups.iter().map(|g|g.placements.len()).sum();
+                        self.db.execute("INSERT INTO packed_shared(seg,chunks,placements,reused,data) VALUES(?,?,?,?,?)",
+                            params![self.seg,groups.len() as i64,n as i64,reused as i64,meta])?;
+                        self.index=alternate;
+                    }
+                    self.index.finish()?;
+                    return Ok(self.routes);
+                }
             }
-            let mut changes=edits.into_iter().peekable();
-            tape.visit(|id,t,df,bytes| {
-                if changes.peek().is_some_and(|v|v.0==id) {
-                    let (_,alt)=changes.next().unwrap();
-                    self.index.push(t,df,&alt)
-                } else {self.index.push(t,df,bytes)}
-            })?;
+            tape.visit(|_,t,df,bytes|self.index.push(t,df,bytes))?;
         }
         self.index.finish()?;
         Ok(self.routes)
@@ -294,10 +307,17 @@ impl<'a> Builder<'a> {
 
 // Lazy per-segment expansion. A listing of ordinary documents never needs
 // a placement-table lookup, even when its segment also shares other terms.
+type CacheEntry = (blake3::Hash,usize,Rc<Vec<Chunk>>);
+thread_local! {
+    // At most four small placement directories per worker. Key by stored
+    // bytes and slot count, including across multiple database snapshots.
+    static HOT: RefCell<Vec<CacheEntry>> = const {RefCell::new(Vec::new())};
+}
+
 pub(crate) struct Reader {
     seg:i64,
     docs:usize,
-    chunks:OnceCell<Vec<Chunk>>,
+    chunks:OnceCell<Rc<Vec<Chunk>>>,
 }
 
 impl Reader {
@@ -310,11 +330,29 @@ impl Reader {
             let mut stmt=db.prepare_cached("SELECT data,chunks,placements,reused FROM packed_shared WHERE seg=?")?;
             let mut rows=stmt.query([self.seg])?;
             let r=rows.next()?.context("missing shared passage directory")?;
-            let groups=decode(r.get_ref(0)?.as_blob()?,self.docs)?;
+            let data=r.get_ref(0)?.as_blob()?;
+            let hash=blake3::hash(data);
+            let hit=HOT.with(|cell| {
+                let cache=cell.borrow();
+                cache.iter().rev().find(|(key,docs,_)|*key==hash && *docs==self.docs)
+                    .map(|entry|Rc::clone(&entry.2))
+            });
+            let fresh=hit.is_none();
+            let groups=match hit {
+                Some(chunks)=>chunks,
+                None=>Rc::new(decode(data,self.docs)?),
+            };
             let n:usize=groups.iter().map(|g|g.placements.len()).sum();
             let reused:usize=groups.iter().map(|g|(g.placements.len()-1)*g.len as usize).sum();
             ensure!(groups.len() as i64==r.get::<_,i64>(1)? && n as i64==r.get::<_,i64>(2)?
                 && reused as i64==r.get::<_,i64>(3)?,"shared directory counts disagree");
+            if fresh && n<=16_384 {
+                HOT.with(|cell| {
+                    let mut cache=cell.borrow_mut();
+                    if cache.len()==4 { cache.remove(0); }
+                    cache.push((hash,self.docs,Rc::clone(&groups)));
+                });
+            }
             let _=self.chunks.set(groups);
         }
         self.chunks.get().unwrap().get(doc as usize-self.docs).context("unknown shared passage")
@@ -325,38 +363,94 @@ impl Reader {
         if rows.last().is_none_or(|p|(p.doc as usize)<self.docs) {return Ok(rows);}
         let virtuals=rows.split_off(rows.partition_point(|p|(p.doc as usize)<self.docs));
         let mut expanded:usize=rows.iter().map(|p|p.positions.len()).sum();
+        // Keep appending sparse or already ordered postings. For dense,
+        // interleaved copies, move each position list into a document slot
+        // once and append subsequent spans there without temporary vectors.
+        let mut slots: Option<Vec<Vec<u32>>> = None;
+        let mut overlap=false;
         for p in virtuals {
             let chunk=self.chunk(db,p.doc)?;
             ensure!(p.positions.last().is_some_and(|&n|n<chunk.len),"invalid shared offset");
             expanded+=chunk.placements.len()*p.positions.len();
             ensure!(expanded<=TOKENS,"impossible passage expansion");
-            for &(doc,start) in &chunk.placements {
-                rows.push(Posting{doc,positions:p.positions.iter().map(|n|start+n).collect()});
+            if slots.is_none() {
+                let count=rows.len()+chunk.placements.len();
+                overlap|=rows.last().is_some_and(|r|r.doc>=chunk.placements[0].0);
+                if count>=64 && count*2>=self.docs && (overlap || count>self.docs) {
+                    let mut dense=vec![Vec::<u32>::new();self.docs];
+                    for mut row in rows.drain(..) {
+                        let dest=&mut dense[row.doc as usize];
+                        if dest.is_empty() { *dest=row.positions; }
+                        else { dest.append(&mut row.positions); }
+                    }
+                    slots=Some(dense);
+                }
+            }
+            if let Some(dense)=&mut slots {
+                for &(doc,start) in &chunk.placements {
+                    dense[doc as usize].extend(p.positions.iter().map(|&n|start+n));
+                }
+            } else {
+                for &(doc,start) in &chunk.placements {
+                    rows.push(Posting{doc,positions:p.positions.iter().map(|n|start+n).collect()});
+                }
             }
         }
-        if rows.windows(2).all(|w|w[0].doc<w[1].doc) {return Ok(rows);}
-        rows.sort_unstable_by_key(|p|p.doc);
-        let mut merged:Vec<Posting>=Vec::with_capacity(rows.len().min(self.docs));
-        for mut p in rows {
-            if let Some(prev)=merged.last_mut().filter(|r|r.doc==p.doc) {
-                prev.positions.append(&mut p.positions);
-            } else { merged.push(p); }
+        if let Some(dense)=slots {
+            rows.extend(dense.into_iter().enumerate().filter_map(|(doc,positions)|
+                (!positions.is_empty()).then_some(Posting{doc:doc as u32,positions})));
+        } else {
+            if rows.windows(2).all(|w|w[0].doc<w[1].doc) {return Ok(rows);}
+            rows.sort_unstable_by_key(|p|p.doc);
+            let mut merged:Vec<Posting>=Vec::with_capacity(rows.len().min(self.docs));
+            for mut p in rows {
+                if let Some(prev)=merged.last_mut().filter(|r|r.doc==p.doc) {
+                    prev.positions.append(&mut p.positions);
+                } else { merged.push(p); }
+            }
+            rows=merged;
         }
-        for p in &mut merged {
-            p.positions.sort_unstable();
+        for p in &mut rows {
+            if !p.positions.is_sorted() { p.positions.sort_unstable(); }
             ensure!(p.positions.windows(2).all(|w|w[0]<w[1]),"overlapping shared terms");
         }
-        Ok(merged)
+        Ok(rows)
     }
 
     pub(crate) fn frequencies(&self,db:&Connection,data:&[u8],field:Option<u32>)->Result<Vec<(u32,u32)>> {
         let mut rows=posting::frequencies(data,DOCS,field)?;
         if rows.last().is_none_or(|p|(p.0 as usize)<self.docs) {return Ok(rows);}
         let virtuals=rows.split_off(rows.partition_point(|p|(p.0 as usize)<self.docs));
+        let mut slots: Option<Vec<u32>> = None;
+        let mut overlap=false;
         for (id,weight) in virtuals {
             let chunk=self.chunk(db,id)?;
             ensure!(weight<=5*chunk.len,"invalid shared term weight");
-            rows.extend(chunk.placements.iter().map(|&(d,_)|(d,weight)));
+            if slots.is_none() {
+                let count=rows.len()+chunk.placements.len();
+                overlap|=rows.last().is_some_and(|r|r.0>=chunk.placements[0].0);
+                if count>=64 && count*2>=self.docs && (overlap || count>self.docs) {
+                    let mut dense=vec![0u32;self.docs];
+                    for (doc,n) in rows.drain(..) {
+                        let dest=&mut dense[doc as usize];
+                        *dest=dest.checked_add(n).context("frequency overflow")?;
+                    }
+                    slots=Some(dense);
+                }
+            }
+            if let Some(dense)=&mut slots {
+                for &(doc,_) in &chunk.placements {
+                    let dest=&mut dense[doc as usize];
+                    *dest=dest.checked_add(weight).context("frequency overflow")?;
+                }
+            } else {
+                rows.extend(chunk.placements.iter().map(|&(d,_)|(d,weight)));
+            }
+        }
+        if let Some(dense)=slots {
+            rows.extend(dense.into_iter().enumerate().filter_map(|(doc,weight)|
+                (weight!=0).then_some((doc as u32,weight))));
+            return Ok(rows);
         }
         if rows.windows(2).all(|w|w[0].0<w[1].0) {return Ok(rows);}
         rows.sort_unstable_by_key(|p|p.0);
@@ -417,6 +511,55 @@ mod tests {
         assert_eq!(reader.frequencies(&db,&data,None)?,[(0,50),(1,10),(2,10)]);
         assert_eq!(reader.frequencies(&db,&data,Some(1))?,[(0,25)]);
         assert_eq!(reader.frequencies(&db,&data,Some(0))?,[(0,25),(1,10),(2,10)]);
+        Ok(())
+    }
+
+    #[test]
+    fn dense_expansion_preserves_direct_rows_and_earlier_sparse_copies()->Result<()> {
+        let db=Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE packed_shared(seg INTEGER,data BLOB,chunks INTEGER,placements INTEGER,reused INTEGER)")?;
+        // Begin with a few overlapping lists, then promote to direct slots
+        // midway through expansion. Some documents never contain the term.
+        let groups=[
+            Chunk{len:32,placements:(0..20).flat_map(|d|[(d,0),(d,100)]).collect()},
+            Chunk{len:32,placements:(10..100).map(|d|(d,60)).collect()},
+            Chunk{len:32,placements:(0..12).map(|d|(d,150)).collect()},
+        ];
+        let n=groups.iter().map(|g|g.placements.len() as i64).sum::<i64>();
+        db.execute("INSERT INTO packed_shared VALUES(7,?,3,?,?)",params![encode(&groups)?,n,32*(n-3)])?;
+        let reader=Reader::new(7,128);
+        let mut posts:Vec<_>=(0..128).step_by(17)
+            .map(|doc|Posting{doc,positions:vec![41,1<<30,2<<30]}).collect();
+        posts.extend([
+            Posting{doc:128,positions:vec![1,9,29]},
+            Posting{doc:129,positions:vec![0,11]},
+            Posting{doc:130,positions:vec![17]},
+        ]);
+        let mut expected=Vec::new();
+        for doc in 0..128 {
+            let mut positions=Vec::new();
+            if doc<20 { positions.extend([1,9,29]); }
+            if doc%17==0 { positions.push(41); }
+            if (10..100).contains(&doc) { positions.extend([60,71]); }
+            if doc<20 { positions.extend([101,109,129]); }
+            if doc<12 { positions.push(167); }
+            if doc%17==0 { positions.extend([1<<30,2<<30]); }
+            if !positions.is_empty() { expected.push(Posting{doc,positions}); }
+        }
+        let data=posting::encode(&posts)?;
+        let plain=posting::encode(&expected)?;
+        assert_eq!(reader.positions(&db,&data)?,expected);
+        for field in [None,Some(0),Some(1),Some(2)] {
+            assert_eq!(reader.frequencies(&db,&data,field)?,posting::frequencies(&plain,128,field)?);
+        }
+        // A single dense but ordered span needs no merge.
+        let ordered=posting::encode(&[Posting{doc:129,positions:vec![0,11]}])?;
+        assert_eq!(reader.positions(&db,&ordered)?,
+            (10..100).map(|doc|Posting{doc,positions:vec![60,71]}).collect::<Vec<_>>());
+        assert_eq!(reader.frequencies(&db,&ordered,None)?,
+            (10..100).map(|doc|(doc,10)).collect::<Vec<_>>());
+        posts[0].positions.insert(0,1);
+        assert!(reader.positions(&db,&posting::encode(&posts)?).is_err());
         Ok(())
     }
 }

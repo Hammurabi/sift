@@ -8,6 +8,9 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, Option
 use serde_json::{json, Value};
 use std::{cell::RefCell, cmp::Ordering, collections::{BTreeMap, BinaryHeap}, rc::Rc, time::Instant};
 
+#[path = "pruning.rs"]
+mod pruning;
+
 const MAX_DOCS: usize = 65_536;
 const MAX_TOKENS: u64 = 4 * 1024 * 1024;
 const AUTO_DOCS: i64 = 16_384;
@@ -691,19 +694,26 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut filter=if filters.is_empty() {None} else {
         Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
     };
-    let mut offer=|item:Ranked| -> Result<()> {
-        if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(()); }
+    let mut offer=|item:Ranked| -> Result<f64> {
+        let cutoff=|h:&BinaryHeap<Ranked>| if h.len()<limit {0.0} else {h.peek().unwrap().1};
+        if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(cutoff(&heap)); }
         if let Some(q)=&mut filter {
             let id=Sql::Integer(item.0);
-            if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(());}
+            if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(cutoff(&heap));}
         }
         if heap.len()==limit {
             *heap.peek_mut().unwrap()=item;
         } else {
             heap.push(item);
         }
-        Ok(())
+        Ok(cutoff(&heap))
     };
+    if let Some(union)=pruning::eligible(atoms,expr) {
+        if db.prepare_cached("SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
+            pruning::run(db,atoms,&routes,union,&mut offer)?;
+            return Ok(heap.into_sorted_vec().into_iter().map(|Ranked(id,score)|(id,score)).collect());
+        }
+    }
 
     // A positive constant IDF cannot change the ordering of a one-term
     // query. On a fully sealed snapshot, the directory already gives the
@@ -767,7 +777,8 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut accept=|e:Evidence| -> Result<()> {
         let penalty=1.2*(0.25+0.75*e.len as f64/avg);
         let score=e.freq.iter().map(|&(a,f)| idf[a]*saturation(f,penalty)).sum();
-        offer(Ranked(e.id,score))
+        offer(Ranked(e.id,score))?;
+        Ok(())
     };
     if replay {
         visit_matches(db,atoms,expr,&routes,&mut accept)?;
@@ -819,6 +830,12 @@ pub(crate) fn check(db:&Connection)->Result<()> {
     ensure!(db.query_row("SELECT ?1=(SELECT count(*) FROM fts_docsize)
         AND ?2=(SELECT count(*) FROM packed_dead)",params![pending,stale],|r|r.get::<_,bool>(0))?,
         "packed counters disagree");
+    ensure!(!db.prepare(
+        "SELECT 1 FROM packed_cost c LEFT JOIN packed_shared h USING(seg)
+         WHERE c.shared!=coalesce(length(h.data),0) OR c.chunks!=coalesce(h.chunks,0)
+         OR c.placements!=coalesce(h.placements,0) OR c.reused!=coalesce(h.reused,0)
+         OR c.filters!=coalesce((SELECT sum(length(data)) FROM packed_routes WHERE seg=c.seg),0) LIMIT 1")?
+         .exists([])?,"incorrect auxiliary index sizes");
     let mut ids=db.prepare("SELECT id FROM docs ORDER BY id")?;
     let mut live=ids.query([])?;
     let mut previous=0;

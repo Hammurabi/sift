@@ -119,6 +119,9 @@ def main(root):
         db.executescript("""
             DROP TRIGGER packed_new;
             DROP TRIGGER packed_removed;
+            DROP TABLE packed_routes;
+            DROP TABLE packed_cost;
+            DROP TABLE packed_shared;
             DROP TABLE packed_dead;
             DROP TABLE packed_blocks;
             DROP TABLE packed_maps;

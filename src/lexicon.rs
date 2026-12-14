@@ -62,6 +62,7 @@ fn take(src: &mut &[u8]) -> Result<u32> {
 
 pub(crate) struct Builder<'a> {
     insert: CachedStatement<'a>,
+    buffered: Option<Vec<(String, Vec<u8>)>>,
     seg: i64,
     compressor: zstd::bulk::Compressor<'static>,
     data: Vec<u8>,
@@ -79,6 +80,7 @@ impl<'a> Builder<'a> {
         data.extend_from_slice(MAGIC);
         data.push(0);
         Ok(Self {
+            buffered: None,
             insert: db.prepare_cached("INSERT INTO packed_blocks(seg,last,data) VALUES(?,?,?)")?,
             seg,
             compressor: zstd::bulk::Compressor::new(3)?,
@@ -147,7 +149,11 @@ impl<'a> Builder<'a> {
         }
         let tag = blake3::hash(&self.data);
         self.data.extend_from_slice(&tag.as_bytes()[..TAG]);
-        self.insert.execute(params![self.seg, &self.last, &self.data])?;
+        if let Some(pages) = &mut self.buffered {
+            pages.push((self.last.clone(), self.data.clone()));
+        } else {
+            self.insert.execute(params![self.seg, &self.last, &self.data])?;
+        }
         self.data.truncate(HEADER);
         self.data[3] = 0;
         if self.data.capacity() > 4 * MAX_PAGE { self.data.shrink_to(MAX_PAGE + TAG); }
@@ -158,7 +164,25 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<()> { self.flush() }
+    // Compare complete page streams, including front coding, page tags and
+    // Zstandard. Counting integer-code bits alone can prefer a larger index.
+    pub(crate) fn buffer(&mut self) { self.buffered = Some(Vec::new()); }
+
+    pub(crate) fn footprint(&mut self) -> Result<usize> {
+        self.flush()?;
+        let pages = self.buffered.as_ref().context("unbuffered index trial")?;
+        Ok(pages.iter().map(|(k, v)| k.len() + v.len() + 20).sum())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.flush()?;
+        if let Some(pages) = self.buffered {
+            for (key, data) in pages {
+                self.insert.execute(params![self.seg, key, data])?;
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Entry {

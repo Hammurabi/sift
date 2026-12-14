@@ -172,6 +172,7 @@ pub struct Store {
     pub db: Connection,
     pub dir: PathBuf,
     pub budget: u64,
+    admission: crate::admission::Model,
 }
 
 fn pragma(db: &Connection, name: &str) -> Result<u64> {
@@ -311,6 +312,7 @@ impl Store {
             db,
             dir,
             budget: size,
+            admission: Default::default(),
         })
     }
 
@@ -325,7 +327,7 @@ impl Store {
         );
         db.execute_batch("PRAGMA query_only=ON")?;
         let budget = db.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))?.try_into()?;
-        Ok(Self { db, dir, budget })
+        Ok(Self { db, dir, budget, admission: Default::default() })
     }
 
     pub fn stats(&self) -> Result<Value> {
@@ -469,13 +471,16 @@ impl Store {
                 ensure!(file_bytes(&self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
             }
             let mut output = Vec::with_capacity(n);
+            let mut samples = Vec::new();
             for d in docs {
                 if source == Source::Import && withdrawal(&tx, &d.url, Marker::Check)? {
                     output.push(Outcome::Blocked);
                     continue;
                 }
                 let live_url = (source == Source::Live).then(|| d.url.clone());
-                let outcome = write_doc(&tx, d, pool)?;
+                let sample=crate::admission::Sample::new(&d.text);
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample))?;
+                if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let Some(url) = live_url {
                         withdrawal(&tx, &url, Marker::Clear)?;
@@ -484,6 +489,8 @@ impl Store {
                 output.push(outcome);
             }
             tx.commit()?;
+            // Failed batches and duplicate captures never train the model.
+            for sample in samples {self.admission.learn(sample);}
             Ok(output)
         })();
         // SQLITE_FULL rolls the batch back. A smaller import can resume at a record boundary.
@@ -555,6 +562,14 @@ impl Store {
         }
         let tx=self.db.unchecked_transaction()?;
         crate::packed::check(&tx)?;
+        {
+            let mut stmt=tx.prepare("SELECT body,title,url FROM docs WHERE length(body)>0")?;
+            let mut rows=stmt.query([])?;
+            while let Some(row)=rows.next()? {
+                crate::text_codec::unpack(row.get_ref(0)?.as_blob()?,row.get_ref(1)?.as_str()?,
+                    row.get_ref(2)?.as_str()?).context("invalid document display text")?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -689,8 +704,16 @@ fn make_room(
     let mut cost = 0.0;
     {
         let mut query = db.prepare_cached(
-            "SELECT url,utility,size,quality FROM docs WHERE id<>?1
-             ORDER BY utility,timestamp LIMIT ?2",
+            // Re-rank only the bottom of the existing eviction index. A
+            // high-authority page or one with strong SEO earns protection
+            // even if these scores changed since the page was admitted.
+            "SELECT v.url,
+                v.utility*(1.0+0.35*coalesce(r.pagerank,0)+0.10*coalesce(r.seo,0)) AS adjusted,
+                v.size,v.quality
+             FROM (SELECT id,url,size,quality,utility,timestamp FROM docs
+                   WHERE id<>?1 ORDER BY utility,timestamp LIMIT ?2*4) v
+             LEFT JOIN ranks r ON r.id=v.id
+             ORDER BY adjusted,v.timestamp,v.id LIMIT ?2",
         )?;
         let mut rows = query.query(params![own_id, MAX_VICTIMS as i64])?;
         while needed > 0 {
@@ -714,7 +737,12 @@ fn make_room(
     Ok(true)
 }
 
-fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
+#[cfg(test)]
+fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
+    write_weighted(db,d,pool,1.0)
+}
+
+fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -781,17 +809,26 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         + 256
         + d.links.len().min(16) * 17
         + d.embedding.as_ref().map_or(0, |v| v.len() / 8 + 120);
-    if !make_room(db, old, size as u64, d.quality, pool)? {
+    let admission_quality=((d.quality+0.05)*novelty-0.05).max(0.0);
+    if !make_room(db, old, size as u64, admission_quality, pool)? {
         return Ok(Outcome::Full);
     }
     if old.is_some() {
         purge(db, &d.url)?;
     }
+    // Canonical HTTP URLs already contain the complete ASCII authority.
+    // Store a compact slice length when it is shorter than the host itself.
+    let reference;
+    let host=if host.is_ascii() && host.len()>4 &&
+            d.url.get(parsed.scheme().len()+3..).is_some_and(|s|s.starts_with(host)) {
+        reference=format!("@{}",host.len());
+        reference.as_str()
+    } else {host};
     db.prepare_cached(
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?.execute(params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
-        digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
+        digest.as_bytes().as_slice(),"",size as i64,(admission_quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
     let id = db.last_insert_rowid();
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
         .execute(params![id, d.title, d.text, d.url])?;
