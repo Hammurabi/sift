@@ -890,11 +890,11 @@ mod tests {
                 let start = Instant::now();
                 for _ in 0..N {
                     black_box(if idx == 0 {
-                        db.query_row(
+                        u64::try_from(db.query_row(
                             "SELECT (page_count - freelist_count) * page_size
                              FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",
-                            [], |r| r.get::<_, u64>(0),
-                        )?
+                            [], |r| r.get::<_, i64>(0),
+                        )?)?
                     } else {
                         used(&db)?
                     });
