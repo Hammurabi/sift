@@ -359,6 +359,32 @@ fn excluded_element(el: ElementRef<'_>) -> bool {
         || el.value().attr("aria-hidden") == Some("true")
 }
 
+// A UTF-8 scalar occupies at most four bytes. Most article bodies are
+// large enough to skip counting characters entirely.
+fn thin(s: &str) -> bool {
+    const MIN_TEXT: usize = 240;
+    s.len() < MIN_TEXT || (s.len() <= (MIN_TEXT - 1) * 4 && s.chars().nth(MIN_TEXT - 1).is_none())
+}
+
+impl Page {
+    fn loading_shell(&self) -> bool {
+        if self.structured { return false; }
+        let Some(doc) = &self.doc else { return true };
+        let body = doc.text.trim().trim_end_matches(['.', '…', '!', ' ']);
+        body.is_empty() || ["loading", "please wait", "loading content", "please enable javascript",
+            "you need to enable javascript to run this app", "جار التحميل", "جاري التحميل"]
+            .iter().any(|s| body.eq_ignore_ascii_case(s))
+    }
+
+    fn keep_previous(&self, exists: bool) -> bool {
+        if !self.candidate || self.rules.exclude || self.rules.nofollow { return false; }
+        // A short article can be complete even when the site has a script.
+        // Only suppress known placeholders or an actual interrupted refresh.
+        self.loading_shell() || (exists && matches!(self.status,
+            render::Status::Busy | render::Status::Failed))
+    }
+}
+
 fn html_page(base: &Url, text: &str, token: &str, rules: Restrictions) -> Result<Page> {
     extract_html(base, text, token, rules, true)
 }
@@ -459,7 +485,7 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
     }
     // No extra full-DOM walk or JSON parsing for a populated document.
     // Count scalars, not bytes, so a short Arabic or CJK shell qualifies too.
-    if initial && body.chars().nth(239).is_none() && text.contains('<') {
+    if initial && thin(&body) && text.contains('<') {
         if let Some(data) = structured::extract(&html) {
             if data.text.chars().take(240).count() > body.chars().count() {
                 if !data.title.is_empty() { title = data.title; }
@@ -468,7 +494,7 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
                 page.structured = true;
             }
         }
-        page.candidate = body.chars().nth(239).is_none() && structured::needs_js(&html);
+        page.candidate = thin(&body) && structured::needs_js(&html);
     }
     if !body.is_empty() {
         page.doc = Some(Document { url: base.to_string(), title, text: body, description, lang,
@@ -1176,11 +1202,9 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                 Change::Page(page, tag, date) => {
                     stages.observe(&page);
                     retry_render = matches!(page.status, render::Status::Busy | render::Status::Failed);
-                    let incomplete = page.candidate && !matches!(page.status, render::Status::Rendered)
-                        && !page.rules.exclude && !page.rules.nofollow;
+                    let keep = page.keep_previous(j.digest.is_some());
                     links = page.links;
-                    if incomplete && (j.digest.is_some() || page.doc.as_ref().is_some_and(|d|
-                        !page.structured && d.text.chars().nth(23).is_none())) {
+                    if keep {
                         // Never replace a previously useful representation with a
                         // loading shell just because the browser is offline or busy.
                         unchanged += 1;
@@ -1609,6 +1633,33 @@ mod tests {
         assert_eq!(queue_len(&s.db)?, 1);
         assert_eq!(ready(&s.db, 1)?[0].url, next);
         assert_eq!(s.stats()?["documents"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn thin_pages_can_change_without_a_renderer_and_placeholders_cannot_overwrite() -> Result<()> {
+        let base = Url::parse("https://news.example/price")?;
+        let load = |text: &str| html_page(&base, &format!("<main>{text}</main><script>x()</script>"),
+                                             "SkimBot", Restrictions::default());
+        for s in ["a", "ش", "語", "🌞"] {
+            assert!(thin(&s.repeat(239)));
+            assert!(!thin(&s.repeat(240)));
+        }
+        let mut p = load("Price change 8%")?;
+        assert!(p.candidate && !p.keep_previous(true) && !p.keep_previous(false));
+        p.status = render::Status::NoGain;
+        assert!(!p.keep_previous(true));
+        for status in [render::Status::Failed, render::Status::Busy] {
+            p.status = status;
+            assert!(p.keep_previous(true));
+            assert!(!p.keep_previous(false));
+        }
+        for shell in ["", "Loading...", "Please wait…", "جاري التحميل"] {
+            let mut p = load(shell)?;
+            assert!(p.keep_previous(true) && p.keep_previous(false));
+            p.rules.exclude = true;
+            assert!(!p.keep_previous(true));
+        }
         Ok(())
     }
 

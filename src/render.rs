@@ -73,7 +73,7 @@ fn merge(page: &mut Page, base: &Url, token: &str, html: &str) -> Result<Status>
     if !next.rules.nofollow {
         extend_unique(&mut next.links, std::mem::take(&mut page.links));
     }
-    page.links = next.links;
+    page.links = std::mem::take(&mut next.links);
     page.rules = next.rules;
     if page.rules.exclude {
         page.doc = None;
@@ -82,10 +82,12 @@ fn merge(page: &mut Page, base: &Url, token: &str, html: &str) -> Result<Status>
     if page.rules.nofollow {
         if let Some(doc) = &mut page.doc { doc.links.clear(); }
     }
+    if next.loading_shell() { return Ok(Status::NoGain); }
+    let was_shell = page.loading_shell();
     if let Some(mut doc) = next.doc {
         if let Some(before) = page.doc.as_mut() {
             if doc.text.chars().count() <= before.text.chars().count()
-                && (page.structured || doc.text == before.text || doc.text.chars().nth(23).is_none())
+                && (page.structured || doc.text == before.text || !was_shell && doc.text.chars().nth(23).is_none())
             {
                 extend_unique(&mut before.links, doc.links);
                 return Ok(Status::NoGain);
