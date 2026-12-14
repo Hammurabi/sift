@@ -106,7 +106,10 @@ fn bench(store:&Store,iterations:u32,mut queries:Vec<String>)->Result<Value>{
 fn run()->Result<Value>{
     let args=Cli::parse();
     let dir=args.dir.context("--dir <PATH> is required; no default data directory")?;
-    let mut store=Store::open(&dir,args.budget_bytes)?;
+    let read=matches!(&args.action,Action::Search{..}|Action::Suggest{..}|Action::Bench{..}|Action::Stats);
+    let mut store=if read && args.budget_bytes.is_none() {
+        Store::reader(&dir).context("open a SIFT store created with init or import")?
+    } else {Store::open(&dir,args.budget_bytes)?};
     match args.action {
         Action::Init|Action::Stats=>store.stats(),
         Action::Import(opts)=>ingest::import(&mut store,&opts),

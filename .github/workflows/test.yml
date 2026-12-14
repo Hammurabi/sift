@@ -1,7 +1,7 @@
 name: SIFT
 on:
   push:
-    paths: ['src/**', 'Cargo.toml', 'tests/**', 'examples/**']
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/**']
   pull_request:
 permissions:
   contents: read
@@ -15,12 +15,19 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup default stable
-      - name: Compile and test
-        run: cargo test --all-targets --no-fail-fast
-      - name: Build and smoke test
+      - name: Record the initial dependency resolution and formatting diff
         run: |
-          cargo build --release
-          ./target/release/sift --dir "$RUNNER_TEMP/sift" import examples/pages.jsonl
-          ./target/release/sift --dir "$RUNNER_TEMP/sift" search "solar"
-          ./target/release/sift --dir "$RUNNER_TEMP/sift" check
-          ./target/release/sift --dir "$RUNNER_TEMP/sift" bench --iterations 500
+          cargo generate-lockfile
+          echo START_LOCK
+          cat Cargo.lock
+          echo END_LOCK
+          cargo fmt --all
+          echo START_DIFF
+          git diff -- '*.rs'
+          echo END_DIFF
+      - name: Test release profile
+        run: cargo test --locked --release --all-targets --no-fail-fast
+      - name: Verify UI and API over loopback
+        run: python3 tests/http.py target/release/sift
+      - name: Measure the public fixture
+        run: python3 tools/benchmark.py target/release/sift

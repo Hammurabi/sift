@@ -93,13 +93,20 @@ fn pragma(db: &Connection, name: &str) -> Result<u64> {
 }
 
 fn used(db: &Connection) -> Result<u64> {
-    Ok((pragma(db,"page_count")?-pragma(db,"freelist_count")?) * pragma(db,"page_size")?)
+    Ok(db.query_row("SELECT (page_count - freelist_count) * page_size
+        FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",[],|row|row.get(0))?)
 }
 
-fn file_bytes(dir: &Path) -> u64 {
-    ["","-wal","-shm","-journal"].iter().map(|suffix| {
-        dir.join(format!("{DB}{suffix}")).metadata().map(|m|m.len()).unwrap_or(0)
-    }).sum()
+fn file_bytes(dir: &Path) -> Result<u64> {
+    let mut bytes=0;
+    for suffix in ["","-wal","-shm","-journal"] {
+        match dir.join(format!("{DB}{suffix}")).metadata(){
+            Ok(m)=>bytes+=m.len(),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    Ok(bytes)
 }
 
 fn db_path(dir: &Path) -> Result<PathBuf> {
@@ -159,6 +166,8 @@ impl Store {
         let dir=dir.canonicalize()?;
         let db=Connection::open_with_flags(db_path(&dir)?,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         configure(&db)?;
+        ensure!(pragma(&db,"application_id")?==0x53494654 && pragma(&db,"user_version")?==1,
+            "expected a SIFT data directory");
         db.execute_batch("PRAGMA query_only=ON")?;
         let budget=db.query_row("SELECT bytes FROM limits WHERE id=1",[],|r|r.get(0))?;
         Ok(Self{db,dir,budget})
@@ -174,7 +183,8 @@ impl Store {
             total+=n;
         }
         let scalar=|q:&str| self.db.query_row(q,[],|r|r.get::<_,i64>(0));
-        Ok(json!({"documents":total,"tiers":tiers,"bytes":file_bytes(&self.dir),
+        Ok(json!({"documents":total,"tiers":tiers,"bytes":file_bytes(&self.dir)?,
+            "vectors":scalar("SELECT COALESCE((SELECT population FROM vector_meta WHERE singleton=1),0)")?,
             "budget_bytes":self.budget,"database_limit_bytes":self.budget*70/100,
             "database_used_bytes":used(&self.db)?,
             "blocked":scalar("SELECT count(*) FROM blocked")?,
@@ -189,6 +199,10 @@ impl Store {
     pub fn put_batch(&mut self, mut docs:Vec<Document>)->Result<Vec<Outcome>>{
         let n=docs.len();
         if n==0 {return Ok(vec![])}
+        if file_bytes(&self.dir)?>self.budget*9/10 {
+            self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            if file_bytes(&self.dir)?>self.budget*9/10 { return Ok(vec![Outcome::Full;n]); }
+        }
         // Keep all network requests outside the SQLite write transaction.
         for d in &mut docs {
             d.url=canonical_url(&d.url)?;
@@ -201,13 +215,11 @@ impl Store {
             d.description=clean(&d.description,1024);
             if d.timestamp<=0 {d.timestamp=now();}
             if d.embedding.is_none() && std::env::var_os("SIFT_EMBED_URL").is_some()
-                && !blocked(&self.db,&d.url)? {
+                && !blocked(&self.db,&d.url)?
+                && !self.db.prepare_cached("SELECT 1 FROM docs WHERE url=? AND timestamp>?")?
+                    .exists(params![d.url,d.timestamp])? {
                 d.embedding=crate::vector::embed(&format!("{}\n{}",d.title,prefix(&d.text,8192)))?;
             }
-        }
-        if file_bytes(&self.dir)>self.budget*9/10 {
-            self.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
-            if file_bytes(&self.dir)>self.budget*9/10 { return Ok(vec![Outcome::Full;n]); }
         }
         let pool=self.budget*70/100;
         let result=(||->Result<Vec<Outcome>>{
@@ -253,6 +265,8 @@ impl Store {
         for sql in [
             "SELECT 1 FROM pragma_foreign_key_check LIMIT 1",
             "SELECT 1 FROM docs JOIN blocked USING(url) LIMIT 1",
+            "SELECT 1 WHERE (SELECT count(*) FROM vector_codes) <> COALESCE((SELECT population FROM vector_meta),0)",
+            "SELECT 1 FROM vector_codes JOIN vector_meta ON singleton=1 WHERE 8*length(code)<>dim LIMIT 1",
             "SELECT id FROM docs EXCEPT SELECT rowid FROM fts LIMIT 1",
             "SELECT rowid FROM fts EXCEPT SELECT id FROM docs LIMIT 1",
         ] {
@@ -306,7 +320,8 @@ fn write_doc(db:&Connection, d:Document, pool:u64)->Result<Outcome>{
     };
     let packed=zstd::bulk::compress(kept.as_bytes(),3)?;
     let host=Url::parse(&d.url)?.host_str().context("invalid host")?.to_owned();
-    let size=packed.len()+d.url.len()+d.title.len()+d.description.len()+d.text.len()/3+192;
+    let size=packed.len()+d.url.len()+d.title.len()+d.text.len()/3+192
+        +d.embedding.as_ref().map_or(0, |v| v.len()/8+120);
     let occupied=used(db)?;
     if old.is_none() && occupied+size as u64>pool*94/100 {
         // Evict only if the incoming score improves quality per estimated byte.
@@ -320,7 +335,7 @@ fn write_doc(db:&Connection, d:Document, pool:u64)->Result<Outcome>{
     if old.is_some(){purge(db,&d.url)?;}
     db.execute("INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
-         digest.as_bytes().as_slice(),d.description,size as i64,(d.quality+0.05)/(size as f64).sqrt()])?;
+         digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt()])?;
     let id=db.last_insert_rowid();
     db.execute("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)",params![id,d.title,d.text,d.url])?;
     if let Some(v)=d.embedding {crate::vector::index(db,id,&v)?;}
