@@ -10,7 +10,11 @@ fn admit(out: &mut Vec<String>, seen: &mut HashSet<Url>, base: &Url, raw: &str, 
     if out.len() >= MAX_XML_LINKS || raw.is_empty() || raw.len() > MAX_URL {
         return;
     }
-    let parsed = if sitemap { Url::parse(raw) } else { base.join(raw) };
+    let parsed = if sitemap {
+        Url::parse(raw)
+    } else {
+        base.join(raw)
+    };
     let Ok(parsed) = parsed else { return };
     let Ok(url) = checked(parsed) else { return };
     if (!sitemap || url.host_str() == base.host_str()) && seen.insert(url.clone()) {
@@ -60,10 +64,15 @@ pub(super) fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
                                 let attr = attr?;
                                 match attr.key.as_ref() {
                                     b"href" => {
-                                        href = Some(attr.decode_and_unescape_value(xml.decoder())?.into_owned());
+                                        href = Some(
+                                            attr.decode_and_unescape_value(xml.decoder())?
+                                                .into_owned(),
+                                        );
                                     }
                                     b"rel" => {
-                                        alternate = attr.decode_and_unescape_value(xml.decoder())? == "alternate";
+                                        alternate = attr
+                                            .decode_and_unescape_value(xml.decoder())?
+                                            == "alternate";
                                     }
                                     _ => {}
                                 }
@@ -122,7 +131,8 @@ mod tests {
             "<urlset><url><loc>https://example.org/a?x=1&amp;y=2</loc>\
              <image:image><image:loc>https://example.org/b</image:loc></image:image></url>\
              <url><loc>https://other.org/</loc></url></urlset>",
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(links, vec!["https://example.org/a?x=1&y=2"]);
         assert_eq!(read("<sitemapindex><sitemap><loc>https://example.org/f.xml</loc></sitemap></sitemapindex>").unwrap(),
             vec!["https://example.org/f.xml"]);

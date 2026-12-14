@@ -38,6 +38,8 @@ def main():
                 raw = response.read()
                 assert response.status == status, (response.status, path, raw[:400])
                 assert "Content-Security-Policy" in response.headers
+                mime = "text/html" if path == "/" and status == 200 else "application/json"
+                assert response.headers.get_content_type() == mime
                 return raw if path == "/" and status == 200 else json.loads(raw)
             finally:
                 conn.close()
@@ -63,7 +65,7 @@ def main():
             request("/api/search?q=solar&limit=400", status=400)
             request("/admin", status=404)
             assert run("remove", "https://energy.example/solar/storage")["removed"]
-            assert len(request("/api/search?q=solar")["results"]) == 1
+            assert len(request("/api/search?q=solar&lang=en")["results"]) == 1
             assert request("/api/stats")["documents"] == 5
             print("HTTP smoke checks passed")
         finally:

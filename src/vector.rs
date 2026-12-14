@@ -32,7 +32,7 @@ pub fn init(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS vector_add AFTER INSERT ON vector_codes
           BEGIN UPDATE vector_meta SET population=population+1 WHERE singleton=1; END;
         CREATE TRIGGER IF NOT EXISTS vector_drop AFTER DELETE ON vector_codes
-          BEGIN UPDATE vector_meta SET population=population-1 WHERE singleton=1; END;"
+          BEGIN UPDATE vector_meta SET population=population-1 WHERE singleton=1; END;",
     )?;
     // Expression indexes keep the 3-byte LSH keys out of the primary rows.
     // They still cost B-tree space on disk in addition to the 32/64-byte code.
@@ -61,12 +61,20 @@ fn model_for_db() -> Result<String> {
 }
 
 fn population(db: &Connection, model: &str, dim: usize) -> Result<Option<i64>> {
-    let stored = db.query_row(
-        "SELECT model,dim,format,population FROM vector_meta WHERE singleton=1",
-        [],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
-    ).optional()?;
+    let stored = db
+        .query_row(
+            "SELECT model,dim,format,population FROM vector_meta WHERE singleton=1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
     if let Some((name, width, format, count)) = stored {
         ensure!(name == model && width == dim as i64 && format == FORMAT,
                 "vector model, dimension or encoding mismatch; use the original embedding space or a fresh index");
@@ -76,9 +84,14 @@ fn population(db: &Connection, model: &str, dim: usize) -> Result<Option<i64>> {
 }
 
 fn validate(v: &[f32]) -> Result<()> {
-    ensure!(matches!(v.len(), 256 | 512), "expected 256 or 512 embedding components");
-    ensure!(v.iter().all(|x| x.is_finite()) && v.iter().any(|&x| x != 0.0),
-            "embedding must be finite and nonzero");
+    ensure!(
+        matches!(v.len(), 256 | 512),
+        "expected 256 or 512 embedding components"
+    );
+    ensure!(
+        v.iter().all(|x| x.is_finite()) && v.iter().any(|&x| x != 0.0),
+        "embedding must be finite and nonzero"
+    );
     Ok(())
 }
 
@@ -119,7 +132,11 @@ fn rotate(v: &[f32]) -> Result<Vec<f64>> {
 
 fn pack(x: &[f64]) -> Vec<u8> {
     x.chunks_exact(8)
-        .map(|chunk| chunk.iter().fold(0u8, |a, &b| (a << 1) | u8::from(b >= 0.0)))
+        .map(|chunk| {
+            chunk
+                .iter()
+                .fold(0u8, |a, &b| (a << 1) | u8::from(b >= 0.0))
+        })
         .collect()
 }
 
@@ -151,21 +168,27 @@ pub fn remove(db: &Connection, id: i64) -> Result<()> {
 // lookup per byte instead of evaluating 256/512 branches or unpacking floats.
 fn score_table(x: &[f64]) -> Vec<[f64; 256]> {
     let scale = (x.len() as f64).sqrt().recip();
-    x.chunks_exact(8).map(|chunk| {
-        let mut table = [0.0; 256];
-        table[0] = -chunk.iter().sum::<f64>() * scale;
-        for i in 1usize..256 {
-            table[i] = table[i & (i - 1)]
-                + 2.0 * scale * chunk[7 - i.trailing_zeros() as usize];
-        }
-        table
-    }).collect()
+    x.chunks_exact(8)
+        .map(|chunk| {
+            let mut table = [0.0; 256];
+            table[0] = -chunk.iter().sum::<f64>() * scale;
+            for i in 1usize..256 {
+                table[i] =
+                    table[i & (i - 1)] + 2.0 * scale * chunk[7 - i.trailing_zeros() as usize];
+            }
+            table
+        })
+        .collect()
 }
 
 fn score(tables: &[[f64; 256]], code: &[u8]) -> Result<f64> {
     ensure!(tables.len() == code.len(), "corrupt vector code length");
-    Ok(tables.iter().zip(code).map(|(t, &b)| t[b as usize])
-       .sum::<f64>().clamp(-1.0, 1.0))
+    Ok(tables
+        .iter()
+        .zip(code)
+        .map(|(t, &b)| t[b as usize])
+        .sum::<f64>()
+        .clamp(-1.0, 1.0))
 }
 
 // Prefix keys are unsigned, big-endian, 24-bit values. The range is inclusive.
@@ -257,10 +280,14 @@ fn endpoint(raw: &str) -> Result<Url> {
         Some(Host::Domain("localhost")) => true,
         _ => false,
     };
-    ensure!(url.scheme() == "https" || (url.scheme() == "http" && local),
-            "model endpoint requires HTTPS or loopback HTTP");
-    ensure!(url.username().is_empty() && url.password().is_none() && url.fragment().is_none(),
-            "do not include credentials or fragments in model URLs");
+    ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "model endpoint requires HTTPS or loopback HTTP"
+    );
+    ensure!(
+        url.username().is_empty() && url.password().is_none() && url.fragment().is_none(),
+        "do not include credentials or fragments in model URLs"
+    );
     Ok(url)
 }
 
@@ -284,11 +311,19 @@ fn post<T: DeserializeOwned>(url: Url, key: &str, payload: Value) -> Result<T> {
         ensure!(secret.len() <= 8192, "invalid model credential length");
         request = request.bearer_auth(secret);
     }
-    let response = request.send().map_err(|_| anyhow!("model request failed"))?;
-    ensure!(response.status().is_success(), "model HTTP status {}", response.status());
+    let response = request
+        .send()
+        .map_err(|_| anyhow!("model request failed"))?;
+    ensure!(
+        response.status().is_success(),
+        "model HTTP status {}",
+        response.status()
+    );
     const MAX: usize = 128 * 1024;
     let mut body = Vec::new();
-    response.take(MAX as u64 + 1).read_to_end(&mut body)
+    response
+        .take(MAX as u64 + 1)
+        .read_to_end(&mut body)
         .map_err(|_| anyhow!("failed reading model response"))?;
     ensure!(body.len() <= MAX, "model response too large");
     serde_json::from_slice(&body).map_err(|_| anyhow!("invalid model response"))
@@ -316,24 +351,34 @@ struct EmbeddingRow {
 /// OpenAI-compatible full /v1/embeddings URL. With no SIFT_EMBED_URL the
 /// function returns None without constructing an HTTP client.
 pub fn embed(text: &str) -> Result<Option<Vec<f32>>> {
-    let Some(raw) = setting("SIFT_EMBED_URL")? else { return Ok(None) };
+    let Some(raw) = setting("SIFT_EMBED_URL")? else {
+        return Ok(None);
+    };
     let model = setting("SIFT_EMBED_MODEL")?.context("set SIFT_EMBED_MODEL")?;
     ensure!(model.len() <= 512, "embedding model name too long");
     let mut body = json!({"model": model, "input": clip(text, 8192), "encoding_format": "float"});
-    let dim = setting("SIFT_EMBED_DIM")?.map(|v| v.parse::<usize>()).transpose()?;
+    let dim = setting("SIFT_EMBED_DIM")?
+        .map(|v| v.parse::<usize>())
+        .transpose()?;
     if let Some(d) = dim {
         ensure!(matches!(d, 256 | 512), "SIFT_EMBED_DIM must be 256 or 512");
         body["dimensions"] = json!(d);
     }
     let mut reply: EmbeddingResponse = post(endpoint(&raw)?, "SIFT_EMBED_KEY", body)?;
     if let Some(name) = reply.model {
-        ensure!(name == model, "embedding service returned a different model");
+        ensure!(
+            name == model,
+            "embedding service returned a different model"
+        );
     }
     ensure!(reply.data.len() == 1, "expected one embedding result");
     let vector = reply.data.remove(0).embedding;
     validate(&vector)?;
     if let Some(d) = dim {
-        ensure!(vector.len() == d, "embedding service returned a different dimension");
+        ensure!(
+            vector.len() == d,
+            "embedding service returned a different dimension"
+        );
     }
     Ok(Some(vector))
 }
@@ -353,8 +398,10 @@ fn align(results: Vec<Ranked>, n: usize) -> Result<Vec<f64>> {
     ensure!(results.len() == n, "incomplete rerank response");
     let mut scores = vec![f64::NAN; n];
     for row in results {
-        ensure!(row.index < n && scores[row.index].is_nan() && row.relevance_score.is_finite(),
-                "invalid rerank index or score");
+        ensure!(
+            row.index < n && scores[row.index].is_nan() && row.relevance_score.is_finite(),
+            "invalid rerank index or score"
+        );
         scores[row.index] = row.relevance_score;
     }
     Ok(scores)
@@ -363,17 +410,26 @@ fn align(results: Vec<Ranked>, n: usize) -> Result<Vec<f64>> {
 /// Cohere-compatible full /rerank URL. Each returned score corresponds to the
 /// input at the same offset, irrespective of response order.
 pub fn rerank(query: &str, texts: &[String]) -> Result<Option<Vec<f64>>> {
-    let Some(raw) = setting("SIFT_RERANK_URL")? else { return Ok(None) };
+    let Some(raw) = setting("SIFT_RERANK_URL")? else {
+        return Ok(None);
+    };
     if texts.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    ensure!(texts.len() <= 100, "reranking supports up to 100 candidates");
+    ensure!(
+        texts.len() <= 100,
+        "reranking supports up to 100 candidates"
+    );
     let model = setting("SIFT_RERANK_MODEL")?.context("set SIFT_RERANK_MODEL")?;
     ensure!(model.len() <= 512, "reranking model name too long");
     let docs: Vec<_> = texts.iter().map(|s| clip(s, 4096)).collect();
-    let result: RerankResponse = post(endpoint(&raw)?, "SIFT_RERANK_KEY", json!({
-        "query": clip(query, 4096), "documents": docs, "model": model, "top_n": texts.len()
-    }))?;
+    let result: RerankResponse = post(
+        endpoint(&raw)?,
+        "SIFT_RERANK_KEY",
+        json!({
+            "query": clip(query, 4096), "documents": docs, "model": model, "top_n": texts.len()
+        }),
+    )?;
     Ok(Some(align(result.results, texts.len())?))
 }
 
@@ -386,7 +442,7 @@ mod tests {
         db.execute_batch(
             "PRAGMA foreign_keys=ON;
              CREATE TABLE docs(id INTEGER PRIMARY KEY);
-             INSERT INTO docs VALUES(1),(2),(3);"
+             INSERT INTO docs VALUES(1),(2),(3);",
         )?;
         init(&db)?;
         init(&db)?;
@@ -410,9 +466,12 @@ mod tests {
             let similarity = score(&table, &code)?;
             assert!(similarity > 0.6 && similarity <= 1.0);
             let other_code = pack(&other);
-            let expected = x.iter().zip(&other).map(|(&q, &d)| {
-                if d >= 0.0 { q } else { -q }
-            }).sum::<f64>() / (n as f64).sqrt();
+            let expected = x
+                .iter()
+                .zip(&other)
+                .map(|(&q, &d)| if d >= 0.0 { q } else { -q })
+                .sum::<f64>()
+                / (n as f64).sqrt();
             assert!((score(&table, &other_code)? - expected).abs() < 1e-10);
             assert!(score(&table, &other_code[1..]).is_err());
         }
@@ -459,14 +518,17 @@ mod tests {
             "WITH RECURSIVE ids(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM ids WHERE i<5000)
              INSERT INTO docs SELECT i FROM ids;
              INSERT INTO vector_codes SELECT id,(SELECT code FROM vector_codes WHERE id=1)
-             FROM docs WHERE id>1;"
+             FROM docs WHERE id>1;",
         )?;
         let hits = search(&db, &v, 5000)?;
         assert_eq!(hits.len(), BUCKET_CAP * 2);
         assert_eq!(hits[0].0, 1);
         assert_eq!(hits.last().unwrap().0, 5000);
         assert_eq!(prefix_range(0xabcdef, 8), ([0xab, 0, 0], [0xab, 255, 255]));
-        assert_eq!(prefix_range(0xabcdef, 24), ([0xab, 0xcd, 0xef], [0xab, 0xcd, 0xef]));
+        assert_eq!(
+            prefix_range(0xabcdef, 24),
+            ([0xab, 0xcd, 0xef], [0xab, 0xcd, 0xef])
+        );
         let masks = probes(&[0.0; 24], 24);
         assert_eq!(masks.len(), 40);
         assert!(masks.contains(&1) && masks.contains(&(3 << 22)));
@@ -485,7 +547,10 @@ mod tests {
             "results": [{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]
         }))?;
         assert_eq!(align(reply.results, 2)?, [0.1, 0.9]);
-        let row = |index| Ranked { index, relevance_score: 0.2 };
+        let row = |index| Ranked {
+            index,
+            relevance_score: 0.2,
+        };
         assert!(align(vec![row(1), row(1)], 2).is_err());
         assert!(align(vec![row(2), row(0)], 2).is_err());
         assert!(align(vec![row(0)], 2).is_err());

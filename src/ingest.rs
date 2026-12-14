@@ -85,7 +85,12 @@ impl<'a> Sink<'a> {
     fn new(store: &'a mut Store, tier: Option<&'a str>, limit: u64) -> Result<Self> {
         ensure!(limit > 0, "--limit must be positive");
         Ok(Self {
-            store, tier, limit, pending: Vec::new(), bytes: 0, stats: Stats::default(),
+            store,
+            tier,
+            limit,
+            pending: Vec::new(),
+            bytes: 0,
+            stats: Stats::default(),
         })
     }
 
@@ -123,7 +128,10 @@ impl<'a> Sink<'a> {
             return Ok(());
         };
         if doc.text.trim().is_empty()
-            || !matches!(doc.tier.as_str(), "" | "auto" | "full" | "passage" | "compact")
+            || !matches!(
+                doc.tier.as_str(),
+                "" | "auto" | "full" | "passage" | "compact"
+            )
             || url.len() > 8192
             || doc.lang.len() > 256
             || doc.title.len() + doc.description.len() > MAX_HEADER
@@ -142,7 +150,15 @@ impl<'a> Sink<'a> {
             doc.timestamp = now();
         }
         if doc.title.trim().is_empty() {
-            doc.title = doc.text.trim_start().lines().next().unwrap_or("").chars().take(200).collect();
+            doc.title = doc
+                .text
+                .trim_start()
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect();
         }
         self.bytes += doc.text.len() + doc.title.len() + doc.description.len() + doc.url.len();
         self.pending.push(doc);
@@ -342,7 +358,10 @@ fn process<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result
     } else {
         json_stream(&mut input, out)?;
     }
-    ensure!(input.get_ref().limit() > 0, "source exceeds 4 GiB expanded limit");
+    ensure!(
+        input.get_ref().limit() > 0,
+        "source exceeds 4 GiB expanded limit"
+    );
     out.flush()
 }
 
@@ -366,7 +385,10 @@ pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
 // Only accept segment objects under the pinned archive. There is no arbitrary
 // URL, path join, URL decoding or redirect in this import path.
 fn valid_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix(CRAWL).and_then(|s| s.strip_prefix("segments/")) else {
+    let Some(rest) = path
+        .strip_prefix(CRAWL)
+        .and_then(|s| s.strip_prefix("segments/"))
+    else {
         return false;
     };
     let Some((segment, file)) = rest.split_once("/wet/") else {
@@ -381,7 +403,9 @@ fn valid_path(path: &str) -> bool {
         && file.starts_with("CC-MAIN-")
         && file.ends_with(".warc.wet.gz")
         && !file.contains("..")
-        && file.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        && file
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
 // Bottom-k hashing gives reproducible file sampling without keeping a path
@@ -396,7 +420,10 @@ fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<S
     while line(&mut manifest, &mut buf, 1024)? != 0 {
         rows += 1;
         let path = std::str::from_utf8(&buf)?;
-        ensure!(rows <= 200_000 && valid_path(path), "unexpected WET manifest entry");
+        ensure!(
+            rows <= 200_000 && valid_path(path),
+            "unexpected WET manifest entry"
+        );
         let hash = *base.clone().update(path.as_bytes()).finalize().as_bytes();
         if heap.len() < count || heap.peek().is_some_and(|(h, _)| hash < *h) {
             heap.push((hash, path.to_owned()));
@@ -412,13 +439,22 @@ fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<S
 }
 
 fn fetch(client: &Client, path: &str, remaining: u64) -> Result<Option<(impl Read, u64)>> {
-    ensure!(path == MANIFEST || valid_path(path), "path outside pinned archive");
+    ensure!(
+        path == MANIFEST || valid_path(path),
+        "path outside pinned archive"
+    );
     let response = client
         .get(format!("https://data.commoncrawl.org/{path}"))
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()?;
-    ensure!(response.status() == reqwest::StatusCode::OK, "archive HTTP {}", response.status());
-    let len = response.content_length().context("archive object has no Content-Length")?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "archive HTTP {}",
+        response.status()
+    );
+    let len = response
+        .content_length()
+        .context("archive object has no Content-Length")?;
     ensure!(len > 0, "empty archive response");
     if len > remaining {
         return Ok(None);
@@ -427,7 +463,10 @@ fn fetch(client: &Client, path: &str, remaining: u64) -> Result<Option<(impl Rea
 }
 
 pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
-    ensure!((1..=4096).contains(&opts.input_mib), "input budget must be 1..=4096 MiB");
+    ensure!(
+        (1..=4096).contains(&opts.input_mib),
+        "input budget must be 1..=4096 MiB"
+    );
     ensure!((1..=32).contains(&opts.files), "expected 1..=32 files");
     let budget = opts.input_mib * MIB as u64;
     let mut out = Sink::new(store, Some(&opts.tier), opts.limit)?;
@@ -491,7 +530,12 @@ mod tests {
     }
 
     fn opts(path: PathBuf) -> Import {
-        Import { path, format: "auto".into(), tier: None, limit: 100 }
+        Import {
+            path,
+            format: "auto".into(),
+            tier: None,
+            limit: 100,
+        }
     }
 
     #[test]
@@ -567,7 +611,10 @@ mod tests {
         let path = |i: i32| format!("{CRAWL}segments/123.4/wet/CC-MAIN-20261114-{i}.warc.wet.gz");
         let a = format!("{}\n{}\n{}\n", path(1), path(2), path(3));
         let b = format!("{}\n{}\n{}\n", path(3), path(1), path(2));
-        assert_eq!(sample(a.as_bytes(), 2, "seed")?, sample(b.as_bytes(), 2, "seed")?);
+        assert_eq!(
+            sample(a.as_bytes(), 2, "seed")?,
+            sample(b.as_bytes(), 2, "seed")?
+        );
         for invalid in [
             "https://example.org/foreign".to_string(),
             path(1).replace("/wet/", "/../"),

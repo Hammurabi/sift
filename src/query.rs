@@ -57,7 +57,9 @@ impl Plan {
             "site" => {
                 let name = value.trim_end_matches('.');
                 ensure!(
-                    !name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\', '@', '?', '#', '*']),
+                    !name.is_empty()
+                        && name.len() <= 255
+                        && !name.contains(['/', '\\', '@', '?', '#', '*']),
                     "site: expects a hostname"
                 );
                 let host = url::Host::parse(name)
@@ -76,15 +78,25 @@ impl Plan {
                     "invalid {key} value"
                 );
                 if key == "tier" {
-                    ensure!(matches!(v.as_str(), "full" | "passage" | "compact"), "invalid tier");
+                    ensure!(
+                        matches!(v.as_str(), "full" | "passage" | "compact"),
+                        "invalid tier"
+                    );
                 }
                 self.args.push(v.into());
-                if key == "lang" { "d.lang = ?" } else { "d.tier = ?" }
+                if key == "lang" {
+                    "d.lang = ?"
+                } else {
+                    "d.tier = ?"
+                }
             }
             "filetype" => {
-                ensure!(value.len() <= 16 && value.bytes().all(|b| b.is_ascii_alphanumeric()),
-                        "use a URL extension such as pdf");
-                self.args.push(format!("%.{}", value.to_ascii_lowercase()).into());
+                ensure!(
+                    value.len() <= 16 && value.bytes().all(|b| b.is_ascii_alphanumeric()),
+                    "use a URL extension such as pdf"
+                );
+                self.args
+                    .push(format!("%.{}", value.to_ascii_lowercase()).into());
                 // Only inspect the URL before the query string. This is a
                 // filename hint, not a claim about the underlying MIME type.
                 "lower(substr(d.url,1,instr(d.url||'?','?')-1)) LIKE ?"
@@ -97,11 +109,16 @@ impl Plan {
                     .and_utc()
                     .timestamp();
                 self.args.push(when.into());
-                if key == "after" { "d.timestamp >= ?" } else { "d.timestamp < ?" }
+                if key == "after" {
+                    "d.timestamp >= ?"
+                } else {
+                    "d.timestamp < ?"
+                }
             }
             _ => bail!("unknown filter"),
         };
-        self.filters.push_str(if negative { " AND NOT (" } else { " AND (" });
+        self.filters
+            .push_str(if negative { " AND NOT (" } else { " AND (" });
         self.filters.push_str(condition);
         self.filters.push(')');
         Ok(())
@@ -109,7 +126,10 @@ impl Plan {
 
     fn parse(options: &Search) -> Result<Self> {
         let input = options.q.trim();
-        ensure!(options.q.len() <= 2048 && !input.contains('\0'), "invalid or oversized query");
+        ensure!(
+            options.q.len() <= 2048 && !input.contains('\0'),
+            "invalid or oversized query"
+        );
         let mut plan = Self::default();
         for (name, val) in [("lang", &options.lang), ("site", &options.site)] {
             if !val.trim().is_empty() {
@@ -169,7 +189,9 @@ impl Plan {
                 match key.as_str() {
                     "intitle" => column = "title:",
                     "inurl" => column = "url:",
-                    "site" | "lang" | "tier" | "after" | "before" | "filetype" => filter = Some(key),
+                    "site" | "lang" | "tier" | "after" | "before" | "filetype" => {
+                        filter = Some(key)
+                    }
                     _ => {}
                 }
                 if !column.is_empty() || filter.is_some() {
@@ -198,7 +220,10 @@ impl Plan {
             if prefix {
                 word.pop();
             }
-            ensure!(word.chars().any(char::is_alphanumeric), "expected a word or phrase");
+            ensure!(
+                word.chars().any(char::is_alphanumeric),
+                "expected a word or phrase"
+            );
             plan.structured |= quoted || prefix || negative || !column.is_empty();
             if negative {
                 tokens.push(Token::Not);
@@ -212,7 +237,10 @@ impl Plan {
         }
         ensure!(depth == 0, "unclosed group");
         if !tokens.is_empty() {
-            let mut parser = Parser { tokens: &tokens, pos: 0 };
+            let mut parser = Parser {
+                tokens: &tokens,
+                pos: 0,
+            };
             plan.expression = parser.expression()?;
             ensure!(parser.peek().is_none(), "unexpected query operator");
         }
@@ -270,7 +298,10 @@ impl Parser<'_> {
                 _ => {}
             }
         }
-        ensure!(!include.is_empty(), "each group needs a positive search term");
+        ensure!(
+            !include.is_empty(),
+            "each group needs a positive search term"
+        );
         let mut expr = include.join(" AND ");
         if !exclude.is_empty() {
             expr = format!("({expr}) NOT ({})", exclude.join(" OR "));
@@ -304,11 +335,17 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
     let browse = plan.expression.is_empty() && vector.is_none();
     if browse || !plan.expression.is_empty() {
         let (query, order) = if browse {
-            ("SELECT d.id,d.quality,d.timestamp,0.0 FROM docs d WHERE 1", "d.timestamp DESC,d.id")
+            (
+                "SELECT d.id,d.quality,d.timestamp,0.0 FROM docs d WHERE 1",
+                "d.timestamp DESC,d.id",
+            )
         } else {
-            ("SELECT d.id,d.quality,d.timestamp,-fts.rank FROM fts \
+            (
+                "SELECT d.id,d.quality,d.timestamp,-fts.rank FROM fts \
               JOIN docs d ON d.id=fts.rowid WHERE fts MATCH ? \
-              AND rank MATCH 'bm25(5.0,1.0,0.4)'", "fts.rank")
+              AND rank MATCH 'bm25(5.0,1.0,0.4)'",
+                "fts.rank",
+            )
         };
         let sql = format!("{query}{} ORDER BY {order} LIMIT {WINDOW}", plan.filters);
         let mut stmt = db.prepare_cached(&sql)?;
@@ -336,7 +373,10 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
     if let Some(v) = vector {
         // Metadata restrictions are repeated for semantic-only matches. An
         // explicit Boolean/field/phrase query may never admit a nonlexical hit.
-        let sql = format!("SELECT quality,timestamp FROM docs d WHERE d.id=?{}", plan.filters);
+        let sql = format!(
+            "SELECT quality,timestamp FROM docs d WHERE d.id=?{}",
+            plan.filters
+        );
         let mut meta = db.prepare_cached(&sql)?;
         let mut args = vec![Sql::Integer(0)];
         args.extend_from_slice(&plan.args);
@@ -365,7 +405,13 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
     }
     let mut results = by_id.into_values().collect::<Vec<_>>();
     let now = store::now();
-    let rrf = |rank: usize| if rank == 0 { 0.0 } else { 61.0 / (60.0 + rank as f64) };
+    let rrf = |rank: usize| {
+        if rank == 0 {
+            0.0
+        } else {
+            61.0 / (60.0 + rank as f64)
+        }
+    };
     for item in &mut results {
         let age = now.saturating_sub(item.timestamp).max(0) as f64;
         let fresh = 1.0 / (1.0 + age / (30.0 * 86400.0));
@@ -394,17 +440,27 @@ fn excerpt(text: &str, terms: &[String]) -> String {
         return format!("{}…", text.chars().take(LEN).collect::<String>().trim());
     }
     let folded = text.to_lowercase();
-    let hit = terms.iter().filter_map(|term| {
-        folded.find(term).map(|index| (term.len(), std::cmp::Reverse(index)))
-    }).max().map(|(_, p)| p.0).unwrap_or(0);
+    let hit = terms
+        .iter()
+        .filter_map(|term| {
+            folded
+                .find(term)
+                .map(|index| (term.len(), std::cmp::Reverse(index)))
+        })
+        .max()
+        .map(|(_, p)| p.0)
+        .unwrap_or(0);
     let mut offset = 0;
-    let anchor = text.chars().take_while(|c| {
-        if offset >= hit {
-            return false;
-        }
-        offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-        true
-    }).count();
+    let anchor = text
+        .chars()
+        .take_while(|c| {
+            if offset >= hit {
+                return false;
+            }
+            offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            true
+        })
+        .count();
     let start = anchor.saturating_sub(80).min(text.chars().count() - LEN);
     let mut chars = text.chars().skip(start);
     let content = chars.by_ref().take(LEN).collect::<String>();
@@ -426,15 +482,18 @@ struct Hit {
 }
 
 fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<Hit>> {
-    let mut stmt = db.prepare_cached(
-        "SELECT url,title,lang,tier,body,description FROM docs WHERE id=?",
-    )?;
+    let mut stmt =
+        db.prepare_cached("SELECT url,title,lang,tier,body,description FROM docs WHERE id=?")?;
     let mut output = Vec::with_capacity(ranked.len());
     for item in ranked {
         let mut rows = stmt.query([item.id])?;
         let r = rows.next()?.context("missing indexed document")?;
         let packed: Vec<u8> = r.get(4)?;
-        let text: String = if packed.is_empty() { r.get(5)? } else { store::unpack(&packed)? };
+        let text: String = if packed.is_empty() {
+            r.get(5)?
+        } else {
+            store::unpack(&packed)?
+        };
         output.push(Hit {
             id: item.id,
             url: r.get(0)?,
@@ -451,30 +510,47 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<H
 
 pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     let start = Instant::now();
-    let limit = if options.limit == 0 { 10 } else { options.limit };
-    ensure!(limit <= MAX_LIMIT && options.offset <= MAX_OFFSET, "limit <= 100 and offset <= 1000");
-    ensure!(!options.lexical || options.vector.is_none(), "lexical mode excludes query vectors");
+    let limit = if options.limit == 0 {
+        10
+    } else {
+        options.limit
+    };
+    ensure!(
+        limit <= MAX_LIMIT && options.offset <= MAX_OFFSET,
+        "limit <= 100 and offset <= 1000"
+    );
+    ensure!(
+        !options.lexical || options.vector.is_none(),
+        "lexical mode excludes query vectors"
+    );
     let plan = Plan::parse(options)?;
     let prompt = plan.terms.join(" ");
     let mut warnings = vec![];
-    let embedded = if options.vector.is_none() && !options.lexical && !plan.structured && !prompt.is_empty() {
-        match vector::embed(&prompt) {
-            Ok(v) => v,
-            Err(_) => {
-                warnings.push("Embedding service unavailable. Returned lexical results.");
-                None
+    let embedded =
+        if options.vector.is_none() && !options.lexical && !plan.structured && !prompt.is_empty() {
+            match vector::embed(&prompt) {
+                Ok(v) => v,
+                Err(_) => {
+                    warnings.push("Embedding service unavailable. Returned lexical results.");
+                    None
+                }
             }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let v = options.vector.as_deref().or(embedded.as_deref());
-    let rerank = !options.lexical && options.offset < RERANK && !prompt.is_empty()
+    let rerank = !options.lexical
+        && options.offset < RERANK
+        && !prompt.is_empty()
         && std::env::var("SIFT_RERANK_URL").is_ok_and(|url| !url.trim().is_empty());
 
     // The ID/score lookup and excerpt reads must see the same generation.
     // Do not hold our snapshot open during remote inference.
-    let tx = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+    let tx = if db.is_autocommit() {
+        Some(db.unchecked_transaction()?)
+    } else {
+        None
+    };
     let ranked = candidates(db, &plan, v)?;
     let begin = if rerank { 0 } else { options.offset };
     let end = (options.offset + limit).max(if rerank { RERANK } else { 0 });
@@ -489,10 +565,15 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
 
     let mut reranked = false;
     if rerank && hits.len() > 1 {
-        let docs: Vec<_> = hits.iter().take(RERANK)
-            .map(|h| format!("{}\n{}", h.title, h.snippet)).collect();
+        let docs: Vec<_> = hits
+            .iter()
+            .take(RERANK)
+            .map(|h| format!("{}\n{}", h.title, h.snippet))
+            .collect();
         match vector::rerank(&prompt, &docs) {
-            Ok(Some(scores)) if scores.len() == docs.len() && scores.iter().all(|x| x.is_finite()) => {
+            Ok(Some(scores))
+                if scores.len() == docs.len() && scores.iter().all(|x| x.is_finite()) =>
+            {
                 for (h, score) in hits.iter_mut().zip(scores) {
                     h.score = score;
                 }
@@ -529,7 +610,8 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
 /// These are index terms, never a log of previously submitted user queries.
 pub fn suggest(db: &Connection, prefix: &str, limit: usize) -> Result<Vec<String>> {
     ensure!(prefix.len() <= 2048, "suggestion prefix too long");
-    let start = prefix.rfind(|c: char| !c.is_alphanumeric())
+    let start = prefix
+        .rfind(|c: char| !c.is_alphanumeric())
         .map_or(0, |i| i + prefix[i..].chars().next().unwrap().len_utf8());
     let lead = &prefix[..start];
     let word = prefix[start..].to_lowercase();
@@ -543,10 +625,13 @@ pub fn suggest(db: &Connection, prefix: &str, limit: usize) -> Result<Vec<String
          WHERE term>=?1 AND term<?2 ORDER BY term LIMIT 256) \
          ORDER BY doc DESC,term LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![word, format!("{word}\u{10ffff}"), limit.min(20) as i64], |row| {
-        let s: String = row.get(0)?;
-        Ok(format!("{lead}{s}"))
-    })?;
+    let rows = stmt.query_map(
+        params![word, format!("{word}\u{10ffff}"), limit.min(20) as i64],
+        |row| {
+            let s: String = row.get(0)?;
+            Ok(format!("{lead}{s}"))
+        },
+    )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -556,14 +641,35 @@ mod tests {
     use crate::store::{Document, Store};
 
     fn lexical(q: &str) -> Search {
-        Search { q: q.to_string(), lexical: true, ..Search::default() }
+        Search {
+            q: q.to_string(),
+            lexical: true,
+            ..Search::default()
+        }
     }
 
     #[test]
     fn rejects_broken_or_excessive_syntax() {
-        for q in ["", "()", "a OR", "a AND OR b", "a )", "a (b", "a NOT", "-all", "\"", "*",
-                  "site:", "after:2025-02-29", "(site:x term)", "site:example.com/path"] {
-            assert!(Plan::parse(&lexical(q)).is_err(), "unexpectedly accepted {q}");
+        for q in [
+            "",
+            "()",
+            "a OR",
+            "a AND OR b",
+            "a )",
+            "a (b",
+            "a NOT",
+            "-all",
+            "\"",
+            "*",
+            "site:",
+            "after:2025-02-29",
+            "(site:x term)",
+            "site:example.com/path",
+        ] {
+            assert!(
+                Plan::parse(&lexical(q)).is_err(),
+                "unexpectedly accepted {q}"
+            );
         }
         assert!(Plan::parse(&lexical(&"data ".repeat(65))).is_err());
     }
@@ -573,30 +679,68 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut s = Store::open(dir.path(), None)?;
         let rows = [
-            ("https://docs.example.org/about", "Grid primer", "power solar storage", "en", "full"),
-            ("https://example.org/cells.PDF?id=7", "Battery", "solar wind storage", "en", "passage"),
-            ("https://notexample.org/guide", "Solar storage", "power storage", "fr", "compact"),
-            ("https://other.org/sun", "الشمس", "الطاقة الشمسية", "ar", "full"),
+            (
+                "https://docs.example.org/about",
+                "Grid primer",
+                "power solar storage",
+                "en",
+                "full",
+            ),
+            (
+                "https://example.org/cells.PDF?id=7",
+                "Battery",
+                "solar wind storage",
+                "en",
+                "passage",
+            ),
+            (
+                "https://notexample.org/guide",
+                "Solar storage",
+                "power storage",
+                "fr",
+                "compact",
+            ),
+            (
+                "https://other.org/sun",
+                "الشمس",
+                "الطاقة الشمسية",
+                "ar",
+                "full",
+            ),
         ];
         for (url, title, text, lang, tier) in rows {
             s.put(Document {
-                url: url.into(), title: title.into(), text: text.into(), lang: lang.into(),
-                tier: tier.into(), description: "A short description".into(),
+                url: url.into(),
+                title: title.into(),
+                text: text.into(),
+                lang: lang.into(),
+                tier: tier.into(),
+                description: "A short description".into(),
                 timestamp: 1_704_067_200,
                 embedding: Some(vec![1.0; 256]),
                 ..Document::default()
             })?;
         }
-        let find = |q: &str| -> Result<Value> { Ok(search(&s.db, &lexical(q))?["results"].clone()) };
+        let find =
+            |q: &str| -> Result<Value> { Ok(search(&s.db, &lexical(q))?["results"].clone()) };
         assert_eq!(find("solar storage")?.as_array().unwrap().len(), 3);
         let quoted = find("\"solar storage\" site:example.org")?;
         assert_eq!(quoted.as_array().unwrap().len(), 1);
         assert_eq!(quoted[0]["title"], "Grid primer");
-        assert_eq!(find("(intitle:battery OR inurl:about) -wind")?[0]["title"], "Grid primer");
+        assert_eq!(
+            find("(intitle:battery OR inurl:about) -wind")?[0]["title"],
+            "Grid primer"
+        );
         assert_eq!(find("solar -site:example.org")?[0]["lang"], "fr");
-        assert_eq!(find("power NOT wind lang:fr")?[0]["snippet"], "A short description");
+        assert_eq!(
+            find("power NOT wind lang:fr")?[0]["snippet"],
+            "A short description"
+        );
         assert_eq!(find("lang:ar \"الطاقة الشمسية\"")?[0]["title"], "الشمس");
-        assert_eq!(find("tier:passage after:2024-01-01")?[0]["title"], "Battery");
+        assert_eq!(
+            find("tier:passage after:2024-01-01")?[0]["title"],
+            "Battery"
+        );
         assert_eq!(find("solar before:2024-01-01")?, json!([]));
         assert_eq!(find("bat*")?[0]["title"], "Battery");
         assert_eq!(find("solar filetype:pdf")?[0]["title"], "Battery");
@@ -610,14 +754,23 @@ mod tests {
         let tail = search(&s.db, &opts)?;
         assert_eq!(tail["has_more"], false);
         assert_eq!(tail["results"].as_array().unwrap().len(), 1);
-        assert!(page["results"].as_array().unwrap().iter().all(|h| h["id"] != tail["results"][0]["id"]));
+        assert!(page["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["id"] != tail["results"][0]["id"]));
         // Semantic expansion may add docs unrelated to the terms, but never
         // candidates outside the requested site or inside an exclusion.
         let v = vec![1.0; 256];
         let opts = Search {
-            site: "example.org".into(), vector: Some(v.clone()), ..Search::default()
+            site: "example.org".into(),
+            vector: Some(v.clone()),
+            ..Search::default()
         };
-        assert_eq!(search(&s.db, &opts)?["results"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            search(&s.db, &opts)?["results"].as_array().unwrap().len(),
+            2
+        );
         let plan = Plan::parse(&lexical("solar -wind site:example.org"))?;
         let shortlist = candidates(&s.db, &plan, Some(&v))?;
         assert_eq!(shortlist.len(), 1);

@@ -10,19 +10,31 @@ fn vector_space_mismatch_rolls_back_the_entire_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path();
     let url = "https://example.org/matrix";
-    let row = |text: &str, size: usize| json!({
-        "url":url,"text":text,"embedding":vec![1.0;size]
-    });
-    assert_eq!(load(cwd, "db", &[row("Original clay",256)])["indexed"],1);
-    let rows = [row("Overwritten basalt",256),json!({
-        "url":"https://example.org/wrong-dim","text":"Wrong vector","embedding":vec![1.0;512]
-    })];
-    fs::write(cwd.join("batch.jsonl"),rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    rejected(cwd,&["--dir","db","import","batch.jsonl"],"mismatch");
-    assert_eq!(hits(cwd,"db","clay").as_array().unwrap().len(),1);
-    assert_eq!(hits(cwd,"db","basalt"),json!([]));
-    assert_eq!(ok(cwd,&["--dir","db","stats"])["vectors"],1);
-    assert_eq!(ok(cwd,&["--dir","db","check"])["integrity"],"ok");
+    let row = |text: &str, size: usize| {
+        json!({
+            "url":url,"text":text,"embedding":vec![1.0;size]
+        })
+    };
+    assert_eq!(load(cwd, "db", &[row("Original clay", 256)])["indexed"], 1);
+    let rows = [
+        row("Overwritten basalt", 256),
+        json!({
+            "url":"https://example.org/wrong-dim","text":"Wrong vector","embedding":vec![1.0;512]
+        }),
+    ];
+    fs::write(
+        cwd.join("batch.jsonl"),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    rejected(cwd, &["--dir", "db", "import", "batch.jsonl"], "mismatch");
+    assert_eq!(hits(cwd, "db", "clay").as_array().unwrap().len(), 1);
+    assert_eq!(hits(cwd, "db", "basalt"), json!([]));
+    assert_eq!(ok(cwd, &["--dir", "db", "stats"])["vectors"], 1);
+    assert_eq!(ok(cwd, &["--dir", "db", "check"])["integrity"], "ok");
     assert!(rusqlite::version_number() >= 3_051_003);
 }
 
@@ -55,13 +67,20 @@ fn ok(cwd: &Path, args: &[&str]) -> Value {
 
 fn rejected(cwd: &Path, args: &[&str], message: &str) {
     let output = run(cwd, args);
-    assert!(!output.status.success(), "unexpected success: sift {args:?}");
+    assert!(
+        !output.status.success(),
+        "unexpected success: sift {args:?}"
+    );
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains(message), "sift {args:?}: {error}");
 }
 
 fn load(cwd: &Path, dir: &str, rows: &[Value]) -> Value {
-    let data = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let data = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     // Deliberately leave the last line unterminated.
     fs::write(cwd.join("fixture.jsonl"), data).unwrap();
     ok(cwd, &["--dir", dir, "import", "fixture.jsonl"])
@@ -104,7 +123,11 @@ fn budget_is_persistent_and_invalid_changes_do_not_replace_it() {
         assert!(stats["bytes"].as_u64().unwrap() <= expected);
     }
     for bytes in ["16777215", "2000000000001"] {
-        rejected(cwd, &["--dir", "db", "--budget-bytes", bytes, "init"], "budget");
+        rejected(
+            cwd,
+            &["--dir", "db", "--budget-bytes", bytes, "init"],
+            "budget",
+        );
     }
     let stats = ok(cwd, &["stats", "--dir", "db"]);
     assert_eq!(stats["budget_bytes"], 2_000_000_000_000_u64);
@@ -130,7 +153,10 @@ fn compact_search_preserves_positions_and_separates_stores() {
     assert_eq!(matched[0]["url"], url);
     assert_eq!(matched[0]["tier"], "compact");
     assert_eq!(matched[0]["snippet"], "Short abstract");
-    assert_eq!(hits(cwd, "a", "quartz -crystal lang:fr")[0]["title"], "Glass");
+    assert_eq!(
+        hits(cwd, "a", "quartz -crystal lang:fr")[0]["title"],
+        "Glass"
+    );
 
     let different = json!({"url":url,"title":"Other store", "text":"Obsidian specimens."});
     assert_eq!(load(cwd, "b", &[different])["indexed"], 1);
@@ -139,7 +165,10 @@ fn compact_search_preserves_positions_and_separates_stores() {
     assert_eq!(hits(cwd, "b", "obsidian")[0]["title"], "Other store");
     assert_eq!(ok(cwd, &["--dir", "a", "maintain"])["documents"], 3);
     assert_eq!(ok(cwd, &["--dir", "a", "check"])["integrity"], "ok");
-    assert_eq!(hits(cwd, "a", "\"quartz lattice\" tier:compact")[0]["url"], url);
+    assert_eq!(
+        hits(cwd, "a", "\"quartz lattice\" tier:compact")[0]["url"],
+        url
+    );
 }
 
 #[test]
@@ -148,7 +177,8 @@ fn newer_capture_replaces_postings_and_older_replay_cannot_undo_it() {
     let cwd = temp.path();
     let url = "https://example.org/observations";
     let old = json!({"url":format!("{url}#old"),"timestamp":100,"text":"Feldspar samples"});
-    let alias = json!({"url":"https://example.org/copy","timestamp":110,"text":" Feldspar  samples\n"});
+    let alias =
+        json!({"url":"https://example.org/copy","timestamp":110,"text":" Feldspar  samples\n"});
     let newer = json!({"url":url,"timestamp":200,"text":"Apatite samples"});
     let results = load(cwd, "db", &[old.clone(), alias]);
     assert_eq!(results["indexed"], 1);

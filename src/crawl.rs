@@ -1,5 +1,14 @@
 //! Skim. A single SQLite writer commits the results of parallel public-web
 //! fetches. A job remains pending until commit; a restart may repeat a GET.
+//!
+//! New URLs receive a bounded priority head start of 0–30 minutes on the
+//! existing due-time index. Older work eventually outranks any new discovery.
+//! This never advances a retry, an existing recrawl deadline or an origin gate.
+//! A parent contributes at most four low-priority trap candidates per fetch.
+//! Stored pages start at the configured refresh interval. Each 304 or identical
+//! indexed body doubles the next interval, a changed body halves it. The
+//! multiplier stays in [1/4, 8]. With the default, that is 42 hours to 56 days.
+//! A new base affects future schedules on completion, not pending deadlines.
 #[path = "robots.rs"]
 mod robots;
 #[path = "feed.rs"]
@@ -45,6 +54,7 @@ pub struct Crawl {
     /// Total retained URL records, including recrawl schedules.
     #[arg(long, default_value_t = 100_000)]
     pub max_queue: usize,
+    /// Base for adaptive refresh (1/4 to 8 times this value, default 7 days).
     #[arg(long, default_value_t = 168)]
     pub refresh_hours: u32,
     #[arg(long, default_value_t = 6)]
@@ -56,11 +66,20 @@ pub fn init(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS skim_queue(
             url TEXT PRIMARY KEY, origin TEXT NOT NULL, depth INTEGER NOT NULL,
             hops INTEGER NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
-            etag TEXT, modified TEXT);
+            etag TEXT, modified TEXT, refresh_step INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS skim_due ON skim_queue(due,depth);
          CREATE TABLE IF NOT EXISTS skim_gate(k TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)
          WITHOUT ROWID;",
     )?;
+    // Preserve queued URLs, validators and deadlines in stores created before
+    // adaptive refresh. Store::open already encloses setup in a transaction.
+    let adaptive: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('skim_queue') WHERE name='refresh_step')",
+        [], |r| r.get(0),
+    )?;
+    if !adaptive {
+        db.execute("ALTER TABLE skim_queue ADD COLUMN refresh_step INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
@@ -400,6 +419,8 @@ struct Job {
     failures: u8,
     etag: Option<String>,
     modified: Option<String>,
+    digest: Option<Vec<u8>>,
+    refresh_step: i64,
 }
 
 enum Change {
@@ -452,14 +473,85 @@ fn fetch(net: &Network, j: &Job, cfg: &Crawl) -> Result<(Change, Vec<String>)> {
     Ok((outcome, maps))
 }
 
+// Routing signals only, never a claim about the authority of a document.
+// Keep the original query intact because parameter order can affect content.
+fn priority(u: &Url) -> i64 {
+    let path = u.path().to_ascii_lowercase();
+    let mut points: i64 = 25;
+    if u.query().is_none() { points += 10; }
+    if path.ends_with(".html") || path.ends_with(".htm")
+        || path.split('/').any(|p| matches!(p, "docs" | "articles" | "paper" | "news" | "wiki" | "guides"))
+    { points += 15; }
+    if path.ends_with(".xml") || path.ends_with(".xml.gz") { points += 20; }
+    if path.split('/').any(|p| matches!(p, "calendar" | "search" | "login" | "cart" | "logout"))
+        || matches!(path.rsplit('.').next(), Some("jpg" | "png" | "zip" | "mp4" | "css" | "js" | "webp" | "gif"))
+    { points -= 40; }
+    let mut last = "";
+    let mut repeats = 0;
+    for part in path.split('/').filter(|v| !v.is_empty()) {
+        repeats = if part == last { repeats + 1 } else { 0 };
+        if repeats >= 2 { points -= 40; break; }
+        last = part;
+    }
+    let mut pairs = 0;
+    for (k, v) in u.query_pairs() {
+        pairs += 1;
+        let k = k.to_ascii_lowercase();
+        if matches!(k.as_str(), "sort" | "sid" | "session" | "sessionid" | "filter" | "calendar"
+            | "fbclid" | "gclid") || k.starts_with("utm_")
+            || (k == "page" && v.parse::<u64>().unwrap_or(0) > 100)
+        { points -= 30; break; }
+    }
+    if pairs > 3 { points -= 20; }
+    points.clamp(0, 60)
+}
+
+fn discoveries(links: impl Iterator<Item = String>) -> Vec<(Url, i64)> {
+    let mut ranked: Vec<_> = links.filter_map(|raw| {
+        let u = checked(Url::parse(&raw).ok()?).ok()?;
+        let score = priority(&u);
+        // Stable sampling prevents the first calendar links monopolizing the
+        // exploration slots and is reproducible across restarts.
+        let sample = if score < 20 { *blake3::hash(raw.as_bytes()).as_bytes() } else { [0; 32] };
+        Some((std::cmp::Reverse(score), sample, u))
+    }).collect();
+    ranked.sort_by_key(|v| (v.0, v.1));
+    let mut probes = 0;
+    ranked.into_iter().filter_map(|(std::cmp::Reverse(score), _, u)| {
+        if score < 20 {
+            probes += 1;
+            if probes > 4 { return None; }
+        }
+        Some((u, score))
+    }).collect()
+}
+
+fn next_refresh(hours: u32, step: i64, changed: Option<bool>) -> (i64, i64) {
+    let step = step.clamp(-2, 3);
+    let next = match changed {
+        Some(false) => (step + 1).min(3),
+        Some(true) => (step - 1).max(-2),
+        None => 0,
+    };
+    let base = i64::from(hours) * 3600;
+    (next, (base / 4) << (next + 2))
+}
+
 fn enqueue(db: &Connection, raw: &str, depth: u16, hops: u8, room: &mut usize) -> Result<()> {
     if *room == 0 { return Ok(()); }
     let Ok(url) = canonical_url(raw) else { return Ok(()) };
     let Ok(u) = checked(Url::parse(&url)?) else { return Ok(()) };
+    let score = if depth == 0 || hops > 0 { 60 } else { priority(&u) };
+    insert_url(db, &u, depth, hops, room, score)
+}
+
+fn insert_url(db: &Connection, u: &Url, depth: u16, hops: u8,
+    room: &mut usize, score: i64) -> Result<()> {
+    if *room == 0 { return Ok(()); }
     let added = db.prepare_cached(
         "INSERT OR IGNORE INTO skim_queue(url,origin,depth,hops,due)
          SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)"
-    )?.execute(params![u.as_str(), u.origin().ascii_serialization(), depth, hops, now()])?;
+    )?.execute(params![u.as_str(), u.origin().ascii_serialization(), depth, hops, now() - 30 * score])?;
     *room -= added;
     Ok(())
 }
@@ -467,7 +559,7 @@ fn enqueue(db: &Connection, raw: &str, depth: u16, hops: u8, room: &mut usize) -
 fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
     let mut query = db.prepare_cached(
         "SELECT q.url,q.depth,q.hops,q.failures,q.etag,q.modified,q.origin,
-             EXISTS(SELECT 1 FROM docs d WHERE d.url=q.url)
+             (SELECT d.digest FROM docs d WHERE d.url=q.url),q.refresh_step
          FROM skim_queue q LEFT JOIN skim_gate h ON h.k=q.origin
          WHERE q.due<=?1 AND coalesce(h.until_ms,0)<=?2
          ORDER BY q.due,q.depth"
@@ -479,11 +571,13 @@ fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
         if !origins.insert(row.get::<_, String>(6)?) { continue; }
         // Re-fetch the full body after index eviction, even if the server
         // still considers the last representation current.
-        let exists: bool = row.get(7)?;
+        let digest: Option<Vec<u8>> = row.get(7)?;
+        let exists = digest.is_some();
         out.push(Job {
             url: row.get(0)?, depth: row.get(1)?, hops: row.get(2)?, failures: row.get(3)?,
             etag: if exists { row.get(4)? } else { None },
             modified: if exists { row.get(5)? } else { None },
+            digest, refresh_step: row.get(8)?,
         });
         if out.len() >= n { break; }
     }
@@ -527,7 +621,7 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
     store.db.execute(
         "DELETE FROM skim_queue WHERE url IN (SELECT url FROM blocked)", [],
     )?;
-    let count: usize = store.db.query_row("SELECT count(*) FROM skim_queue", [], |r| r.get(0))?;
+    let count: usize = store.db.query_row("SELECT count(*) FROM skim_queue", [], |r| r.get::<_, i64>(0))?.try_into()?;
     let mut room = cfg.max_queue.saturating_sub(count);
     ensure!(count <= cfg.max_queue, "existing frontier exceeds max-queue");
     {
@@ -581,8 +675,14 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
             let mut links = Vec::new();
             let mut target = None;
             let mut purge = false;
+            let mut changed = None;
             match change {
-                Change::Same => { unchanged += 1; etag = j.etag; modified = j.modified; }
+                Change::Same => {
+                    changed = Some(false);
+                    unchanged += 1;
+                    etag = j.etag;
+                    modified = j.modified;
+                }
                 Change::Remove => purge = true,
                 Change::Redirect(url) => { purge = true; target = Some(url); }
                 Change::Page(page, tag, date) => {
@@ -590,7 +690,15 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                     if let Some(doc) = page.doc {
                         match store.put(doc)? {
                             Outcome::Indexed => indexed += 1,
-                            Outcome::Updated => updated += 1,
+                            Outcome::Updated => {
+                                updated += 1;
+                                if let Some(old) = &j.digest {
+                                    changed = Some(store.db.query_row(
+                                        "SELECT digest<>?1 FROM docs WHERE url=?2",
+                                        params![old, j.url], |r| r.get::<_, bool>(0),
+                                    )?);
+                                }
+                            }
                             Outcome::Duplicate => duplicates += 1,
                             Outcome::Blocked => purge = true,
                             Outcome::Full => { full = true; break; }
@@ -601,18 +709,19 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                 }
             }
             if purge && store.remove(&j.url)? { removed += 1; }
+            let (step, delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
             let tx = store.db.unchecked_transaction()?;
             tx.execute(
-                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0 WHERE url=?4",
-                params![now() + i64::from(cfg.refresh_hours) * 3600, etag, modified, j.url],
+                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5",
+                params![now() + delay, etag, modified, step, j.url],
             )?;
             if let Some(url) = target {
                 enqueue(&tx, &url, j.depth, j.hops + 1, &mut room)?;
             }
-            if j.depth < cfg.max_depth {
-                for raw in maps.into_iter().chain(links) {
+            if j.depth < cfg.max_depth && room > 0 {
+                for (u, score) in discoveries(maps.into_iter().chain(links)) {
                     if room == 0 { break; }
-                    enqueue(&tx, &raw, j.depth + 1, 0, &mut room)?;
+                    insert_url(&tx, &u, j.depth + 1, 0, &mut room, score)?;
                 }
             }
             tx.commit()?;
@@ -628,6 +737,50 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_prior_limits_traps_and_preserves_actual_urls() {
+        let input = (0..25).map(|i| format!("https://example.org/calendar?day={i}"))
+            .chain(["https://example.org/docs/install", "https://example.org/view?id=4&id=9",
+                "https://127.0.0.1/private"].into_iter().map(str::to_owned));
+        let ranked = discoveries(input);
+        assert_eq!(ranked.len(), 6);
+        assert_eq!(ranked[0].0.path(), "/docs/install");
+        assert_eq!(ranked[1].0.query(), Some("id=4&id=9"));
+        assert_eq!(ranked.iter().filter(|(_, s)| *s < 20).count(), 4);
+    }
+
+    #[test]
+    fn adaptive_refresh_uses_both_bounds() {
+        let base = 168 * 3600;
+        assert_eq!(next_refresh(168, 3, None), (0, base));
+        assert_eq!(next_refresh(168, 0, Some(false)), (1, base * 2));
+        assert_eq!(next_refresh(168, 3, Some(false)), (3, base * 8));
+        assert_eq!(next_refresh(168, 1, Some(true)), (0, base));
+        assert_eq!(next_refresh(168, -2, Some(true)), (-2, base / 4));
+        assert_eq!(next_refresh(1, -1, Some(true)), (-2, 900));
+    }
+
+    #[test]
+    fn legacy_frontier_migrates_once_and_retains_deadlines() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE skim_queue(url TEXT PRIMARY KEY, origin TEXT, depth INTEGER,
+                hops INTEGER, due INTEGER, failures INTEGER, etag TEXT, modified TEXT);
+             INSERT INTO skim_queue VALUES('https://example.org/', 'https://example.org',
+                 0,0,222,0,'old',NULL);"
+        )?;
+        init(&db)?;
+        let (step, due, tag): (i64, i64, String) = db.query_row(
+            "SELECT refresh_step,due,etag FROM skim_queue", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        assert_eq!((step, due, tag.as_str()), (0, 222, "old"));
+        db.execute("UPDATE skim_queue SET refresh_step=2", [])?;
+        init(&db)?;
+        let persisted: i64 = db.query_row("SELECT refresh_step FROM skim_queue", [], |r| r.get(0))?;
+        assert_eq!(persisted, 2);
+        Ok(())
+    }
 
     #[test]
     fn refuses_private_special_and_credentialed_targets() {
