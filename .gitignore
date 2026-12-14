@@ -1,0 +1,12 @@
+/target/
+/sift-data/
+*.db
+*.sqlite*
+*.db-*
+*.wet.gz
+*.warc.gz
+*.part
+*.log
+.env
+.DS_Store
+__pycache__/
