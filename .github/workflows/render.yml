@@ -1,0 +1,43 @@
+name: Isolated JavaScript renderer
+on:
+  workflow_dispatch:
+  push:
+    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs']
+  pull_request:
+    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs']
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      COMPOSE_FILE: compose.yaml:compose.render.yaml
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Start the optional worker with the shipped isolation settings
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build renderer
+          docker compose exec -T renderer chromium --version
+      - name: Verify containment, rendering and context isolation
+        run: |
+          id=$(docker compose ps -q renderer)
+          docker inspect "$id" | python3 -c '
+          import json, sys
+          item = json.load(sys.stdin)[0]
+          h = item["HostConfig"]
+          assert h["ReadonlyRootfs"] and h["NetworkMode"] == "none"
+          assert h["PidsLimit"] == 128 and h["Memory"] == 2**30
+          assert h["CapDrop"] == ["ALL"] and item["Config"]["User"] == "10001:10001"
+          assert all(m["Destination"] in ("/tmp", "/run/sift-render") for m in item["Mounts"])
+          assert any("no-new-privileges" in v for v in h["SecurityOpt"])
+          print("Worker isolation verified")'
+          docker compose exec -T renderer python -I -B - /run/sift-render/worker.sock < renderer/test_worker.py
+      - name: Show diagnostics and remove ephemeral resources
+        if: always()
+        run: |
+          docker compose logs --tail 60 renderer
+          docker compose down -v

@@ -1,0 +1,10 @@
+seccomp.json derives from the Playwright Docker seccomp profile at
+https://github.com/microsoft/playwright/blob/v1.56.1/utils/docker/seccomp_profile.json
+under the Apache License 2.0 (see LICENSE-playwright). SIFT adds the clone3
+ENOSYS fallback and standard system calls used by current glibc and Chromium.
+
+Playwright
+Copyright (c) Microsoft Corporation
+
+This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
+available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
