@@ -120,12 +120,15 @@ impl Plan {
                     .context("invalid site hostname")?
                     .to_string()
                     .to_lowercase();
+                // The canonical URL includes its lowercase host verbatim.
+                // Most rows can avoid decoding host references altogether.
+                self.args.push(host.clone().into());
                 self.args.push(host.clone().into());
                 let suffix = Sql::Text(format!(".{host}"));
                 self.args.extend([suffix.clone(), suffix]);
                 // New rows can store the host as a length into a canonical
                 // URL. Legacy rows still have a literal, lower-case host.
-                "EXISTS (SELECT 1 FROM (SELECT CASE WHEN substr(d.host,1,1)='@'
+                "instr(d.url,?)>0 AND EXISTS (SELECT 1 FROM (SELECT CASE WHEN substr(d.host,1,1)='@'
                     THEN substr(d.url,instr(d.url,'://')+3,CAST(substr(d.host,2) AS INTEGER))
                     ELSE d.host END AS h) WHERE h=? OR substr(h,-length(?))=?)"
             }

@@ -252,7 +252,12 @@ fn publish(db:&Connection, seg:i64, routes:routing::Builder) -> Result<()> {
          bytes=(SELECT sum(length(data)) FROM packed_blocks WHERE seg=?1)+
                (SELECT length(data) FROM packed_maps WHERE seg=?1) WHERE seg=?1",[seg])?;
     ensure!(n==1,"missing packed segment");
-    routes.finish(db,seg)?;
+    // The reader starts using filters at four segments. Small collections
+    // should not pay the filter data cost. Older runs without hints still
+    // receive exact lookups and acquire filters on a subsequent rewrite.
+    if db.prepare_cached("SELECT 1 FROM packed_segments LIMIT 1 OFFSET 3")?.exists([])? {
+        routes.finish(db,seg)?;
+    }
     db.execute("INSERT INTO packed_cost(seg,filters,shared,chunks,placements,reused)
         SELECT s.seg,coalesce((SELECT sum(length(data)) FROM packed_routes WHERE seg=s.seg),0),
         coalesce(length(h.data),0),coalesce(h.chunks,0),coalesce(h.placements,0),coalesce(h.reused,0)
@@ -694,12 +699,14 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut filter=if filters.is_empty() {None} else {
         Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
     };
-    let mut offer=|item:Ranked| -> Result<f64> {
+    let mut offer=|item:Ranked, filtered:bool| -> Result<f64> {
         let cutoff=|h:&BinaryHeap<Ranked>| if h.len()<limit {0.0} else {h.peek().unwrap().1};
         if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(cutoff(&heap)); }
-        if let Some(q)=&mut filter {
-            let id=Sql::Integer(item.0);
-            if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(cutoff(&heap));}
+        if !filtered {
+            if let Some(q)=&mut filter {
+                let id=Sql::Integer(item.0);
+                if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(cutoff(&heap));}
+            }
         }
         if heap.len()==limit {
             *heap.peek_mut().unwrap()=item;
@@ -710,7 +717,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     };
     if let Some(union)=pruning::eligible(atoms,expr) {
         if db.prepare_cached("SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
-            pruning::run(db,atoms,&routes,union,&mut offer)?;
+            pruning::run(db,atoms,&routes,union,|item|offer(item,false))?;
             return Ok(heap.into_sorted_vec().into_iter().map(|Ranked(id,score)|(id,score)).collect());
         }
     }
@@ -742,10 +749,30 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                     if !rows.is_empty() {
                         let m=Map::immutable(db,seg,true)?;
                         df+=rows.len() as u64;
+                        // On dense lists one range scan avoids thousands
+                        // of repeated statement binds and random point reads.
+                        let first=m.ids[0];
+                        let last=*m.ids.last().unwrap();
+                        let bulk=!filters.is_empty() && rows.len()>=512 &&
+                            last-first < 2*rows.len() as i64;
+                        let mut matched=Vec::new();
+                        if bulk {
+                            let mut stmt=db.prepare_cached(&format!(
+                                "SELECT d.id FROM docs d WHERE d.id BETWEEN ? AND ?{filters} ORDER BY d.id"))?;
+                            let limits=[Sql::Integer(first),Sql::Integer(last)];
+                            let mut hits=stmt.query(params_from_iter(limits.iter().chain(args)))?;
+                            while let Some(row)=hits.next()? {matched.push(row.get::<_,i64>(0)?);}
+                        }
+                        let mut cursor=0;
                         for (doc,tf) in rows {
                             let d=doc as usize;
+                            let id=m.ids[d];
+                            if bulk {
+                                while cursor<matched.len() && matched[cursor]<id {cursor+=1;}
+                                if matched.get(cursor)!=Some(&id) {continue;}
+                            }
                             let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
-                            offer(Ranked(m.ids[d],saturation(tf,penalty)))?;
+                            offer(Ranked(id,saturation(tf,penalty)),bulk)?;
                         }
                     }
                     Ok(false)
@@ -777,7 +804,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut accept=|e:Evidence| -> Result<()> {
         let penalty=1.2*(0.25+0.75*e.len as f64/avg);
         let score=e.freq.iter().map(|&(a,f)| idf[a]*saturation(f,penalty)).sum();
-        offer(Ranked(e.id,score))?;
+        offer(Ranked(e.id,score),false)?;
         Ok(())
     };
     if replay {
@@ -930,6 +957,23 @@ mod tests {
         }
         assert_eq!(pack(db)?["rewrites"],1);
         check(db)
+    }
+
+    #[test]
+    fn dense_filters_match_point_lookups_including_id_gaps()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut s=Store::open(dir.path(),None)?;
+        s.put_batch((1..=700).map(page).collect())?;
+        for i in [1,50,200,666] {s.block(&page(i).url)?;}
+        s.pack()?;
+        let terms=[Atom{terms:vec!["daily".into()],field:None,prefix:false}];
+        let run=|expr:&Expr|search(&s.db,&terms,expr," AND (d.id%3=? AND d.id>=?)",
+                                  &[Sql::Integer(2),Sql::Integer(25)],100);
+        let dense=run(&Expr::Atom(0))?;
+        let ordinary=run(&Expr::And(vec![Expr::Atom(0)]))?;
+        assert_eq!(dense.len(),100);
+        assert_eq!(dense,ordinary);
+        Ok(())
     }
 
     #[test]

@@ -30,7 +30,7 @@ def main():
             return json.loads(subprocess.check_output([binary, "--dir", store, *cmd], env=env))
 
         if args.wet:
-            cmd = ["seed", "--files", "1", "--limit", "50000", "--input-mib", "512", "--seed", "pilot-a"]
+            stream = runpy.run_path(str(Path(__file__).resolve().with_name("web.py")))["stream"]
             queries = ["news", "information", "travel", "computer", "contact", "design",
                        '"new york"', "science OR research", "intitle:home", "data -policy"]
         else:
@@ -46,7 +46,7 @@ def main():
                        "field", "field OR radio"]
 
         start = time.monotonic()
-        source = call(*cmd)
+        source = stream([binary], [store], 50000, env)[0] if args.wet else call(*cmd)
         print("LOAD", round(time.monotonic() - start, 3), json.dumps(source), flush=True)
         assert source["indexed"] > 0 and not list(root.rglob("*.wet*"))
         if not args.wet:

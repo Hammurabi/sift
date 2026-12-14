@@ -59,10 +59,7 @@ def templates():
 
 def input_command(name, root):
     if name == "wet":
-        # Both processes read from the same deterministic manifest selection.
-        # No raw archive or WET conversion records are written by this harness.
-        return ("seed", "--files", "1", "--limit", "5000", "--input-mib", "512",
-                "--seed", "pilot-a")
+        return ()  # web.py streams one HTTP response to both binaries
     if name == "generated":
         tool = Path(__file__).resolve().parents[1] / "tools" / "benchmark.py"
         docs = runpy.run_path(str(tool))["documents"](10_000)
@@ -131,10 +128,16 @@ def compare(name, root, binaries, env):
 
     times = [{}, {}]
     sources = []
+    if name == "wet":
+        stream = runpy.run_path(str(Path(__file__).resolve().with_name("web.py")))["stream"]
+        started = time.perf_counter()
+        reports = stream(binaries, stores, 5000, env)
+        emit("FANOUT", combined_seconds=time.perf_counter() - started)
     for i, label in enumerate(LABELS):
         start = time.perf_counter()
-        source = call(i, *command)
-        times[i]["ingest_seconds"] = time.perf_counter() - start
+        source = reports[i] if name == "wet" else call(i, *command)
+        if name != "wet":
+            times[i]["ingest_seconds"] = time.perf_counter() - start
         if name == "wet":
             if len(source["sources"]) != 1 or source["submitted"] != 5000 or list(root.rglob("*.wet*")):
                 raise AssertionError("unexpected Common Crawl input or residual archive")

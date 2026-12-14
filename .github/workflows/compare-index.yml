@@ -2,7 +2,7 @@ name: Compare packed index builds
 on:
   workflow_dispatch:
   push:
-    paths: ['benchmarks/compare.py', '.github/workflows/compare-index.yml']
+    paths: ['benchmarks/compare.py', 'benchmarks/migration.py', 'benchmarks/web.py', '.github/workflows/compare-index.yml']
 permissions:
   contents: read
 jobs:

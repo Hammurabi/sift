@@ -2,7 +2,7 @@ name: Large index exercise
 on:
   workflow_dispatch:
   push:
-    paths: ['benchmarks/scale.py', '.github/workflows/scale.yml']
+    paths: ['benchmarks/scale.py', 'benchmarks/web.py', '.github/workflows/scale.yml']
 permissions:
   contents: read
 jobs:
@@ -14,8 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --release --locked
+      - name: Test automatic packing, broad-query replay and result ordering
+        run: python -I benchmarks/scale.py target/release/sift
       - name: Stream a larger web sample and verify consolidation
         run: python -I benchmarks/scale.py target/release/sift --wet
-      - name: Test automatic packing, broad-query replay and result ordering
-        if: ${{ !cancelled() && hashFiles('target/release/sift') != '' }}
-        run: python -I benchmarks/scale.py target/release/sift
