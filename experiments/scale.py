@@ -19,6 +19,9 @@ def call(d,*args,pin=False):
     return json.loads(subprocess.check_output(cmd+[engine,"--dir",d,*args],timeout=120))
 
 def stats(d, tag):
+    with sqlite3.connect(d/"sift.sqlite3") as check:
+        check.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    check.close()
     s = call(d,"stats")
     n = s["documents"]
     with sqlite3.connect("file:"+str(d/"sift.sqlite3")+"?mode=ro",uri=True) as db:
@@ -40,7 +43,7 @@ def bench_run(d, qs, mode, times, pin):
     report("bench",tag=mode, pinned=pin, times=times, qps=round(b["queries_per_second"],2),
            p50_us=round(b["p50_us"]), p95_us=round(b["p95_us"]),hits=b["results_returned"])
 
-def http(d, workers, clients):
+def serve_load(d, workers, clients):
     with socket.socket() as s:
         s.bind(("127.0.0.1",0))
         port=s.getsockname()[1]
@@ -78,7 +81,17 @@ def http(d, workers, clients):
         proc.terminate()
         proc.wait(timeout=5)
 
-def fetch(path, target, cap):
+def fetch(path,target,cap):
+    for delay in (0,12,30):
+        time.sleep(delay)
+        try:
+            return download(path,target,cap)
+        except urllib.error.HTTPError as e:
+            if e.code not in (502,503,504): raise
+            report("retry",status=e.code)
+    raise TimeoutError("archive unavailable")
+
+def download(path, target, cap):
     assert path=="crawl-data/CC-MAIN-2026-47/wet.paths.gz" or re.fullmatch(r"crawl-data/CC-MAIN-2026-47/segments/\d+\.\d+/wet/CC-MAIN-[\d-]+\.warc\.wet\.gz",path)
     req=urllib.request.Request(base+path,headers={"User-Agent":"SIFT-Scale/0.1","Accept-Encoding":"identity"})
     with urllib.request.urlopen(req,timeout=45) as response:
@@ -138,8 +151,8 @@ def main(root):
     for _ in range(3):
         for pin in (True,False): bench_run(d,synth,"fixture",500,pin)
     for w,n in [(1,1),(1,4),(4,4)]:
-        try: http(d,w,n)
-        except Exception as e: report("http_error",error=type(e).__name__)
+        try: serve_load(d,w,n)
+        except Exception as e: report("http_error",error=repr(e))
     remaining=384*1024**2
     path=root/"0.warc.wet.gz"
     remaining-=fetch(first,path,remaining)
@@ -155,6 +168,8 @@ def main(root):
     r=call(big,"import",path)
     submitted=r["submitted"]
     stats(big,"auto-first-file")
+    compare_detail(path,root)
+    runpy.run_path("experiments/layout.py")["study"](path)
     manifest=root/"wet.paths.gz"
     time.sleep(2)
     remaining-=fetch("crawl-data/CC-MAIN-2026-47/wet.paths.gz",manifest,remaining)
@@ -162,9 +177,10 @@ def main(root):
         paths=sorted((s.strip() for s in f), key=lambda s:hashlib.sha256(("sift-scale-v1"+s).encode()).digest())
     for key in paths[:3]:
         if key==first or submitted>=50000: continue
-        time.sleep(2)
+        time.sleep(6)
         file=root/f"{len(files)}.warc.wet.gz"
-        remaining-=fetch(key,file,remaining)
+        try: remaining-=fetch(key,file,remaining)
+        except TimeoutError: break
         files.append(file)
         more=call(big,"import",file,"--limit",str(50000-submitted))
         submitted+=more["submitted"]
@@ -179,7 +195,6 @@ def main(root):
         n+=r["submitted"]
     assert n==submitted
     stats(compact,"compact-final")
-    compare_detail(path,root)
 
 with tempfile.TemporaryDirectory() as d:
     main(Path(d))
