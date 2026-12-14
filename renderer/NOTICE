@@ -1,7 +1,9 @@
 seccomp.json derives from the Playwright Docker seccomp profile at
 https://github.com/microsoft/playwright/blob/v1.56.1/utils/docker/seccomp_profile.json
 under the Apache License 2.0 (see LICENSE-playwright). SIFT adds the clone3
-ENOSYS fallback and standard system calls used by current glibc and Chromium.
+ENOSYS fallback, standard system calls used by current glibc and Chromium,
+and chroot for the nested browser sandbox. The profile removes io_uring,
+ptrace and cross-process memory access from the allow list.
 
 Playwright
 Copyright (c) Microsoft Corporation

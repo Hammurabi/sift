@@ -51,6 +51,13 @@
 	],
 	"syscalls": [
 		{
+			"comment": "Chromium isolates its zygote in a nested user namespace. No container capabilities are granted.",
+			"names": [
+				"chroot"
+			],
+			"action": "SCMP_ACT_ALLOW"
+		},
+		{
 			"names": [
 				"close_range",
 				"faccessat2",
@@ -203,9 +210,6 @@
 				"ioprio_set",
 				"io_setup",
 				"io_submit",
-				"io_uring_enter",
-				"io_uring_register",
-				"io_uring_setup",
 				"ipc",
 				"kill",
 				"lchown",
@@ -420,18 +424,6 @@
 			"args": [],
 			"comment": "",
 			"includes": {},
-			"excludes": {}
-		},
-		{
-			"names": [
-				"ptrace"
-			],
-			"action": "SCMP_ACT_ALLOW",
-			"args": null,
-			"comment": "",
-			"includes": {
-				"minKernel": "4.8"
-			},
 			"excludes": {}
 		},
 		{
@@ -710,20 +702,6 @@
 		},
 		{
 			"names": [
-				"chroot"
-			],
-			"action": "SCMP_ACT_ALLOW",
-			"args": [],
-			"comment": "",
-			"includes": {
-				"caps": [
-					"CAP_SYS_CHROOT"
-				]
-			},
-			"excludes": {}
-		},
-		{
-			"names": [
 				"delete_module",
 				"init_module",
 				"finit_module"
@@ -754,10 +732,7 @@
 		},
 		{
 			"names": [
-				"kcmp",
-				"process_vm_readv",
-				"process_vm_writev",
-				"ptrace"
+				"kcmp"
 			],
 			"action": "SCMP_ACT_ALLOW",
 			"args": [],

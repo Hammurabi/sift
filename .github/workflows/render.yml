@@ -20,7 +20,7 @@ jobs:
       - name: Start the optional worker with the shipped isolation settings
         run: |
           docker compose config --quiet
-          docker compose up -d --build renderer
+          docker compose up -d --build --wait --wait-timeout 60 renderer
           docker compose exec -T renderer chromium --version
       - name: Verify containment, rendering and context isolation
         run: |
@@ -39,5 +39,5 @@ jobs:
       - name: Show diagnostics and remove ephemeral resources
         if: always()
         run: |
-          docker compose logs --tail 60 renderer
+          docker compose logs --tail 95 renderer
           docker compose down -v

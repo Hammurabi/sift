@@ -122,8 +122,10 @@ class Broker:
         if kind == "script":
             if mime not in ("application/javascript", "text/javascript"):
                 return False
-        elif mime != "application/json" and not (mime.startswith("application/") and mime.endswith("+json")
-                                                and mime[12:-5].replace("-", "").isalnum()):
+        elif mime != "application/json" and not (
+            mime.startswith("application/") and mime.endswith("+json")
+            and mime[12:-5].replace("-", "").replace(".", "").isalnum()
+        ):
             return False
         await route.fulfill(body=result["body"], content_type=mime + "; charset=utf-8", headers=HEADERS)
         return True
@@ -255,7 +257,12 @@ async def main():
             browser = await playwright.chromium.launch(
                 executable_path="/usr/bin/chromium", headless=True, chromium_sandbox=True,
                 env={"HOME": home, "TMPDIR": "/tmp", "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
-                ignore_default_args=["--disable-popup-blocking"],
+                # Playwright's test defaults relax some browser safeguards.
+                ignore_default_args=[
+                    "--disable-popup-blocking", "--disable-ipc-flooding-protection",
+                    "--disable-hang-monitor", "--enable-unsafe-swiftshader",
+                    "--unsafely-disable-devtools-self-xss-warnings",
+                ],
                 args=["--disable-extensions", "--disable-background-networking",
                       "--disable-notifications", "--disable-webgl", "--disable-gpu",
                       "--site-per-process", "--js-flags=--jitless",
