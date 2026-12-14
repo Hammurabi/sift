@@ -13,6 +13,12 @@ sift --dir ./demo search storage --explore
 
 Every import computes page signals. `rank` rebuilds graph scores on demand. Run it after a meaningful batch of additions, replacements or removals. This is a writer operation. Schedule it separately from ingest and leave room for scratch tables and the write-ahead log. Readers can continue using the last committed snapshot. Scores can lag changes until the next rebuild.
 
+## Automatic updates
+
+Every six hours by default the automatic service builds a bounded in-memory graph. It reads up to **12,500** recently indexed link sources, resolves up to **200,000** stored links and includes matching target pages even when they have no links of their own. Small collections include isolated records too. The update uses at most 20 iterations and publishes in batches of 128 rows. Each write checks the document ID and URL fingerprint to avoid applying an old score to a replacement.
+
+This is an approximation on larger collections. Omitted sources contribute no outgoing votes during the calculation. Pages outside the working graph retain their previous score. Queries can see a mixture of older and newer scores during publication. A later automatic pass can update them. For a consistent full-graph rebuild use `rank` during a quiet period. The old scores and incoming votes depend on actual stored links. CCI and WET alone do not provide these links.
+
 ## How authority works
 
 Skim extracts followed public links from pages it can index. Discovery hints such as sitemaps never become votes. Each source retains up to 16 outgoing targets selected deterministically, with preference for other hosts. Each edge costs 17 bytes before SQLite overhead, comprising a 128-bit target fingerprint and one byte of weight. These fingerprints let a target arrive later or change its internal document ID. Resolved cross-host links receive weight 4 and same-host links weight 1. We normalize weights within each source. A host boundary is a useful heuristic, and a weak defense against coordinated spam.

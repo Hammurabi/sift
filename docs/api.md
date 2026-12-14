@@ -1,17 +1,34 @@
 # Search API
 
-The built-in HTTP server binds to loopback. The default origin is `http://127.0.0.1:8787`. Run `sift --dir ./sift-data` to open the store and serve it. The browser UI uses the same API as an application client. An empty store has no results until you load documents.
+The built-in HTTP server binds to loopback. The default origin is `http://127.0.0.1:8787`. Run `sift --dir ./sift-data serve` for search alone, or `sift --dir ./sift-data` for search with automatic seeding, live crawling and periodic maintenance. The browser UI uses the same API as an application client. An empty store has no results until documents arrive.
 
 | Request | Result |
 | --- | --- |
 | `GET /` | Embedded web app |
 | `GET /health` | `{"ok":true}` when a worker can serve requests |
-| `GET /api/stats` | Document, tier, vector, queue, blocked URL and eviction counts with disk usage |
+| `GET /api/stats` | Document, tier, vector, queue, blocked URL and eviction counts with disk usage and automatic collection status |
 | `GET /api/suggest?q=sol&limit=8` | `{"suggestions":["solar"]}` for the sample data |
 | `GET /api/search?q=solar&limit=5` | Ranked hits |
 | `POST /api/search` | Ranked hits with JSON input, including optional query vectors |
 
 Send JSON as `application/json` with a content length. Request bodies are limited to 64 KiB and request targets to 8,192 bytes. Errors carry an `error` string. Invalid search requests return 400. Requests with an unrecognized Host or foreign Origin return 403. There are no write routes. All local applications that can reach the port can read the index. Keep the service on a trusted machine.
+
+## Monitor automatic collection
+
+Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.
+
+| Field in `runtime` | Meaning |
+| --- | --- |
+| `running`, `started_at`, `updated_at` | Automatic process heartbeat. After 30 seconds without a heartbeat, readers report `running: false`. A separate search-only listener can still be healthy. |
+| `bootstrap.state` | `pending`, `running`, `paused`, `retrying`, `complete`, `disabled` or `error` |
+| `bootstrap.active`, `bootstrap.workers` | Active jobs, including manifest requests, and the shared concurrency limit |
+| `bootstrap.completed`, `bootstrap.total` | Completed and selected objects. Totals become known when the manifests arrive. `bootstrap.cci` and `bootstrap.wet` provide selected source details. |
+| `bootstrap.documents`, `bootstrap.urls` | Submitted WET records and newly scheduled CCI URLs from checkpointed objects. Duplicates and replay can make these differ from current `documents` and `queue`. |
+| `crawl.state`, `crawl.workers`, `crawl.next_due` | Worker state, concurrency limit and earliest scheduled deadline. Host and IP delays still apply. |
+| `crawl.jobs`, `indexed`, `updated`, `failed`, `unchanged`, `refused`, `retired` | Live job counters under `crawl`, reset at process startup. A refused candidate lost storage admission. A retired schedule frees queue space. |
+| `last_rank`, `last_maintain` | Last successful automatic run of each task, retained across restarts |
+
+Timestamps are Unix seconds. Missing deadlines and unrun jobs use null. The heartbeat is normally written every three seconds, so current document counts can lead it. To stop collection use the local CLI command `sift --dir ./sift-data stop`. There is no HTTP shutdown endpoint.
 
 ## Search contract
 

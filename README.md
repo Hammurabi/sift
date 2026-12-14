@@ -4,13 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.2.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.3.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <strong>One executable. One data directory. Zero required cloud services.</strong><br>
+  <a href="#always-on-search">Always-on search</a> ·
   <a href="#first-search">First search</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#collect-pages">Crawler</a> ·
@@ -28,6 +29,34 @@
 
 <sub>Interface preview with the bundled example records. The browser timing here reflects a local fixture. See measured performance below.</sub>
 
+## Always-on search
+
+With the release binary on your path, one command starts the search UI, the archive workers and the live crawler.
+
+```powershell
+sift --dir D:\SIFT --seed-workers 8 --crawl-workers 64 --max-storage 2TB
+```
+
+Open [127.0.0.1:8787](http://127.0.0.1:8787/). **This mode makes outbound requests.** The first run samples URLs from the November 2026 Common Crawl Index (CCI). Skim starts fetching public pages as soon as URLs enter the queue. You can search committed pages while other downloads are still running.
+
+| What runs | Default with just `sift --dir ./web` |
+| --- | --- |
+| Search | 4 HTTP workers on loopback |
+| CCI bootstrap | 4 archive workers, one pass over all selected index shards, up to 128 HTML URLs per shard |
+| Live crawl | Up to 16 concurrent origins, 100,000 queue entries including revisits, 2 seconds between starts at each site |
+| Refresh | Adaptive recrawls, a bounded PageRank update every 6 hours and storage maintenance every 15 minutes |
+| Storage | 1 TB budget, adjustable to 2 TB. Use a volume quota for an absolute ceiling. |
+
+When seeding finishes, the archive workers exit. **Skim keeps running.** It follows links and feeds, waits when no job is due, and returns to pages on their saved schedules. The stats panel shows the queue, seed progress, crawler activity and maintenance times. For a deployment, set `--user-agent` to a crawler identity with your contact URL.
+
+```powershell
+# In a second terminal
+sift --dir D:\SIFT stats
+sift --dir D:\SIFT stop
+```
+
+Restart with the same directory to resume. Completed files stay skipped. An interrupted file can replay. To **also index extracted text** from ten WET files, use `--seed-source both --seed-files 10` on the first run of a new collection. Omitting the file limit with `both` or `wet` selects the entire multi-terabyte WET archive. No archive files are cached. See [collection controls](docs/operations.md#automatic-collection) for pausing, recovery and restricted runs.
+
 ## First search
 
 Download the Linux x64 or Windows x64 executable from a successful [Actions run](https://github.com/Hammurabi/sift/actions/workflows/test.yml) while its artifacts are available. Unzip it and use the executable path in place of `./target/release/sift` below. On Linux run `chmod +x ./sift` after extraction.
@@ -38,12 +67,12 @@ To build from source, use stable Rust and a native C/C++ toolchain. The executab
 cargo build --release --locked
 ./target/release/sift --dir ./sift-data import examples/pages.jsonl
 ./target/release/sift --dir ./sift-data search '"solar energy" site:energy.example'
-./target/release/sift --dir ./sift-data
+./target/release/sift --dir ./sift-data serve
 ```
 
 Open **[127.0.0.1:8787](http://127.0.0.1:8787/)**. Try `intitle:solar`, `"after sunset"` or `الطاقة lang:ar`. Press Ctrl+C to stop. Restart with the same directory to pick up where you left off.
 
-Every invocation requires **`--dir`**. With no subcommand SIFT creates or reopens the store and starts the web interface. Pointing at a new directory gives you an independent collection. Use a local disk and keep private data outside your source checkout.
+Every invocation requires **`--dir`**. Use `serve` for search alone. Leaving out the subcommand starts automatic collection. Pointing at a new directory gives you an independent collection. Use a local disk and keep private data outside your source checkout.
 
 <details>
 <summary><b>Windows PowerShell</b></summary>
@@ -56,12 +85,12 @@ $Sift = ".\target\release\sift.exe"
 $Data = Join-Path $HOME "SIFT Data"
 & $Sift --dir $Data import .\examples\pages.jsonl
 & $Sift --dir $Data search 'storage lang:en'
-& $Sift --dir $Data
+& $Sift --dir $Data serve
 ```
 
 </details>
 
-With the executable on your `PATH`, all further examples use `sift`. In a second terminal you can import, crawl or remove URLs while the interface is running.
+With the executable on your `PATH`, all further examples use `sift`. Imports and removals work while the interface runs. A directory can have one active crawler.
 
 ## Relevance or Explore?
 
@@ -84,10 +113,10 @@ PageRank uses actual followed links and redistributes dangling mass. Explore app
 
 | GitHub runner | Docs imported / s | Searches / s | p50 | p95 | p99 | Store |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Linux x64 | 3,382 | 651 | 1.37 ms | 2.72 ms | 2.81 ms | 10.15 MiB |
-| Windows x64 | 1,542 | 361 | 3.07 ms | 4.65 ms | 6.53 ms | 10.15 MiB |
+| Linux x64 | 5,145 | 768 | 1.24 ms | 2.37 ms | 2.46 ms | 10.16 MiB |
+| Windows x64 | 2,172 | 459 | 2.38 ms | 3.73 ms | 4.73 ms | 10.16 MiB |
 
-[Measured in this release build](https://github.com/Hammurabi/sift/actions/runs/49242979365). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
+[Measured on the 0.3 release build](https://github.com/Hammurabi/sift/actions/runs/49260239031). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
 
 Reproduce with Python 3 and the release binary. The fixture generator uses seed 83, eight topics, 113 synthetic hosts and 96 random tokens per document in addition to topic text. It checks index integrity, warms eight query shapes, then times 500 serial top-ten searches inside the Rust process. The import rate includes opening the store and excludes generating the input. Search timing includes ranking and snippets. HTTP, embedding, reranking and live web fetching are outside this measurement.
 
@@ -100,18 +129,24 @@ Run the Python benchmark with `--documents 100000` for a larger synthetic test. 
 
 ### CPU and HTTP
 
-The [Linux transport test](https://github.com/Hammurabi/sift/actions/runs/49242979365) measured **665 searches/s** as the median of three 500-query runs pinned to one logical CPU. Without affinity, the median was 660. The server delivered **556 searches/s** over one persistent loopback connection and **647 searches/s** with four workers and four clients sharing the two available logical CPUs. Each HTTP configuration sent 240 requests after warmup. Reproduce with `python3 -I tools/transport.py ./target/release/sift` on Linux. These numbers describe the synthetic fixture and can vary between shared machines.
+The [Linux transport test](https://github.com/Hammurabi/sift/actions/runs/49260239031) measured **777 searches/s** as the median of three 500-query runs pinned to one logical CPU. Without affinity, the median was 800. The server delivered **604 searches/s** over one persistent loopback connection and **753 searches/s** with four workers and four clients sharing the two available logical CPUs. Each HTTP configuration sent 240 requests after warmup. Reproduce with `python3 -I tools/transport.py ./target/release/sift` on Linux. These numbers describe the synthetic fixture and can vary between shared machines.
 
-### A real archive sample
+### From first URL to restart
 
-SIFT [streamed one November 2026 WET file](https://github.com/Hammurabi/sift/actions/runs/49243348863) into a fresh store. Of 21,261 eligible records, **20,955 were indexed** and 306 were duplicates. Nine additional oversized records were skipped. The integrity check passed and **only SQLite state remained**. The stored files measured 96.75 MiB including SQLite sidecars. This run had no vectors or outgoing graph edges.
+In the [0.3 network test](https://github.com/Hammurabi/sift/actions/runs/49260238866), two CCI prefixes supplied **16 URLs** and one WET object supplied **21,519 eligible records**. The service retained **21,009 searchable pages**. The queue held 24 URLs, including eight from WET. Two archive workers were observed active together. Restarting skipped all three completed inputs. The only files left were SQLite state and the collector lock.
+
+The test kept live requests disabled for those archive URLs. A separate empty store fetched a single public example, served a matching result and saved a revisit deadline. This checks the workflow without benchmarking live crawl speed.
+
+### Archive storage comparison
+
+SIFT 0.2 [streamed one November 2026 WET file](https://github.com/Hammurabi/sift/actions/runs/49243348863) into a fresh store. Of 21,261 eligible records, **20,955 were indexed** and 306 were duplicates. Nine additional oversized records were skipped. The integrity check passed and **only SQLite state remained**. The stored files measured 96.75 MiB including SQLite sidecars. This run had no vectors or outgoing graph edges.
 
 | Same WET input | Live database | Bytes per retained page |
 | --- | ---: | ---: |
 | [0.1 baseline](https://github.com/Hammurabi/sift/actions/runs/49242274197) | 114,868,224 B | 5,482 |
 | [0.2 fresh index](https://github.com/Hammurabi/sift/actions/runs/49243348863) | 100,700,160 B | 4,806 |
 
-That is **12.3% fewer live bytes** with phrase search retained. On the new index, 96 warm searches across eight queries achieved 519 searches/s with p95 of 3.77 ms. One archive file cannot establish web-scale capacity. See [the sizing arithmetic](docs/sizing.md) and [field layout experiment](docs/ranking.md#compression-without-dropping-phrase-search).
+That is **12.3% fewer live bytes** with phrase search retained. On the 0.2 index, 96 warm searches across eight queries achieved 519 searches/s with p95 of 3.77 ms. One archive file cannot establish web-scale capacity. See [the sizing arithmetic](docs/sizing.md) and [field layout experiment](docs/ranking.md#compression-without-dropping-phrase-search).
 
 ## What would you search?
 
@@ -124,7 +159,7 @@ That is **12.3% fewer live bytes** with phrase search retained. On the new index
 
 ## Collect pages
 
-### Start with November 2026
+### Run a single WET import
 
 ```sh
 sift --dir ./archive seed --files 1 --limit 1000 --input-mib 256 --seed pilot-a
@@ -138,16 +173,16 @@ sift --dir ./archive search 'energy lang:eng'
 
 Already have data? `import` reads plain or gzipped JSON Lines and WET archives. The smallest JSON record has `url` and `text`. See the [sample records](examples/pages.jsonl) and [import limits](docs/operations.md#import).
 
-### Keep it fresh with Skim
+### Run a bounded Skim job
 
 ```sh
 sift --dir ./live crawl https://example.org/ --limit 20 --workers 4 --delay-ms 2500
 sift --dir ./live crawl --limit 100
 ```
 
-Use public sites you are permitted to crawl and set `--user-agent` with your contact URL. The second command resumes the persisted queue. Schedule repeated runs to process due work. The server itself makes no crawl requests.
+Use public sites you are permitted to crawl and set `--user-agent` with your contact URL. The second command resumes the persisted queue. For continuous collection from your own starting URLs, run `sift --dir ./live --no-seed --start-url https://example.org/`. The explicit `serve` command only serves search.
 
-Skim reads HTML, plain text, XML sitemaps, RSS and Atom. It checks robots rules, spaces requests by site and IP, uses conditional requests, and prioritizes promising links. With default settings, revisit intervals adapt from **42 hours to 56 days**. The queue survives restarts. A single invocation is bounded by the number of URL jobs. Redirects and errors count toward that limit. Robots requests are extra.
+Skim reads HTML, plain text, XML sitemaps, RSS and Atom. It checks robots rules, spaces requests by site and IP, uses conditional requests, and prioritizes promising links. With default settings, revisit intervals adapt from **42 hours to 56 days**. The queue survives restarts. The manual `crawl` command stops at its URL job limit. Redirects and errors count toward that limit. Robots requests are extra.
 
 ## Give an LLM a search tool
 
@@ -192,13 +227,14 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.2 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.3 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 
 ```sh
 cargo test --locked --release --all-targets
 python -I tests/http.py ./target/release/sift
+python -I tests/runtime.py ./target/release/sift
 ```
 
-The tests exercise archive parsing, crawl policies, index updates, storage isolation, phrase matching, vectors, removals and the live loopback API. [GitHub Actions](https://github.com/Hammurabi/sift/actions/workflows/test.yml) builds the Linux and Windows executables and runs the benchmark.
+The offline tests cover archive parsing, crawl policies, index updates, storage isolation, phrase matching, vectors, removals, concurrent search, shutdown and crash recovery. A separate [web smoke test](https://github.com/Hammurabi/sift/actions/workflows/web.yml) samples November CCI and WET files with live crawling paused, then uses a fresh store to check a single public example. [GitHub Actions](https://github.com/Hammurabi/sift/actions/workflows/test.yml) builds the Linux and Windows executables and runs the benchmark.
