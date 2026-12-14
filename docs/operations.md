@@ -17,9 +17,21 @@ sift --dir ./sift-data check
 
 The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB. Explicit changes persist. Stop writers before resizing. A reduction that cannot fit the existing main file fails. To back up a store, stop all processes and copy the entire directory to a private destination with room for another copy. A live copy of the main file alone can miss committed WAL data.
 
+### Upgrade and consolidate
+
+Stop automatic collection and other writers, then back up the directory before the first 0.6 write. That write upgrades the schema. Keep all readers on 0.6 or newer. A previous binary cannot read the packed postings.
+
+```sh
+sift --dir ./sift-data pack
+sift --dir ./sift-data check
+sift --dir ./sift-data stats
+```
+
+Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
+
 ### What the limit covers
 
-The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares incoming quality against the weakest retained record with a cost penalty. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual FTS postings.
+The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares incoming quality against the weakest retained record with a cost penalty. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
 
 At high occupancy, an incoming record can displace up to eight less useful pages if the estimated gain justifies the combined cost. A failed admission leaves existing records intact. Automatic collection skips low-utility candidates and continues. The manual importer can stop on a full signal. When the database and sidecars exceed 90% of the budget, automatic collection pauses and tries to checkpoint the WAL. A failed transaction can roll back its entire batch. Existing batches stay committed. Long-lived readers can delay checkpoints. A bounded merge and incremental vacuum run with `maintain`. Inspect actual bytes, the free disk and SSD writes after sustained updates. **For an absolute physical limit use a dedicated volume or filesystem quota.** SQLite's main database limit does not cap every transient WAL write. Do not promise a fixed number of pages.
 

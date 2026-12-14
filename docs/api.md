@@ -19,6 +19,21 @@ For a direct native listener start `sift --dir ./web serve --lan --bind 192.168.
 
 The server checks the socket peer, the exact HTTP Host including the published port, and the Origin when present. Use the IP in the browser and API URL. Arbitrary hostnames and cross-site browser requests are rejected. The UI uses relative URLs. CLI and server-side HTTP clients can omit Origin. Forwarded headers cannot grant access. Network address translation can mask the original client. See [deployment and access controls](deployment.md#native-lan-access).
 
+## Index storage
+
+`GET /api/stats` and `sift --dir ./sift-data stats` include an `index` object. An older directory may report only `{"format":"fts5"}` until a writer upgrades it.
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `positional-v1` on a current store, including before the first rollover |
+| `packed_documents` | Live document IDs in sealed segments |
+| `pending_documents` | Searchable documents in the writable FTS5 tail |
+| `stale_documents` | Retired slots awaiting reclamation |
+| `segments`, `blocks` | Segment and term-page counts |
+| `packed_payload_bytes` | Stored map and term-page blobs, including unreclaimed slots. Excludes SQLite overhead, the writable tail, document rows, vectors and other tables. |
+
+The two live document counts sum to `documents`. For capacity use `database_used_bytes` and total `bytes` alongside the [index breakdown](index.md).
+
 ## Monitor automatic collection
 
 Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.

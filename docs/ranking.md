@@ -65,6 +65,12 @@ No additional per-document embeddings are required. The reported scores describe
 
 ## Compression without dropping phrase search
 
-New stores put body text in the first FTS5 column. [SQLite's position-list format](https://www.sqlite.org/fts5.html#the_fts_index) omits a column marker for that column. SIFT remaps BM25 weights to keep title, body and URL weights at 5, 1 and 0.4 respectively. Existing stores keep their physical order. To adopt the smaller layout, reimport original input into a new directory with adequate space. A retained excerpt cannot reconstruct all positions.
+SIFT 0.6 computes document frequencies and average length across all live segments and the pending FTS5 tail. Title, body and URL frequencies use weights 5, 1 and 0.4. A packed posting records exact positions for every indexed field. The [packed index](index.md) can migrate those positions from an existing directory with `sift --dir ./sift-data pack`.
+
+The vector reader keeps the same asymmetric similarity score. Exhaustive scans visit each row once, and the selection step partitions candidates at the requested cutoff before sorting the winners. Equal scores still prefer the smaller document ID.
+
+### Earlier FTS5 layout
+
+New stores put body text in the first FTS5 column. [SQLite's position-list format](https://www.sqlite.org/fts5.html#the_fts_index) omits a column marker for that column. SIFT remaps BM25 weights to keep title, body and URL weights at 5, 1 and 0.4 respectively. Existing stores keep their physical order. The packer reads fields by name, so it can migrate either column order.
 
 In an [isolated comparison of 10,000 WET conversion records](https://github.com/Hammurabi/sift/actions/runs/49242274197), changing the order cut the optimized FTS data payload from 38,942,122 to 32,040,408 bytes. The 41 test queries returned identical ordered document IDs and BM25 scores. This measures the FTS payload alone. Metadata, page signals, graph edges, vector keys and SQLite overhead are separate costs.

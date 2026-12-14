@@ -9,6 +9,20 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
+## Measured on SIFT 0.6
+
+The [one-CPU comparison](https://github.com/Hammurabi/sift/actions/runs/49291326558) and [larger consolidation test](https://github.com/Hammurabi/sift/actions/runs/49291530595) read the same November 2026 archive object with `--seed pilot-a`. The smaller sample is a prefix of the larger one. Both use automatic tier selection.
+
+| Packed corpus | Index bytes | Live database bytes | Live bytes / document |
+| --- | ---: | ---: | ---: |
+| First 4,906 retained web documents | 13,283,328 | 20,217,856 | 4,121 |
+| Complete object, 20,955 retained web documents | 57,679,872 | 87,109,632 | 4,157 |
+| 120,000 generated documents | 23,728,128 | 103,145,472 | 860 |
+
+The full object produced 2,321 full and 18,634 passage records. Its searchable index alone cost about **2,753 bytes per page**. The other live database pages added another 1,404 bytes per document. Average size grew slightly between the two web samples. For 1.5 billion documents on 2 TB, the whole store would need to cut the measured bytes per document by **about 79%** under the current admission policy. Even 1 billion would allow only 1,316 bytes per document. The generated corpus contains short, repetitive records and uses the compact tier for half of them.
+
+These are measurements from specific stores with no model vectors or populated crawl frontier. Term distributions, stored excerpts, vocabulary growth and churn change the footprint. Use the [benchmark procedure](index.md#reproduce-the-measurements) on representative input.
+
 ## Earlier reference point on SIFT 0.1
 
 The [bounded archive check](https://github.com/Hammurabi/sift/actions/runs/49239740582) used seed `pilot-a` and a fresh store. SIFT submitted the first 1,000 eligible records of one WET object and retained 988 after deduplication. The object was `CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz`.
@@ -45,14 +59,15 @@ SIFT 0.2 uses a [different field layout](ranking.md#compression-without-dropping
 2. Set the operating budget at or below the available capacity. Account for existing files and filesystem overhead. Run `init`, then collect `stats` for the empty store.
 3. Populate the expected crawl queue and suppression list. Record the new `database_used_bytes` as fixed overhead. Include the actual queue size you expect to maintain.
 4. Import a sample that covers languages, domains, page lengths and duplicate rates. Use the same model settings and tier mix as the planned service. Start with 10,000 records, then repeat at 100,000 and a million if practical.
-5. Stop writers, run `maintain` and `check`, then collect `stats`. Repeat after several rounds of normal replacements, deletes and refreshes. Keep the worst observed byte cost when planning.
+5. Stop writers and record `stats` before and after `pack`. Run `check`. Repeat after several rounds of normal replacements, deletes and refreshes. Keep the worst observed byte cost when planning.
 6. Separately measure peak total directory size and remaining disk space under concurrent reads and writes. A stalled reader may keep old WAL frames alive. Retain additional headroom if peak usage grows during churn.
 
 ```sh
 sift --dir ./pilot init --budget-bytes 1000000000000
 sift --dir ./pilot stats
 sift --dir ./pilot import representative.jsonl.gz --limit 100000
-sift --dir ./pilot maintain
+sift --dir ./pilot stats
+sift --dir ./pilot pack
 sift --dir ./pilot check
 sift --dir ./pilot stats
 ```

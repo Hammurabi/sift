@@ -4,13 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.5.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.6.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <strong>One executable. One data directory. Zero required cloud services.</strong><br>
+  <a href="#packed-index">Packed index</a> ·
   <a href="#always-on-search">Always-on search</a> ·
   <a href="#first-search">First search</a> ·
   <a href="#share-on-your-lan">LAN</a> ·
@@ -32,9 +33,34 @@
 
 <sub>Interface preview with the bundled example records. The browser timing here reflects a local fixture. See measured performance below.</sub>
 
+## Packed index
+
+[Download the tested Linux and Windows builds](https://github.com/Hammurabi/sift/actions/runs/49291326655) · [Index design](docs/index.md) · [Reproduce these numbers](docs/index.md#reproduce-the-measurements)
+
+**0.6 keeps every indexed position.** New pages are searchable immediately. SIFT packs older postings into compressed, checksummed segments in the same database. Exact phrases still work beyond the end of a stored snippet.
+
+| Corpus | Index space saved | Live database saved | Searches/s before → after | Packed p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 4,906 Common Crawl pages | **20.5%** | 14.5% | 773 → **1,352** | 1.26 ms |
+| 10,000 generated documents | **47.9%** | 17.4% | 617 → **1,237** | 1.78 ms |
+
+Both rows compare the same documents before and after packing on [one logical Linux CPU](https://github.com/Hammurabi/sift/actions/runs/49291326558). The baseline uses optimized FTS5. Each phase runs 400 warm, serial top-ten queries. All 18 test queries returned the same ordered top ten before and after packing.
+
+**How much fits?** The [larger run](docs/sizing.md#measured-on-sift-06) retained 20,955 web pages at **4,157 bytes/page** after packing. The 120,000 generated records averaged 860 bytes/page. The 1.5-billion-page target on a 2 TB drive requires about 877 bytes/page under SIFT's storage policy.
+
+For an existing store, stop writers and back up the directory before the first 0.6 write. Upgrade every reader. The first write updates the schema. To convert the existing index immediately, run
+
+```sh
+sift --dir ./sift-data pack
+sift --dir ./sift-data check
+sift --dir ./sift-data stats
+```
+
+Automatic collection packs batches on its own. [Operations](docs/operations.md#upgrade-and-consolidate) covers migration and free-space requirements.
+
 ## JavaScript pages
 
-[Download 0.5 for Linux and Windows](https://github.com/Hammurabi/sift/actions/runs/49285707153) · [Headless browser tests](https://github.com/Hammurabi/sift/actions/runs/49285707177) · [Performance measurements](docs/rendering.md#performance)
+[Headless browser tests](https://github.com/Hammurabi/sift/actions/runs/49285707177) · [Performance measurements](docs/rendering.md#performance)
 
 **Three stages, one index.** Skim looks for the article in the server response, reads selected publishing data on thin pages and can send the remaining JavaScript shells to a separate Chromium worker. The engine still runs on its own. Neither Chromium nor Python is installed by the Rust build.
 
@@ -141,7 +167,7 @@ Open `http://192.168.1.20:8787/` from a second computer. The same address serves
 
 ## Optional Docker for Linux
 
-The [0.5 Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49285707117) contains the engine and embedded UI. The separate Chromium worker and search database are excluded. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
+The [0.6 Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49291326531) contains the engine and embedded UI. The separate Chromium worker and search database are excluded. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
 
 From the repository root, choose one deployment.
 
@@ -174,7 +200,7 @@ PageRank uses actual followed links and redistributes dangling mass. Explore app
 
 ## Performance
 
-The [crawler measurements](docs/rendering.md#performance) cover HTML parsing and JavaScript on synthetic pages. The search and storage results below use the named earlier builds.
+See the [0.6 packed index comparison](#packed-index) for current retrieval and storage results. The [crawler measurements](docs/rendering.md#performance) cover HTML parsing and JavaScript on synthetic pages. The search and storage results below use the named earlier builds.
 
 **10,000 generated documents · 500 searches · 1 client**
 
@@ -296,7 +322,7 @@ The response includes ranked hits, source URLs, snippets, timestamps, response t
 | Stage | Implementation |
 | --- | --- |
 | **Admission** | Canonical URLs, BLAKE3 hashes of whitespace-normalized bodies, capture ordering and persistent URL suppression |
-| **Lexical retrieval** | SQLite FTS5 with token positions, weighted BM25 over title, body and URL, then bounded quality, freshness, SEO and authority boosts |
+| **Lexical retrieval** | [Compressed positional segments](docs/index.md) and a writable FTS5 tail, global weighted BM25 over title, body and URL, then bounded quality, freshness, SEO and authority boosts |
 | **Optional semantic search** | Signed Hadamard transforms compress 256 or 512 floats into 32 or 64 bytes of code. Indexes and keys cost extra. Six indexed bands bound approximate retrieval on larger sets. |
 | **Fusion** | Reciprocal rank fusion for lexical and semantic candidates, with optional reranking of up to 30 hits |
 | **Serving** | Embedded web UI and a read-only JSON API with optional LAN access. Four workers by default. Model endpoints are opt-in. |
@@ -324,12 +350,13 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.5 is a single-machine engine. Its native crawler handles HTML and structured content. A separate sandboxed Linux worker can run JavaScript. PDF extraction is unsupported. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.6 is a single-machine engine. Its native crawler handles HTML and structured content. A separate sandboxed Linux worker can run JavaScript. PDF extraction is unsupported. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 
 ```sh
 cargo test --locked --release --all-targets
+python -I tests/packed.py ./target/release/sift
 python -I tests/http.py ./target/release/sift
 python -I tests/cache.py ./target/release/sift
 python -I tests/runtime.py ./target/release/sift
