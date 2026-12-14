@@ -33,6 +33,10 @@ if [ "${SIFT_NO_CRAWL:-false}" = true ]; then set -- "$@" --no-crawl; fi
 if [ -n "${SIFT_MAX_STORAGE:-}" ]; then set -- "$@" --max-storage "$SIFT_MAX_STORAGE"; fi
 if [ -n "${SIFT_START_URL:-}" ]; then set -- "$@" --start-url "$SIFT_START_URL"; fi
 
+if [ -n "${SIFT_RENDER_SOCKET:-}" ]; then
+    set -- "$@" --render-socket "$SIFT_RENDER_SOCKET" --render-workers "${SIFT_RENDER_WORKERS:-1}"
+fi
+
 sift "$@" &
 child=$!
 shutdown() {

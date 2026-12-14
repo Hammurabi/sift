@@ -481,7 +481,16 @@ function renderStats(data) {
   if(crawl) {
     const dl=section('Live crawler',rt.running?crawl.state:'stopped');
     metric(dl,'Queued URLs',count(data.queue));
-    metric(dl,'In flight · worker limit',count(rt.running?crawl.in_flight:0)+' · '+count(crawl.workers));
+    metric(dl,'Fetching · worker limit',count(rt.running?Math.max(0,crawl.in_flight-(crawl.render_in_flight||0)):0)+' · '+count(crawl.workers));
+    if(crawl.stages){
+      metric(dl,'Structured · JS candidates',count(crawl.stages.structured)+' · '+count(crawl.stages.candidates));
+      if(crawl.render_workers){
+        metric(dl,'Render queue · slots',count(rt.running?crawl.render_in_flight:0)+' · '+count(crawl.render_workers));
+        metric(dl,'Rendered · no gain',count(crawl.stages.rendered)+' · '+count(crawl.stages.no_gain));
+        metric(dl,'JS failed · deferred',count(crawl.stages.failed)+' · '+count(crawl.stages.deferred));
+        metric(dl,'Script cache hits',count(crawl.script_cache_hits));
+      }
+    }
     if(Number.isFinite(crawl.jobs_per_sec) && rt.running && ['idle','running'].includes(crawl.state)) {
       metric(dl,'Jobs/s · new pages/s',crawl.jobs_per_sec.toFixed(2)+' · '+crawl.indexed_per_sec.toFixed(2));
     }

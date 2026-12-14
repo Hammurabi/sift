@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Local-first web search, from a compressed WET stream to ranked evidence"
 repository = "https://github.com/Hammurabi/sift"
@@ -21,6 +21,9 @@ serde_json = "1"
 tiny_http = "0.12"
 url = "2"
 zstd = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

@@ -30,6 +30,12 @@ pub struct Config {
     /// Maximum simultaneous live origins (1..256).
     #[arg(long,default_value_t=16)]
     pub crawl_workers:usize,
+    /// Enable optional JavaScript rendering through an isolated Unix socket.
+    #[arg(long)]
+    pub render_socket:Option<std::path::PathBuf>,
+    /// Concurrent browser contexts (1 or 2).
+    #[arg(long,default_value_t=1)]
+    pub render_workers:usize,
     /// Initial November plan. CCI discovers URLs and WET indexes extracted text.
     #[arg(long,value_enum,default_value="cci")]
     pub seed_source:Source,
@@ -130,6 +136,7 @@ struct Live {
     state:&'static str, workers:usize,jobs:u64,indexed:u64,updated:u64,failed:u64,unchanged:u64,
     refused:u64,retired:u64,next_due:Option<i64>,in_flight:u64,duplicates:u64,removed:u64,
     jobs_per_sec:f64,indexed_per_sec:f64,
+    stages:crawl::StageCounts, render_in_flight:u64, render_workers:usize, script_cache_hits:u64,
 }
 
 fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
@@ -157,6 +164,11 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
                 let mut v=view.lock().unwrap();
                 if let Some(deadline)=next { v.next_due=deadline; }
                 v.in_flight=n("in_flight");
+                v.render_in_flight=n("render_in_flight");
+                v.script_cache_hits=n("script_cache_hits");
+                if let Ok(delta)=serde_json::from_value(out["stages"].clone()) {
+                    v.stages.accumulate(delta);
+                }
                 v.jobs+=n("jobs");
                 v.indexed+=n("indexed");
                 v.updated+=n("updated");
@@ -253,6 +265,7 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
         urls:cfg.start_urls.clone(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,
         delay_ms:cfg.delay_ms,user_agent:cfg.user_agent.clone(),max_queue:cfg.max_queue,
         refresh_hours:cfg.refresh_hours,max_depth:cfg.max_depth,
+        render_socket:cfg.render_socket.clone(),render_workers:cfg.render_workers,
     };
     let mut writer=Store::open(&root,None)?;
     let session=crawl::Session::new(&mut writer,&crawl_cfg)?;
@@ -269,6 +282,7 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     }));
     let view=Arc::new(Mutex::new(Live{
         state:if cfg.no_crawl {"paused"} else {"idle"},workers:cfg.crawl_workers,
+        render_workers:if cfg.render_socket.is_some() {cfg.render_workers} else {0},
         ..Live::default()
     }));
     let started=now();

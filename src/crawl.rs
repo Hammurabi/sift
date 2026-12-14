@@ -20,6 +20,10 @@
 mod robots;
 #[path = "feed.rs"]
 mod feed;
+#[path = "structured.rs"]
+mod structured;
+#[path = "render.rs"]
+mod render;
 
 use crate::store::{canonical_url, now, Document, Outcome, Store};
 use anyhow::{bail, ensure, Context, Result};
@@ -66,6 +70,12 @@ pub struct Crawl {
     pub refresh_hours: u32,
     #[arg(long, default_value_t = 6)]
     pub max_depth: u16,
+    /// Opt in to bounded rendering through an isolated local Unix socket.
+    #[arg(long)]
+    pub render_socket: Option<std::path::PathBuf>,
+    /// Concurrent browser contexts (1 or 2). Ignored without --render-socket.
+    #[arg(long, default_value_t = 1)]
+    pub render_workers: usize,
 }
 
 pub fn init(db: &Connection) -> Result<()> {
@@ -158,6 +168,7 @@ impl Gates {
 
 #[derive(Default)]
 struct Network {
+    render: render::State,
     gates: Mutex<Gates>,
     stopping: AtomicBool,
     robots: Mutex<HashMap<String, (i64, Arc<robots::Rules>)>>,
@@ -165,9 +176,10 @@ struct Network {
 }
 
 impl Network {
-    fn reserve(&self, origin: &str, peer: &str, delay: u64) -> Result<()> {
+    fn reserve(&self, origin: &str, peer: &str, delay: u64, deadline: Option<Instant>) -> Result<()> {
         loop {
             ensure!(!self.stopping.load(Ordering::Relaxed), "stopping crawler");
+            if let Some(end) = deadline { ensure!(Instant::now() < end, "render deadline"); }
             let wait = {
                 let mut map = self.gates.lock().unwrap();
                 let t = millis();
@@ -181,6 +193,10 @@ impl Network {
                 next - t
             };
             ensure!(wait <= 30_000, "host deferred");
+            if let Some(end) = deadline {
+                ensure!(Duration::from_millis(wait as u64) < end.saturating_duration_since(Instant::now()),
+                    "resource deferred beyond render deadline");
+            }
             thread::sleep(Duration::from_millis(wait.min(250) as u64));
         }
     }
@@ -190,6 +206,11 @@ impl Network {
     }
 
     fn get(&self, u: &Url, cfg: &Crawl, delay: u64, job: Option<&Job>) -> Result<Response> {
+        self.request(u, cfg, delay, job, None)
+    }
+
+    fn request(&self, u: &Url, cfg: &Crawl, delay: u64, job: Option<&Job>,
+               deadline: Option<Instant>) -> Result<Response> {
         // Never use system HTTP proxies or automatic redirects. The same
         // validated address is used for the socket, retaining Host and SNI.
         let u = checked(u.clone())?;
@@ -222,8 +243,12 @@ impl Network {
             pool.insert(key, client.clone());
             client
         };
-        let mut req = client.get(u.clone()).header(header::ACCEPT,
-            "text/html, application/xhtml+xml, text/plain, application/xml, text/xml, application/rss+xml, application/atom+xml");
+        let accept = if deadline.is_some() {
+            "application/javascript, text/javascript, application/json"
+        } else {
+            "text/html, application/xhtml+xml, text/plain, application/xml, text/xml, application/rss+xml, application/atom+xml"
+        };
+        let mut req = client.get(u.clone()).header(header::ACCEPT, accept);
         if let Some(j) = job {
             if let Some(val) = &j.etag {
                 req = req.header(header::IF_NONE_MATCH, val.as_str());
@@ -233,7 +258,12 @@ impl Network {
         }
         let origin = u.origin().ascii_serialization();
         let ip = addr.ip().to_string();
-        self.reserve(&origin, &ip, delay.max(cfg.delay_ms))?;
+        self.reserve(&origin, &ip, delay.max(cfg.delay_ms), deadline)?;
+        if let Some(end) = deadline {
+            let left = end.saturating_duration_since(Instant::now());
+            ensure!(!left.is_zero(), "render deadline");
+            req = req.timeout(left.min(Duration::from_secs(5)));
+        }
         let res = req.send()?;
         ensure!(res.remote_addr() == Some(addr), "unexpected peer");
         if matches!(res.status().as_u16(), 429 | 503) {
@@ -272,7 +302,7 @@ fn bot_name(cfg: &Crawl) -> &str {
     cfg.user_agent.split(['/', ' ']).next().unwrap_or("")
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Restrictions {
     exclude: bool,
     nofollow: bool,
@@ -294,6 +324,11 @@ impl Restrictions {
 
 #[derive(Default)]
 struct Page {
+    rules: Restrictions,
+    structured: bool,
+    candidate: bool,
+    render: Option<Box<render::Input>>,
+    status: render::Status,
     doc: Option<Document>,
     // Includes metadata-only discovery hints, never passed to PageRank as-is.
     links: Vec<String>,
@@ -324,7 +359,11 @@ fn excluded_element(el: ElementRef<'_>) -> bool {
         || el.value().attr("aria-hidden") == Some("true")
 }
 
-fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Result<Page> {
+fn html_page(base: &Url, text: &str, token: &str, rules: Restrictions) -> Result<Page> {
+    extract_html(base, text, token, rules, true)
+}
+
+fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, initial: bool) -> Result<Page> {
     // scraper is a DOM parser, so bound both decoded bytes and markup density.
     ensure!(text.bytes().filter(|b| *b == b'<').count() <= 45_000, "excess markup");
     let html = Html::parse_document(text);
@@ -347,7 +386,7 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
         }
     }
     if description.is_empty() { description = alt_description; }
-    let mut page = Page::default();
+    let mut page = Page { rules, ..Page::default() };
     let mut outgoing = Vec::new();
     if !rules.nofollow {
         let root = match html.select(&select("base[href]")).next() {
@@ -391,7 +430,7 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
     }
     if rules.exclude { return Ok(page); }
 
-    let title = html.select(&select("head title")).next()
+    let mut title = html.select(&select("head title")).next()
         .map(|el| metadata(&el.text().collect::<String>(), 512))
         .filter(|s| !s.is_empty())
         .or_else(|| (!alt_title.is_empty()).then_some(alt_title))
@@ -418,6 +457,19 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
             body.push_str(word);
         }
     }
+    // No extra full-DOM walk or JSON parsing for a populated document.
+    // Count scalars, not bytes, so a short Arabic or CJK shell qualifies too.
+    if initial && body.chars().nth(239).is_none() && text.contains('<') {
+        if let Some(data) = structured::extract(&html) {
+            if data.text.chars().take(240).count() > body.chars().count() {
+                if !data.title.is_empty() { title = data.title; }
+                if description.is_empty() { description = data.description; }
+                body = data.text;
+                page.structured = true;
+            }
+        }
+        page.candidate = body.chars().nth(239).is_none() && structured::needs_js(&html);
+    }
     if !body.is_empty() {
         page.doc = Some(Document { url: base.to_string(), title, text: body, description, lang,
             links: outgoing, timestamp: now(), ..Default::default() });
@@ -425,7 +477,7 @@ fn html_page(base: &Url, text: &str, token: &str, mut rules: Restrictions) -> Re
     Ok(page)
 }
 
-fn parse_body(u: &Url, res: Response, bot: &str, rules: Restrictions) -> Result<Page> {
+fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: Arc<robots::Rules>) -> Result<Page> {
     let mime = value(&res, "content-type").split(';').next().unwrap_or("")
         .trim().to_ascii_lowercase();
     let gzip = matches!(mime.as_str(), "application/gzip" | "application/x-gzip" | "application/octet-stream")
@@ -438,11 +490,16 @@ fn parse_body(u: &Url, res: Response, bot: &str, rules: Restrictions) -> Result<
         if body.starts_with(&[0x1f, 0x8b]) {
             body = bounded(flate2::read::MultiGzDecoder::new(body.as_slice()), MAX_XML)?;
         }
-        return Ok(Page { doc: None, links: feed::discover(std::str::from_utf8(&body)?, u)? });
+        return Ok(Page { links: feed::discover(std::str::from_utf8(&body)?, u)?, ..Page::default() });
     }
     if !matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "text/plain") {
         return Ok(Page::default());
     }
+    let csp = if cfg.render_socket.is_some() && mime == "text/html" && !rules.exclude
+        && !res.headers().contains_key("content-disposition") {
+        res.headers().get_all("content-security-policy").iter()
+            .map(|h| h.to_str().ok().map(str::to_owned)).collect::<Option<Vec<_>>>()
+    } else { None };
     let body = bounded(res, MAX_HTML)?;
     let text = String::from_utf8_lossy(&body);
     ensure!(text.len() as u64 <= MAX_HTML, "converted body too large");
@@ -450,9 +507,14 @@ fn parse_body(u: &Url, res: Response, bot: &str, rules: Restrictions) -> Result<
         return Ok(Page { doc: (!rules.exclude && !text.trim().is_empty()).then(|| Document {
             url: u.to_string(), title: u.to_string(), text: text.into_owned(),
             timestamp: now(), ..Default::default()
-        }), links: vec![] });
+        }), ..Page::default() });
     }
-    let page = html_page(u, &text, bot, rules)?;
+    let mut page = html_page(u, &text, bot_name(cfg), rules)?;
+    if page.candidate && body.len() <= render::MAX_DOM {
+        if let (Some(csp), std::borrow::Cow::Borrowed(html)) = (csp, text) {
+            page.render = Some(Box::new(render::Input { html: html.to_owned(), csp, policy }));
+        }
+    }
     ensure!(page.doc.as_ref().map_or(0, |d| d.text.len()) as u64 <= MAX_HTML,
         "extracted text too large");
     Ok(page)
@@ -562,11 +624,13 @@ fn fetch(net: &Network, j: &Job, cfg: &Crawl) -> Result<(Change, Vec<String>)> {
             };
             // An explicit header exclusion supersedes an extraction error.
             let exclude = rules.exclude;
-            let page = match parse_body(&u, res, bot_name(cfg), rules) {
+            let page = match parse_body(&u, res, cfg, rules, policy) {
                 Err(_) if exclude => return Ok((Change::Remove, maps)),
                 result => result?,
             };
-            Change::Page(page, tag, modified)
+            // HTML validators cannot validate independently changing JS or JSON.
+            if page.candidate { Change::Page(page, None, None) }
+            else { Change::Page(page, tag, modified) }
         }
         204 | 301 | 302 | 303 | 307 | 308 | 400 | 401 | 403 | 404 | 410 | 451 => Change::Remove,
         status => bail!("unexpected HTTP {status}"),
@@ -815,6 +879,11 @@ fn save_gates(net: &Network, db: &Connection) -> Result<()> {
 }
 
 fn validate(cfg: &Crawl) -> Result<()> {
+    ensure!((1..=2).contains(&cfg.render_workers), "render-workers must be 1 or 2");
+    if let Some(socket) = &cfg.render_socket {
+        ensure!(cfg!(unix) && socket.is_absolute(),
+            "use an absolute Unix render socket on Linux, or the optional Compose deployment");
+    }
     ensure!((1..=256).contains(&cfg.workers), "workers must be 1..=256");
     ensure!((1000..=30000).contains(&cfg.delay_ms), "delay-ms must be 1000..=30000");
     ensure!(cfg.refresh_hours > 0 && cfg.max_queue > 0, "refresh-hours and max-queue must be positive");
@@ -823,6 +892,39 @@ fn validate(cfg: &Crawl) -> Result<()> {
         .all(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'-')
         && header::HeaderValue::from_str(&cfg.user_agent).is_ok(), "invalid crawler identity");
     Ok(())
+}
+
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StageCounts {
+    structured: u64,
+    candidates: u64,
+    rendered: u64,
+    no_gain: u64,
+    failed: u64,
+    deferred: u64,
+}
+
+impl StageCounts {
+    fn observe(&mut self, page: &Page) {
+        self.structured += u64::from(page.structured);
+        self.candidates += u64::from(page.candidate);
+        match page.status {
+            render::Status::Rendered => self.rendered += 1,
+            render::Status::NoGain => self.no_gain += 1,
+            render::Status::Failed => self.failed += 1,
+            render::Status::Busy => self.deferred += 1,
+            render::Status::Off => {}
+        }
+    }
+
+    pub(crate) fn accumulate(&mut self, v: Self) {
+        self.structured += v.structured;
+        self.candidates += v.candidates;
+        self.rendered += v.rendered;
+        self.no_gain += v.no_gain;
+        self.failed += v.failed;
+        self.deferred += v.deferred;
+    }
 }
 
 type Fetched = Result<(Change, Vec<String>)>;
@@ -841,6 +943,7 @@ struct Pool {
     report: mpsc::SyncSender<Completion>,
     results: mpsc::Receiver<Completion>,
     pending: HashSet<String>,
+    browser: render::Queue,
     cursor: Option<Cursor>,
     advanced: usize,
     probe: Instant,
@@ -853,7 +956,7 @@ impl Pool {
         Self {
             settings: Arc::new(cfg.clone()), fetcher: Arc::new(fetch), workers: 0,
             submit, inbox: Arc::new(Mutex::new(inbox)), report, results,
-            pending: HashSet::new(), cursor: None, advanced: 0, probe: Instant::now(),
+            browser: render::Queue::default(), pending: HashSet::new(), cursor: None, advanced: 0, probe: Instant::now(),
         }
     }
 
@@ -880,12 +983,16 @@ impl Pool {
         Ok(())
     }
 
+    fn fetching(&self) -> usize {
+        self.pending.len().saturating_sub(self.browser.len())
+    }
+
     fn scanning(&self, limit: usize) -> bool {
-        self.cursor.is_some() && self.pending.len() < self.settings.workers.min(limit)
+        self.cursor.is_some() && self.fetching() < self.settings.workers.min(limit)
     }
 
     fn poll(&mut self, net: &Arc<Network>, db: &Connection, limit: usize) -> Result<Vec<Completion>> {
-        let slots = self.settings.workers.min(limit).saturating_sub(self.pending.len());
+        let slots = self.settings.workers.min(limit).saturating_sub(self.fetching());
         if slots > 0 && Instant::now() >= self.probe {
             let jobs = ready_page(db, slots, &self.pending, &mut self.cursor, SCAN_ROWS)?;
             // Periodically return to the head for newly inserted priorities
@@ -898,7 +1005,7 @@ impl Pool {
                 // request is outstanding. A completion wakes it sooner.
                 self.probe = Instant::now() + Duration::from_millis(500);
             }
-            self.grow(net, self.pending.len() + jobs.len())?;
+            self.grow(net, self.fetching() + jobs.len())?;
             for job in jobs {
                 let origin = job.origin.clone();
                 self.submit.send(job).map_err(|_| anyhow::anyhow!("fetch pool closed"))?;
@@ -918,6 +1025,11 @@ impl Pool {
         };
         let mut done = vec![first];
         done.extend(self.results.try_iter().take(limit.saturating_sub(1)));
+        // A rendering origin stays reserved but immediately returns its
+        // network slot. Slow JS cannot occupy the native fetch pool.
+        if self.settings.render_socket.is_some() {
+            done = self.browser.route(done, net, &self.settings, &self.report);
+        }
         for (job, _) in &done { self.pending.remove(&job.origin); }
         self.probe = Instant::now();
         Ok(done)
@@ -961,7 +1073,8 @@ impl Session {
         validate(cfg)?;
         let settings = &self.pool.settings;
         ensure!(settings.user_agent == cfg.user_agent && settings.delay_ms == cfg.delay_ms
-                && settings.workers == cfg.workers && self.dir == store.dir,
+                && settings.workers == cfg.workers && self.dir == store.dir
+                && settings.render_socket == cfg.render_socket && settings.render_workers == cfg.render_workers,
             "crawler session changed network settings or data directory");
         process(&self.net, store, cfg, Some(&mut self.pool))
     }
@@ -981,6 +1094,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
     let (mut jobs, mut indexed, mut updated, mut duplicates, mut unchanged, mut removed, mut failed)
         = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut retired, mut refused) = (0usize, 0usize);
+    let mut stages = StageCounts::default();
     let mut full = false;
     while jobs < cfg.limit && !full {
         let completed: Vec<Completion> = if let Some(live) = pool.as_deref_mut() {
@@ -1009,7 +1123,9 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     Err(e) => Err(anyhow::anyhow!("worker unavailable: {e}")),
                 }).collect::<Vec<_>>()
             });
-            batch.into_iter().zip(results).collect()
+            let mut finished: Vec<_> = batch.into_iter().zip(results).collect();
+            if cfg.render_socket.is_some() { render::batch(&mut finished, net, cfg); }
+            finished
         };
         save_gates(net, &store.db)?;
         jobs += completed.len();
@@ -1044,6 +1160,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let mut links = Vec::new();
             let mut target = None;
             let mut purge = false;
+            let mut retry_render = false;
             let mut changed = None;
             let mut expendable = matches!(&change, Change::Remove | Change::Redirect(_));
             let revalidate = matches!(&change, Change::Revalidate);
@@ -1057,8 +1174,17 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                 Change::Remove | Change::Revalidate => purge = true,
                 Change::Redirect(url) => { purge = true; target = Some(url); }
                 Change::Page(page, tag, date) => {
+                    stages.observe(&page);
+                    retry_render = matches!(page.status, render::Status::Busy | render::Status::Failed);
+                    let incomplete = page.candidate && !matches!(page.status, render::Status::Rendered)
+                        && !page.rules.exclude && !page.rules.nofollow;
                     links = page.links;
-                    if let Some(doc) = page.doc {
+                    if incomplete && (j.digest.is_some() || page.doc.as_ref().is_some_and(|d|
+                        !page.structured && d.text.chars().nth(23).is_none())) {
+                        // Never replace a previously useful representation with a
+                        // loading shell just because the browser is offline or busy.
+                        unchanged += 1;
+                    } else if let Some(doc) = page.doc {
                         let outcome = store.put_live(doc, continuous)?;
                         match outcome {
                             Outcome::Indexed => indexed += 1,
@@ -1087,7 +1213,10 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             }
             if purge && store.remove(&j.url)? { removed += 1; }
             let (step, delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
-            let due = if revalidate { now() } else { now() + delay };
+            let due = if revalidate { now() }
+                else if retry_render {
+                    now() + delay.min(900 + i64::from(blake3::hash(j.url.as_bytes()).as_bytes()[0]))
+                } else { now() + delay };
             // Parse outside the transaction. New seeds may arrive while
             // fetching, so calculate remaining space under the write lock.
             let choices = if j.depth < cfg.max_depth {
@@ -1129,6 +1258,8 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
     let scheduled = queue_len(&store.db)?;
     Ok(serde_json::json!({
         "jobs": jobs, "in_flight": in_flight, "scanning": scanning,
+        "stages": stages, "render_in_flight": pool.as_ref().map_or(0, |p| p.browser.len()),
+        "script_cache_hits": net.render.hits(),
         "indexed": indexed, "updated": updated, "duplicates": duplicates,
         "unchanged": unchanged, "removed": removed, "failed": failed, "full": full,
         "scheduled": scheduled, "queue_full": scheduled >= cfg.max_queue,
@@ -1312,6 +1443,7 @@ mod tests {
         Crawl {
             urls: vec![], limit: 8, workers: 256, delay_ms: 2000,
             user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
+            render_socket: None, render_workers: 1,
         }
     }
 
@@ -1340,7 +1472,7 @@ mod tests {
                 url: job.url.clone(), text: format!("Article at {}", job.url),
                 ..Default::default()
             };
-            Ok((Change::Page(Page { doc: Some(doc), links: vec![] }, None, None), vec![]))
+            Ok((Change::Page(Page { doc: Some(doc), ..Page::default() }, None, None), vec![]))
         });
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1477,6 +1609,88 @@ mod tests {
         assert_eq!(queue_len(&s.db)?, 1);
         assert_eq!(ready(&s.db, 1)?[0].url, next);
         assert_eq!(s.stats()?["documents"], 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires the isolated worker, run by the render workflow"]
+    fn real_browser_to_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.render_socket = Some("/run/sift-render/worker.sock".into());
+        cfg.workers = 1;
+        cfg.limit = 1;
+        cfg.urls = vec!["https://a.example/news".into(), "https://b.example/native".into()];
+        let mut session = Session::new(&mut s, &cfg)?;
+        s.db.execute("UPDATE skim_queue SET due=CASE WHEN origin='https://a.example' THEN 1 ELSE 2 END", [])?;
+        session.pool.fetcher = Arc::new(|_, job, cfg| {
+            let base = Url::parse(&job.url)?;
+            let html = if job.url.ends_with("news") {
+                r#"<main>Loading</main><script>
+                  fetch('/denied').catch(() => {
+                    document.querySelector('main').innerHTML =
+                      'Astrophysics lectures, summer schedule <a href="/next">details</a>';
+                  });
+                </script>"#
+            } else { "<main>Local static content is already available.</main>" };
+            let mut page = html_page(&base, html, bot_name(cfg), Restrictions::default())?;
+            if page.candidate {
+                let policy = robots::Rules::parse("User-agent: *\nDisallow: /denied\n", bot_name(cfg));
+                page.render = Some(Box::new(render::Input {
+                    html: html.into(), csp: vec![], policy: Arc::new(policy),
+                }));
+            }
+            Ok((Change::Page(page, None, None), vec![]))
+        });
+        let mut indexed = 0;
+        let mut rendered = 0;
+        let end = Instant::now() + Duration::from_secs(20);
+        while indexed < 2 && Instant::now() < end {
+            let step = session.step(&mut s, &cfg)?;
+            assert_eq!(step["stages"]["failed"], 0, "{step}");
+            if indexed == 0 && step["indexed"] == 1 {
+                assert_eq!(step["render_in_flight"], 1, "a single fetch slot must remain available");
+            }
+            indexed += step["indexed"].as_u64().unwrap();
+            rendered += step["stages"]["rendered"].as_u64().unwrap();
+        }
+        assert_eq!((indexed, rendered), (2, 1));
+        assert!(s.db.prepare("SELECT 1 FROM fts WHERE fts MATCH 'astrophysics'")?.exists([])?);
+        assert!(!s.db.prepare("SELECT 1 FROM fts WHERE fts MATCH 'loading'")?.exists([])?);
+        assert!(s.db.prepare("SELECT 1 FROM skim_queue WHERE url='https://a.example/next'")?.exists([])?);
+        println!("RENDER native refill, broker denial, dynamic DOM, link discovery and FTS passed");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "diagnostic benchmark, no timing threshold"]
+    fn measure_html_stages() -> Result<()> {
+        let base = Url::parse("https://news.example/page")?;
+        let full = format!("<main>{}</main><script src='/app.js'></script>",
+                           "<p>Example article about solar energy. </p>".repeat(40));
+        let state = format!(r#"<main>Loading</main><script id="__NEXT_DATA__" type="application/json">
+            {{"props":{{"pageProps":{{"article":{{"body":"{}"}}}}}}}}</script>
+            <script src="/app.js"></script>"#, "A bright day. ".repeat(120));
+        let mut times = [Duration::ZERO; 3];
+        for round in 0..6 {
+            for k in 0..3 {
+                let i = (round + k) % 3;
+                let text = if i == 2 { &state } else { &full };
+                let start = Instant::now();
+                for _ in 0..500 {
+                    let page = extract_html(&base, std::hint::black_box(text), "SkimBot",
+                                            Restrictions::default(), i != 0)?;
+                    assert_eq!(page.structured, i == 2);
+                    assert!(!page.candidate && page.doc.is_some());
+                    std::hint::black_box(page);
+                }
+                times[i] += start.elapsed();
+            }
+        }
+        println!("STAGE 3000 each: native={:.0}/s adaptive-on-rich={:.0}/s structured-shell={:.0}/s",
+            3000./times[0].as_secs_f64(), 3000./times[1].as_secs_f64(), 3000./times[2].as_secs_f64());
         Ok(())
     }
 }

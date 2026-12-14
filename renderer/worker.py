@@ -246,12 +246,63 @@ async def serve(browser):
     raise RuntimeError("unhealthy browser, restart the isolated worker")
 
 
+def process_status(path):
+    return {name: value.strip() for name, value in
+            (line.split(":", 1) for line in (path / "status").read_text().splitlines())}
+
+
+async def verify_sandbox(browser):
+    """Require an actual, separately filtered renderer before exposing IPC."""
+    context = await browser.new_context(accept_downloads=False, service_workers="block")
+    page = await context.new_page()
+    await page.set_content("<main>offline</main>")
+    if await page.evaluate("document.querySelector('main').textContent") != "offline":
+        raise RuntimeError("Chromium startup check failed")
+    session = await browser.new_browser_cdp_session()
+    info = await session.send("SystemInfo.getProcessInfo")
+    worker = process_status(Path("/proc/self"))
+    forbidden = {
+        b"--no-sandbox", b"--disable-seccomp-filter-sandbox", b"--disable-namespace-sandbox",
+        b"--disable-setuid-sandbox", b"--disable-web-security", b"--single-process",
+        b"--disable-site-isolation-trials", b"--remote-debugging-port",
+    }
+    verified = 0
+    # CDP enumerates this browser's children. Never scan the host process list.
+    for proc in info["processInfo"]:
+        if proc["type"].lower() != "renderer":
+            continue
+        path = Path("/proc") / str(int(proc["id"]))
+        try:
+            status = process_status(path)
+            if int(status["Uid"].split()[0]) != os.getuid():
+                raise RuntimeError("unexpected renderer owner")
+            args = (path / "cmdline").read_bytes().replace(b"\0", b" ").split()
+        except FileNotFoundError:
+            continue  # a spare renderer can exit during the check
+        if (b"--type=renderer" not in args or any(a.split(b"=", 1)[0] in forbidden for a in args)
+                or status["Seccomp"] != "2" or status["NoNewPrivs"] != "1"
+                or int(status["CapEff"], 16) != 0):
+            raise RuntimeError("unsafe Chromium renderer")
+        # A container-wide seccomp policy alone must not pass the check.
+        if ("Seccomp_filters" in worker
+                and int(status["Seccomp_filters"]) <= int(worker["Seccomp_filters"])):
+            raise RuntimeError("no additional Chromium renderer filter")
+        verified += 1
+    if not verified:
+        raise RuntimeError("no verifiable Chromium renderer")
+    await session.detach()
+    await context.close()
+    print("Verified isolated Chromium renderer and seccomp sandbox", flush=True)
+
+
 async def main():
     if sys.platform != "linux" or not os.getuid() or not os.geteuid():
         raise RuntimeError("requires an unprivileged Linux user")
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("requires a private network namespace with loopback only")
     os.umask(0o077)
+    for key in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "NODE_OPTIONS", "PW_TEST_CONNECT_WS_ENDPOINT"):
+        os.environ.pop(key, None)
     with TemporaryDirectory(dir="/tmp") as home:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
@@ -268,6 +319,8 @@ async def main():
                       "--site-per-process", "--js-flags=--jitless",
                       "--host-resolver-rules=MAP * ~NOTFOUND"],
             )
+            async with asyncio.timeout(10):
+                await verify_sandbox(browser)
             await serve(browser)
 
 

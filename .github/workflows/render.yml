@@ -36,6 +36,20 @@ jobs:
           assert any("no-new-privileges" in v for v in h["SecurityOpt"])
           print("Worker isolation verified")'
           docker compose exec -T renderer python -I -B - /run/sift-render/worker.sock < renderer/test_worker.py
+      - name: Build and test the native crawler against the isolated browser
+        run: |
+          set -euo pipefail
+          cargo test --lib --locked --release --no-run --message-format=json > "$RUNNER_TEMP/build.jsonl"
+          exe=$(jq -r 'select(.executable != null) | .executable' "$RUNNER_TEMP/build.jsonl" | tail -n1)
+          test -x "$exe"
+          "$exe" measure_html_stages --ignored --nocapture
+          id=$(docker compose ps -q renderer)
+          sock=$(docker inspect "$id" | jq -r '.[0].Mounts[] | select(.Destination=="/run/sift-render") | .Name')
+          docker run --rm --user 10001:10001 --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nodev,nosuid,size=32m \
+            --mount "type=volume,source=$sock,target=/run/sift-render,readonly" \
+            --mount "type=bind,source=$exe,target=/sift-test,readonly" \
+            --entrypoint /sift-test sift-render:local real_browser_to_index --ignored --nocapture
       - name: Show diagnostics and remove ephemeral resources
         if: always()
         run: |
