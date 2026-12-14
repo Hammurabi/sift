@@ -823,13 +823,40 @@ mod tests {
         assert_eq!(atoms[2].field, Some(2));
         assert!(atoms[2].prefix);
         assert_eq!(atoms[3].field, None);
-        assert_eq!(plan.args.len(), 3);
+        assert_eq!(plan.args, ["docs.example", "docs.example", ".docs.example", ".docs.example"]
+            .map(|host| Sql::Text(host.into())));
         let mut text = String::new();
         plan.fts(plan.expression.as_ref().unwrap(), &mut text);
         assert_eq!(text, "(((title:\"Caf\u{e9} Solar\" OR url:\"paper-202\"*) AND \"battery\") NOT (\"wind\" OR \"coal\"))");
         let db = fixture(true)?;
         let hits = search(&db, &lexical("-wind (intitle:lithium OR inurl:org-a*) cells -coal"))?;
         assert_eq!(hits["candidates"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn site_prefilter_keeps_only_exact_hosts_and_subdomains() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY, url TEXT, host TEXT);
+             INSERT INTO docs VALUES
+                (1,'https://example.org/news','example.org'),
+                (2,'https://docs.example.org:8443/page','@16'),
+                (3,'https://wrongexample.org/','@16'),
+                (4,'https://other.org/example.org','other.org'),
+                (5,'https://example.org.invalid/','@19'),
+                (6,'https://other.org/','@9');"
+        )?;
+        let ids = |query: &str| -> Result<Vec<i64>> {
+            let plan = Plan::parse(&lexical(query))?;
+            let sql = format!("SELECT d.id FROM docs d WHERE 1{} ORDER BY d.id", plan.filters);
+            let mut stmt = db.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(&plan.args), |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<i64>>>()?)
+        };
+        assert_eq!(ids("site:EXAMPLE.ORG")?, vec![1, 2]);
+        assert_eq!(ids("solar -site:example.org")?, vec![3, 4, 5, 6]);
+        assert_eq!(ids("site:example.org -site:docs.example.org")?, vec![1]);
         Ok(())
     }
 
