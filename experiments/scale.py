@@ -43,7 +43,7 @@ def bench_run(d, qs, mode, times, pin):
     report("bench",tag=mode, pinned=pin, times=times, qps=round(b["queries_per_second"],2),
            p50_us=round(b["p50_us"]), p95_us=round(b["p95_us"]),hits=b["results_returned"])
 
-def serve_load(d, workers, clients):
+def serve_load(d, workers, clients, reuse):
     with socket.socket() as s:
         s.bind(("127.0.0.1",0))
         port=s.getsockname()[1]
@@ -65,24 +65,26 @@ def serve_load(d, workers, clients):
                     conn.request("POST","/api/search",body,{"Content-Type":"application/json"})
                     r=conn.getresponse()
                     data=r.read()
-                    assert r.status==200 and "results" in json.loads(data)
-                    timings.append(1000*(time.perf_counter()-start))
+                    parsed=json.loads(data)
+                    assert r.status==200 and "results" in parsed
+                    timings.append((1000*(time.perf_counter()-start),parsed["elapsed_ms"]))
+                    if not reuse: conn.close()
                 return timings
             finally:
                 conn.close()
         with cf.ThreadPoolExecutor(clients) as pool:
             list(pool.map(lambda idx:client(idx,8),range(clients)))
             start=time.perf_counter()
-            batches=list(pool.map(lambda idx:client(idx,640//clients),range(clients)))
+            batches=list(pool.map(lambda idx:client(idx,240//clients),range(clients)))
             elapsed=time.perf_counter()-start
         times=sorted(t for batch in batches for t in batch)
-        report("http",clients=clients,workers=workers,qps=round(len(times)/elapsed,2),p95_ms=round(times[int(.95*len(times))-1],2))
+        report("http",reuse=reuse,clients=clients,workers=workers,qps=round(len(times)/elapsed,2),p95_ms=round(times[int(.95*len(times))-1][0],2),mean_ms=round(statistics.mean(x[0] for x in times),3),mean_query_ms=round(statistics.mean(x[1] for x in times),3))
     finally:
         proc.terminate()
         proc.wait(timeout=5)
 
 def fetch(path,target,cap):
-    for delay in (0,12,30):
+    for delay in (0,3,6,9,15,25,30):
         time.sleep(delay)
         try:
             return download(path,target,cap)
@@ -150,9 +152,9 @@ def main(root):
     assert call(d,"import",src)["indexed"]==10000
     for _ in range(3):
         for pin in (True,False): bench_run(d,synth,"fixture",500,pin)
-    for w,n in [(1,1),(1,4),(4,4)]:
-        try: serve_load(d,w,n)
-        except Exception as e: report("http_error",error=repr(e))
+    for reuse in [True,False]:
+        for w,n in [(1,1),(1,4),(4,4)]:
+            serve_load(d,w,n,reuse)
     remaining=384*1024**2
     path=root/"0.warc.wet.gz"
     remaining-=fetch(first,path,remaining)
@@ -172,9 +174,13 @@ def main(root):
     runpy.run_path("experiments/layout.py")["study"](path)
     manifest=root/"wet.paths.gz"
     time.sleep(2)
-    remaining-=fetch("crawl-data/CC-MAIN-2026-47/wet.paths.gz",manifest,remaining)
-    with gzip.open(manifest,"rt") as f:
-        paths=sorted((s.strip() for s in f), key=lambda s:hashlib.sha256(("sift-scale-v1"+s).encode()).digest())
+    try:
+        remaining-=fetch("crawl-data/CC-MAIN-2026-47/wet.paths.gz",manifest,remaining)
+        with gzip.open(manifest,"rt") as f:
+            paths=sorted((s.strip() for s in f), key=lambda s:hashlib.sha256(("sift-scale-v1"+s).encode()).digest())
+    except TimeoutError:
+        paths=[]
+        report("limited",message="Manifest unavailable, using first sample")
     for key in paths[:3]:
         if key==first or submitted>=50000: continue
         time.sleep(6)
