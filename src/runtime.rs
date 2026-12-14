@@ -16,7 +16,9 @@ pub enum Source { Both, Cci, Wet }
 
 #[derive(Args, Debug, Clone)]
 pub struct Config {
-    /// Loopback HTTP address for automatic mode.
+    #[command(flatten)]
+    pub access:server::Access,
+    /// HTTP bind address. Non-loopback listeners require --lan.
     #[arg(long,default_value="127.0.0.1:8787")]
     pub bind:SocketAddr,
     /// HTTP query workers.
@@ -218,7 +220,7 @@ fn heartbeat(db:&Connection,started:i64,running:bool,
 
 pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     ensure!((1..=16).contains(&cfg.seed_workers),"use 1 to 16 seed workers");
-    ensure!(cfg.bind.ip().is_loopback() && cfg.bind.port()!=0,"use a loopback address and nonzero port");
+    cfg.access.validate(cfg.bind)?;
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
     let _owner=acquire(dir)?;
     let s=Store::open(dir,budget)?;
@@ -231,7 +233,7 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     let mut writer=Store::open(&root,None)?;
     let session=crawl::Session::new(&mut writer,&crawl_cfg)?;
     let maintenance=Store::open(&root,None)?;
-    let http=server::listen(&root,cfg.bind,cfg.search_workers)?;
+    let http=server::listen_with_access(&root,cfg.bind,cfg.search_workers,cfg.access)?;
     s.db.execute_batch("CREATE TABLE IF NOT EXISTS service(
         id INTEGER PRIMARY KEY CHECK(id=1), stop INTEGER NOT NULL DEFAULT 0,
         snapshot TEXT NOT NULL DEFAULT '{}', ranked INTEGER, maintained INTEGER);

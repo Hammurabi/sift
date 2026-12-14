@@ -74,7 +74,7 @@ enum Action {
         #[arg(long, default_value_t = 8)]
         limit: usize,
     },
-    /// Serve the search UI and read-only JSON API on loopback.
+    /// Serve the search UI and read-only JSON API without collection.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: SocketAddr,
@@ -157,6 +157,9 @@ fn run() -> Result<Value> {
     if matches!(action, Action::Stop) {
         return runtime::stop(&dir);
     }
+    if let Action::Serve { bind, .. } = &action {
+        args.auto.access.validate(*bind)?;
+    }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
     let _owner = if matches!(action, Action::Crawl(_)) || args.budget_bytes.is_some() {
@@ -229,7 +232,7 @@ fn run() -> Result<Value> {
         } => bench(&store, iterations, queries),
         Action::Serve { bind, workers } => {
             drop(store);
-            server::serve(&dir, bind, workers)?;
+            server::serve_with_access(&dir, bind, workers, args.auto.access)?;
             Ok(json!({"stopped":true}))
         }
     }

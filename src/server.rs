@@ -1,4 +1,4 @@
-//! Read-only loopback service. Each worker has its own read connection.
+//! Read-only search with loopback defaults and explicit private-network access. Each worker has its own read connection.
 //! HTTP is deliberately separate from administration and crawl scheduling.
 use crate::{
     query::{self, Search},
@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Value};
-use std::{io::Write, net::SocketAddr, path::Path, sync::Arc, thread};
+use std::{io::Write, net::{IpAddr, SocketAddr}, path::Path, sync::Arc, thread};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const HOME: &str = include_str!("index.html");
@@ -80,20 +80,115 @@ fn route(store: &Store, req: &mut Request, path: &str, params: &str) -> Result<V
     }
 }
 
-fn handle(store: &Store, mut req: Request, hosts: &[String]) {
+/// Direct installs bind a single private address. A bridged container has
+/// a separate published endpoint, which must be named explicitly.
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+pub struct Access {
+    /// Enable trusted LAN access. Requires a private --bind IP or a container mapping.
+    #[arg(long, global = true)]
+    pub lan: bool,
+    /// Container only. Exact published loopback or private IPv4 endpoint.
+    #[arg(long, global = true, value_name = "IP:PORT", requires = "lan")]
+    pub allow_host: Option<SocketAddr>,
+}
+
+fn private(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
+}
+
+impl Access {
+    pub fn validate(self, addr: SocketAddr) -> Result<()> {
+        ensure!(addr.port() != 0, "bind to a nonzero port");
+        if addr.ip().is_loopback() {
+            ensure!(self.allow_host.is_none(), "--allow-host requires --bind 0.0.0.0:PORT");
+            return Ok(());
+        }
+        ensure!(self.lan, "non-loopback HTTP requires --lan and a private address");
+        if let Some(host) = self.allow_host {
+            ensure!(addr.is_ipv4() && addr.ip().is_unspecified(),
+                "--allow-host requires --bind 0.0.0.0:PORT");
+            ensure!(host.is_ipv4() && host.port() != 0 &&
+                (host.ip().is_loopback() || private(host.ip())),
+                "use a loopback or private IPv4 address and nonzero published port");
+        } else {
+            ensure!(private(addr.ip()),
+                "bind a private IPv4 address, or supply --allow-host IP:PORT for a container");
+        }
+        Ok(())
+    }
+}
+
+fn hosts(addr: SocketAddr) -> Vec<String> {
+    let mut names = vec![addr.to_string()];
+    if addr.ip().is_loopback() {
+        names.push(format!("localhost:{}", addr.port()));
+    }
+    if addr.port() == 80 {
+        names.push(if addr.is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() });
+        if addr.ip().is_loopback() {
+            names.push("localhost".to_owned());
+        }
+    }
+    names
+}
+
+struct Policy {
+    direct: Vec<String>,
+    local: Vec<String>,
+    lan: bool,
+}
+
+impl Policy {
+    fn new(addr: SocketAddr, access: Access) -> Result<Self> {
+        access.validate(addr)?;
+        let local = if access.allow_host.is_some() {
+            hosts(SocketAddr::from(([127, 0, 0, 1], addr.port())))
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            direct: hosts(access.allow_host.unwrap_or(addr)),
+            local,
+            lan: access.lan && !addr.ip().is_loopback(),
+        })
+    }
+
+    // Only trust the TCP peer. In bridge mode the host can appear as the
+    // bridge gateway, so restrict the published interface at Docker as well.
+    fn accepts(&self, peer: IpAddr, host: &str, origin: Option<&str>) -> bool {
+        let local = peer.is_loopback();
+        if !local && !(self.lan && private(peer)) {
+            return false;
+        }
+        let matches = |s: &String| s.eq_ignore_ascii_case(host);
+        if !self.direct.iter().any(matches) && !(local && self.local.iter().any(matches)) {
+            return false;
+        }
+        origin.is_none_or(|o| o.strip_prefix("http://").is_some_and(|v| v.eq_ignore_ascii_case(host)))
+    }
+
+    fn allows(&self, req: &Request) -> bool {
+        let Some(peer) = req.remote_addr() else { return false };
+        let mut host = None;
+        let mut origin = None;
+        for h in req.headers() {
+            let v = h.value.as_str();
+            if h.field.equiv("Host") {
+                if host.replace(v).is_some() { return false; }
+            } else if h.field.equiv("Origin") {
+                if origin.replace(v).is_some() { return false; }
+            } else if h.field.equiv("Sec-Fetch-Site") && v.eq_ignore_ascii_case("cross-site") {
+                return false;
+            }
+        }
+        host.is_some_and(|name| self.accepts(peer.ip(), name, origin))
+    }
+}
+
+fn handle(store: &Store, mut req: Request, policy: &Policy) {
     const JSON: &str = "application/json; charset=utf-8";
-    let allowed =
-        header(&req, "Host").is_some_and(|v| hosts.iter().any(|s| s.eq_ignore_ascii_case(&v)));
-    let local_origin =
-        header(&req, "Origin").is_none_or(|o| hosts.iter().any(|s| o == format!("http://{s}")));
-    if !allowed || !local_origin || header(&req, "Sec-Fetch-Site").as_deref() == Some("cross-site")
-    {
-        return send(
-            req,
-            403,
-            JSON,
-            json!({"error":"local requests only"}).to_string(),
-        );
+    if !policy.allows(&req) {
+        return send(req, 403, JSON, json!({"error":"untrusted peer, host or origin"}).to_string());
     }
     if req.url().len() > 8192 {
         return send(
@@ -134,7 +229,11 @@ fn handle(store: &Store, mut req: Request, hosts: &[String]) {
 }
 
 pub fn serve(dir: &Path, addr: SocketAddr, workers: usize) -> Result<()> {
-    for j in listen(dir, addr, workers)? {
+    serve_with_access(dir, addr, workers, Access::default())
+}
+
+pub fn serve_with_access(dir: &Path, addr: SocketAddr, workers: usize, access: Access) -> Result<()> {
+    for j in listen_with_access(dir, addr, workers, access)? {
         j.join().map_err(|_| anyhow!("HTTP worker exited"))?;
     }
     Ok(())
@@ -142,26 +241,66 @@ pub fn serve(dir: &Path, addr: SocketAddr, workers: usize) -> Result<()> {
 
 /// Bind synchronously, before any background collector can start.
 pub fn listen(dir: &Path, addr: SocketAddr, workers: usize) -> Result<Vec<thread::JoinHandle<()>>> {
-    ensure!(
-        addr.ip().is_loopback() && addr.port() > 0,
-        "bind to a loopback IP and a nonzero port"
-    );
+    listen_with_access(dir, addr, workers, Access::default())
+}
+
+pub fn listen_with_access(
+    dir: &Path, addr: SocketAddr, workers: usize, access: Access,
+) -> Result<Vec<thread::JoinHandle<()>>> {
+    let policy = Arc::new(Policy::new(addr, access)?);
     ensure!((1..=32).contains(&workers), "use 1 to 32 HTTP workers");
     let readers = (0..workers)
         .map(|_| Store::reader(dir))
         .collect::<Result<Vec<_>>>()?;
     let server = Arc::new(Server::http(addr).map_err(|e| anyhow!("{e}"))?);
-    eprintln!("SIFT / http://{addr} / {workers} workers");
-    let hosts = vec![addr.to_string(), format!("localhost:{}", addr.port())];
+    eprintln!("SIFT / http://{} / {workers} workers", policy.direct[0]);
+    if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
+        eprintln!("LAN search has no login or TLS. Use a trusted network only.");
+    }
     let mut joins = Vec::new();
     for store in readers {
         let server = server.clone();
-        let hosts = hosts.clone();
+        let policy = policy.clone();
         joins.push(thread::spawn(move || {
             for request in server.incoming_requests() {
-                handle(&store, request, &hosts);
+                handle(&store, request, &policy);
             }
         }));
     }
     Ok(joins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_bind_requires_opt_in_and_ignores_other_hosts() -> Result<()> {
+        let addr = "192.168.1.20:8787".parse()?;
+        assert!(Access::default().validate(addr).is_err());
+        let access = Access { lan: true, allow_host: None };
+        let p = Policy::new(addr, access)?;
+        let peer = "10.10.0.4".parse()?;
+        let host = "192.168.1.20:8787";
+        assert!(p.accepts(peer, host, Some("http://192.168.1.20:8787")));
+        assert!(!p.accepts(peer, "192.168.1.21:8787", None));
+        assert!(!p.accepts(peer, host, Some("http://localhost:8787")));
+        assert!(!p.accepts("203.0.113.10".parse()?, host, None));
+        for ip in ["0.0.0.0:8787", "8.8.8.8:80", "[::]:8787", "10.1.2.3:0"] {
+            assert!(access.validate(ip.parse()?).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_port_and_container_health_are_distinct() -> Result<()> {
+        let access = Access { lan: true, allow_host: Some("172.16.0.3:80".parse()?) };
+        let p = Policy::new("0.0.0.0:8787".parse()?, access)?;
+        let peer = "172.31.0.8".parse()?;
+        assert!(p.accepts(peer, "172.16.0.3", Some("http://172.16.0.3")));
+        assert!(!p.accepts(peer, "172.16.0.3:8787", None));
+        assert!(!p.accepts(peer, "127.0.0.1:8787", None));
+        assert!(p.accepts("127.0.0.1".parse()?, "127.0.0.1:8787", None));
+        Ok(())
+    }
 }
