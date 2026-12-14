@@ -1,6 +1,6 @@
 # Search API
 
-The built-in HTTP server binds to loopback. The default origin is `http://127.0.0.1:8787`. Run `sift --dir ./sift-data serve` for search alone, or `sift --dir ./sift-data` for search with automatic seeding, live crawling and periodic maintenance. The browser UI uses the same API as an application client. An empty store has no results until documents arrive.
+The built-in HTTP server binds to loopback by default. The default origin is `http://127.0.0.1:8787`. Run `sift --dir ./sift-data serve` for search alone, or `sift --dir ./sift-data` for search with automatic seeding, live crawling and periodic maintenance. The browser UI uses the same API as an application client. An empty store has no results until documents arrive.
 
 | Request | Result |
 | --- | --- |
@@ -11,7 +11,13 @@ The built-in HTTP server binds to loopback. The default origin is `http://127.0.
 | `GET /api/search?q=solar&limit=5` | Ranked hits |
 | `POST /api/search` | Ranked hits with JSON input, including optional query vectors |
 
-Send JSON as `application/json` with a content length. Request bodies are limited to 64 KiB and request targets to 8,192 bytes. Errors carry an `error` string. Invalid search requests return 400. Requests with an unrecognized Host or foreign Origin return 403. There are no write routes. All local applications that can reach the port can read the index. Keep the service on a trusted machine.
+Send JSON as `application/json` with a content length. Request bodies are limited to 64 KiB and request targets to 8,192 bytes. Errors carry an `error` string. Invalid search requests return 400. Requests with an unrecognized Host or foreign Origin return 403. There are no write routes. The endpoints have no login or TLS. Anyone with access can read the index and submit searches.
+
+## Private LAN requests
+
+For a direct native listener start `sift --dir ./web serve --lan --bind 192.168.1.20:8787` with the server's own private IPv4 address. Substitute that address for `127.0.0.1` in every client example. The same option works without `serve` in automatic mode. For Compose, set `SIFT_BIND_IP` to the private address on the Docker host.
+
+The server checks the socket peer, the exact HTTP Host including the published port, and the Origin when present. Use the IP in the browser and API URL. Arbitrary hostnames and cross-site browser requests are rejected. The UI uses relative URLs. CLI and server-side HTTP clients can omit Origin. Forwarded headers cannot grant access. Network address translation can mask the original client. See [deployment and access controls](deployment.md#native-lan-access).
 
 ## Monitor automatic collection
 

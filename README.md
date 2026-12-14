@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.3.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.3.1-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -13,6 +13,8 @@
   <strong>One executable. One data directory. Zero required cloud services.</strong><br>
   <a href="#always-on-search">Always-on search</a> ·
   <a href="#first-search">First search</a> ·
+  <a href="#share-on-your-lan">LAN</a> ·
+  <a href="#optional-docker-for-linux">Docker</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#collect-pages">Crawler</a> ·
   <a href="docs/ranking.md">Ranking</a> ·
@@ -91,6 +93,38 @@ $Data = Join-Path $HOME "SIFT Data"
 </details>
 
 With the executable on your `PATH`, all further examples use `sift`. Imports and removals work while the interface runs. A directory can have one active crawler.
+
+## Share on your LAN
+
+The Windows and Linux binaries run independently of Docker. Both default to **this computer only**. For other machines on a trusted LAN, replace `192.168.1.20` with the private IPv4 address assigned to your SIFT machine.
+
+```sh
+# Serve search and keep crawling
+sift --dir ./web --lan --bind 192.168.1.20:8787
+
+# Or serve an existing collection without automatic workers
+sift --dir ./web serve --lan --bind 192.168.1.20:8787
+```
+
+Open `http://192.168.1.20:8787/` from a second computer. The same address serves the JSON API. Anyone who can reach this endpoint from an allowed network can read the index. SIFT has no built-in login or TLS. Restrict access to trusted clients. See the [LAN guide](docs/deployment.md#native-lan-access).
+
+## Optional Docker for Linux
+
+The [tested Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49266067567) is an **8.34 MiB compressed download**. The download excludes the search database. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
+
+From the repository root, choose one deployment.
+
+```sh
+# This Linux host only
+docker compose up -d --build
+
+# Or publish to a specific private IPv4 interface
+SIFT_BIND_IP=192.168.1.20 docker compose up -d --build
+```
+
+Compose starts the same automatic service with the store mounted at `/data`. It keeps the data in a named volume across container replacements. Set `SIFT_SERVE_ONLY=true` for search without automatic collection, or use `SIFT_DATA_DIR=/srv/sift` for a [host directory](docs/deployment.md#choose-a-disk). Use `docker compose down` to stop the service and retain the volume.
+
+See the [Linux deployment guide](docs/deployment.md) for the downloadable image, a dedicated disk, worker settings, safe shutdown and diagnostics.
 
 ## Relevance or Explore?
 
@@ -202,7 +236,7 @@ The response includes ranked hits, source URLs, snippets, timestamps, response t
 | **Lexical retrieval** | SQLite FTS5 with token positions, weighted BM25 over title, body and URL, then bounded quality, freshness, SEO and authority boosts |
 | **Optional semantic search** | Signed Hadamard transforms compress 256 or 512 floats into 32 or 64 bytes of code. Indexes and keys cost extra. Six indexed bands bound approximate retrieval on larger sets. |
 | **Fusion** | Reciprocal rank fusion for lexical and semantic candidates, with optional reranking of up to 30 hits |
-| **Serving** | Embedded web UI and a read-only loopback JSON API. Four workers by default. Model endpoints are opt-in. |
+| **Serving** | Embedded web UI and a read-only JSON API with optional LAN access. Four workers by default. Model endpoints are opt-in. |
 
 **Three retention tiers share the same positional index.** A quoted phrase can match the end of a document even when the display copy is short.
 

@@ -1,5 +1,7 @@
 # Running SIFT
 
+The native binary is self-contained. See [LAN access and the optional Linux container](deployment.md) for serving other computers, mapping storage and boot behavior.
+
 ## A store belongs to one directory
 
 Every command takes `--dir PATH`. SIFT creates the directory when opening a writer. Choose a private, writable directory on a local disk. The database is `sift.sqlite3`. SQLite creates its journal, shared memory and WAL beside that file. Pages, term positions, binary vector codes, suppression rules, crawl queue and timers are in the database. The foreground process runs all background workers. No external server or account is required.
@@ -79,7 +81,7 @@ SIFT reads the static CDXJ and WET manifests for [November 2026](https://www.com
 * Failed tasks back off and retry. Completed sources skip manifest downloads on restart. A transfer in progress at shutdown may be downloaded again. Search and live fetching can continue during archive outages.
 * Skim waits when the queue is empty or all deadlines are in the future. Give an empty custom store at least one `--start-url`. The process never repeats the entire archive to refill an empty queue.
 
-An OS lock on `engine.sift.lock` prevents competing automatic collectors, manual `crawl` jobs and budget changes. Leave the file in place. A crash releases the OS lock. SQLite transactions keep network waits outside the writer lock. An explicit `serve` process can read the same index on another loopback port.
+An OS lock on `engine.sift.lock` prevents competing automatic collectors, manual `crawl` jobs and budget changes. Leave the file in place. A crash releases the OS lock. SQLite transactions keep network waits outside the writer lock. An explicit `serve` process can read the same index on a different listening address or port.
 
 ## Import
 
