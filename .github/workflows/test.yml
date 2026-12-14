@@ -1,6 +1,7 @@
 name: SIFT
 on:
   push:
+    branches: [main]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/test.yml']
   pull_request:
   workflow_dispatch:
