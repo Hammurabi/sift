@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context, Result};
 use chrono::NaiveDate;
-use rusqlite::{params, params_from_iter, types::Value as Sql, Connection};
+use rusqlite::{params_from_iter, types::Value as Sql, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -763,25 +763,10 @@ pub fn suggest(db: &Connection, prefix: &str, limit: usize) -> Result<Vec<String
 fn completions(db: &Connection, lead: &str, word: &str, limit: usize) -> Result<Vec<String>> {
     // Restrict the ranked pool so broad prefixes do not force sorting an
     // entire dictionary. The upper bound covers every Unicode word suffix.
-    if packed::active(db)? {
-        let mut candidates = packed::vocabulary(db, word, 256)?;
-        candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        return Ok(candidates.into_iter().take(limit)
-            .map(|(term, _)| format!("{lead}{term}")).collect());
-    }
-    let mut stmt = db.prepare_cached(
-        "SELECT term FROM (SELECT term,doc FROM vocab \
-         WHERE term>=?1 AND term<?2 ORDER BY term LIMIT 256) \
-         ORDER BY doc DESC,term LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(
-        params![word, format!("{word}\u{10ffff}"), limit as i64],
-        |row| {
-            let s: String = row.get(0)?;
-            Ok(format!("{lead}{s}"))
-        },
-    )?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut candidates = packed::vocabulary(db, word, 256)?;
+    candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(candidates.into_iter().take(limit)
+        .map(|(term, _)| format!("{lead}{term}")).collect())
 }
 
 #[cfg(test)]

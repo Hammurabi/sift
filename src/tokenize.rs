@@ -2,7 +2,33 @@
 //! folding, including the SQLite version's own tables for non-ASCII text.
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
+use std::borrow::Cow;
 use std::cell::Cell;
+
+/// SQLite caps an indexed token at 32 KiB, even in the middle of a scalar.
+/// Complete that final scalar with the smallest legal continuation bytes.
+/// Every differing original byte (and thus every query prefix and sort
+/// comparison) survives because no SQLite term can extend a capped term.
+pub(crate) fn dictionary_key(raw: &[u8]) -> Result<Cow<'_, str>> {
+    const MAX: usize = 32_768;
+    match std::str::from_utf8(raw) {
+        Ok(s) => Ok(Cow::Borrowed(s)),
+        Err(e) if raw.len() == MAX && e.error_len().is_none() => {
+            let start = e.valid_up_to();
+            let lead = raw[start];
+            let width = lead.leading_ones() as usize;
+            let mut bytes = Vec::with_capacity(start + width);
+            bytes.extend_from_slice(raw);
+            if bytes.len() == start + 1 {
+                // E0 and F0 require higher second bytes to avoid overlong UTF-8.
+                bytes.push(match lead { 0xe0 => 0xa0, 0xf0 => 0x90, _ => 0x80 });
+            }
+            bytes.resize(start + width, 0x80);
+            Ok(Cow::Owned(String::from_utf8(bytes)?))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
 
 thread_local! {
     // A reader can have a read-only database and an open search snapshot.
@@ -88,6 +114,46 @@ mod tests {
         ] {
             assert_eq!(words(text)?, reference(&db, text)?, "{text}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn complete_only_a_split_terminal_scalar_at_sqlites_limit() -> Result<()> {
+        let db = scratch()?;
+        let mut previous = String::new();
+        let prefix = "a".repeat(32_767);
+        for suffix in ["ش", "語", "\u{10000}"] {
+            db.execute("INSERT INTO atoms(input) VALUES(?)", [format!("{prefix}{suffix}")])?;
+        }
+        let mut stmt = db.prepare("SELECT CAST(term AS BLOB) FROM tokens ORDER BY term")?;
+        let mut rows = stmt.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            let raw = row.get_ref(0)?.as_blob()?;
+            assert_eq!(raw.len(), 32_768);
+            assert!(std::str::from_utf8(raw).is_err());
+            let key = dictionary_key(raw)?;
+            assert!(key.as_bytes().starts_with(raw));
+            assert!(key.len() <= 32_771);
+            assert!(previous.as_str() < key.as_ref());
+            previous = key.into_owned();
+            count += 1;
+        }
+        assert_eq!(count, 3);
+        for (tail, scalar) in [
+            (&[0xe0][..], '\u{800}'), (&[0xf0][..], '\u{10000}'),
+            (&[0xe8, 0xaa][..], '\u{8a80}'), (&[0xf4, 0x8f, 0xbf][..], '\u{10ffc0}'),
+        ] {
+            let mut raw = vec![b'b'; 32_768 - tail.len()];
+            raw.extend_from_slice(tail);
+            assert!(dictionary_key(&raw)?.ends_with(scalar));
+        }
+        assert!(matches!(dictionary_key(b"normal")?, Cow::Borrowed(_)));
+        assert!(dictionary_key(&[0xf0, 0x90]).is_err());
+        assert!(dictionary_key(&[0xff; 32_768]).is_err());
+        let mut invalid = vec![b'a'; 32_768];
+        invalid[32_766..].copy_from_slice(&[0xed, 0xa0]);
+        assert!(dictionary_key(&invalid).is_err());
         Ok(())
     }
 

@@ -629,7 +629,7 @@ mod tests {
         assert!(endpoint("http://example.org/rerank").is_err());
         assert!(endpoint("https://user:secret@example.org/rerank").is_err());
         assert!(endpoint("file:///tmp/model.json").is_err());
-        assert_eq!(clip("A?x", 2), "A");
+        assert_eq!(clip("Aλx", 2), "A");
         let reply: RerankResponse = serde_json::from_value(json!({
             "results": [{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]
         }))?;

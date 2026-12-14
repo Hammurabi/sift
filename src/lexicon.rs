@@ -15,7 +15,8 @@ const HEADER: usize = 4;
 const FOOTER: usize = 8;
 const TAG: usize = 16;
 const MAX_TERMS: usize = 1024;
-const MAX_KEY: usize = 32_768;
+// SQLite can stop 32 KiB into a UTF-8 scalar. Leave room to complete it.
+const MAX_KEY: usize = 32_771;
 const MAX_KEYS: usize = 64 * 1024;
 const MAX_LIST: usize = 128 * 1024 * 1024;
 const MAX_RAW: usize = MAX_LIST + MAX_KEY + 32;

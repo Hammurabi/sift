@@ -328,8 +328,8 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<Value> {
-        // The UI requests this on every load. Read one consistent row even for
-        // large stores, without traversing the document or frontier indexes.
+        // Read counters and the segment directory from a common generation.
+        let _snapshot=if self.db.is_autocommit() {Some(self.db.unchecked_transaction()?)} else {None};
         let [full, passage, compact, blocked, queue, vectors, evictions] = self.db.query_row(
             "SELECT n_full,n_passage,n_compact,n_blocked,n_queue,
                     COALESCE((SELECT population FROM vector_meta WHERE singleton=1),0),
@@ -552,13 +552,15 @@ impl Store {
         ] {
             ensure!(!self.db.prepare(sql)?.exists([])?,"integrity failure: {sql}");
         }
-        crate::packed::check(&self.db)?;
+        let tx=self.db.unchecked_transaction()?;
+        crate::packed::check(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn pack(&self) -> Result<Value> {
         ensure!(!self.pressured()?, "checkpoint or free space before packing");
-        crate::packed::pack(&self.db)
+        crate::packed::pack_checked(&self.db,|| self.pressured())
     }
 
     pub fn frequent_terms(&self) -> Result<Vec<String>> {

@@ -6,7 +6,7 @@ use crate::{lexicon, matcher::{self, Atom, Expr}, posting::{self, Posting}};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::{cmp::Ordering, collections::{BTreeMap, BinaryHeap}, time::Instant};
+use std::{cell::RefCell, cmp::Ordering, collections::{BTreeMap, BinaryHeap}, rc::Rc, time::Instant};
 
 const MAX_DOCS: usize = 65_536;
 const MAX_TOKENS: u64 = 4 * 1024 * 1024;
@@ -36,7 +36,14 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
         "packed_payload_bytes":bytes}))
 }
 
-#[derive(Default)]
+// Cache only immutable data, keyed by the hash of the actual stored bytes.
+// Deletions belong to the read snapshot and are never cached. At most 3 MiB
+// of IDs and lengths per worker, even when it serves several stores.
+thread_local! {
+    static MAPS: RefCell<Vec<(blake3::Hash, Rc<Map>)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Default, Clone)]
 struct Map {
     ids: Vec<i64>,
     // A length of zero masks a deleted slot. Real documents include URL tokens.
@@ -98,14 +105,45 @@ impl Map {
         Ok(Self {ids,lengths})
     }
 
-    fn read(db:&Connection, seg:i64) -> Result<Self> {
+    fn immutable(db:&Connection, seg:i64, cache:bool) -> Result<Rc<Self>> {
         let mut stmt = db.prepare_cached(
             "SELECT slots,lo,hi,tokens,data FROM packed_segments JOIN packed_maps USING(seg) WHERE seg=?")?;
         let mut rows = stmt.query([seg])?;
         let row = rows.next()?.context("missing segment map")?;
-        let mut map = Self::unpack(row.get_ref(4)?.as_blob()?,row.get::<_,u32>(0)? as usize)?;
-        ensure!(map.ids[0]==row.get::<_,i64>(1)? && map.ids.last()==Some(&row.get(2)?)
-            && map.total() == row.get::<_,i64>(3)? as u64 && map.total() <= MAX_TOKENS, "invalid segment bounds");
+        let data=row.get_ref(4)?.as_blob()?;
+        let n=row.get::<_,u32>(0)? as usize;
+        let tokens=row.get::<_,i64>(3)? as u64;
+        let hash=cache.then(||blake3::hash(data));
+        let hit=hash.and_then(|key| MAPS.with(|cell| {
+            let mut maps=cell.borrow_mut();
+            let i=maps.iter().rposition(|(h,_)| *h==key)?;
+            let entry=maps.remove(i);
+            let map=Rc::clone(&entry.1);
+            maps.push(entry);
+            Some(map)
+        }));
+        let map=if let Some(m)=hit { m } else {
+            let m=Rc::new(Self::unpack(data,n)?);
+            if let Some(key)=hash {
+                MAPS.with(|cell| {
+                    let mut maps=cell.borrow_mut();
+                    let mut size=n+maps.iter().map(|(_,m)|m.ids.len()).sum::<usize>();
+                    while size>4*MAX_DOCS || maps.len()>=16 {
+                        size-=maps.remove(0).1.ids.len();
+                    }
+                    maps.push((key,Rc::clone(&m)));
+                });
+            }
+            m
+        };
+        ensure!(map.ids.len()==n && map.ids[0]==row.get::<_,i64>(1)? &&
+            map.ids.last()==Some(&row.get(2)?) && tokens<=MAX_TOKENS && map.total()==tokens,
+            "invalid segment bounds");
+        Ok(map)
+    }
+
+    fn read(db:&Connection, seg:i64) -> Result<Self> {
+        let mut map=Rc::unwrap_or_clone(Self::immutable(db,seg,false)?);
         let mut stale = db.prepare_cached("SELECT doc FROM packed_dead WHERE seg=?")?;
         let mut rows = stale.query([seg])?;
         while let Some(r) = rows.next()? {
@@ -133,13 +171,22 @@ fn document_len(bytes:&[u8]) -> Result<u32> {
     Ok(sum as u32)
 }
 
-fn tail(db:&Connection, after:i64, through:i64) -> Result<Map> {
-    let mut stmt=db.prepare_cached(
-        "SELECT id,sz FROM fts_docsize WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3")?;
+fn tail(db:&Connection, after:i64, through:i64, byte_limit:Option<u64>) -> Result<Map> {
+    let sql=if byte_limit.is_some() {
+        "SELECT id,sz,(SELECT size FROM docs WHERE docs.id=t.id)
+         FROM fts_docsize t WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3"
+    } else {
+        "SELECT id,sz FROM fts_docsize WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3"
+    };
+    let mut stmt=db.prepare_cached(sql)?;
     let mut rows=stmt.query(params![after,through,MAX_DOCS as i64])?;
     let mut m=Map::default();
-    let mut tokens = 0;
+    let (mut tokens,mut bytes) = (0,0u64);
     while let Some(row)=rows.next()? {
+        if let Some(cap)=byte_limit {
+            bytes=bytes.saturating_add(row.get::<_,i64>(2)? as u64);
+            if bytes>cap && !m.ids.is_empty() { break; }
+        }
         let len = document_len(row.get_ref(1)?.as_blob()?)?;
         tokens+=u64::from(len);
         if tokens>MAX_TOKENS { break; }
@@ -190,7 +237,13 @@ fn publish(db:&Connection, seg:i64) -> Result<()> {
 }
 
 fn seal(db:&Connection, through:i64) -> Result<usize> {
-    let map=tail(db,0,through)?;
+    // Reserve working space for terms with very long UTF-8 keys. Document
+    // sizes include an estimate for body text even in the smallest tier.
+    let max:i64=db.query_row("PRAGMA max_page_count",[],|r|r.get(0))?;
+    let free:i64=db.query_row("SELECT (?1-page_count+freelist_count)*page_size
+         FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",[max],|r|r.get(0))?;
+    let cap=(free.max(0)/2).min(AUTO_ESTIMATE) as u64;
+    let map=tail(db,0,through,Some(cap))?;
     let Some(&hi)=map.ids.last() else { return Ok(0); };
     let seg=create(db,&map)?;
     let mut builder=lexicon::Builder::new(db,seg)?;
@@ -201,7 +254,8 @@ fn seal(db:&Connection, through:i64) -> Result<usize> {
         let mut stmt=db.prepare("SELECT term,doc,col,offset FROM occurrences WHERE doc<=? ORDER BY term")?;
         let mut rows=stmt.query([hi])?;
         while let Some(r)=rows.next()? {
-            let term=r.get_ref(0)?.as_str()?;
+            let key=crate::tokenize::dictionary_key(r.get_ref(0)?.as_bytes()?)?;
+            let term=key.as_ref();
             if term!=previous {
                 emit(&mut builder,&previous,&mut list)?;
                 previous.clear();
@@ -333,18 +387,24 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
     else {
         // Adjacent only. A geometric size ratio avoids repeatedly rewriting
         // a large run whenever a much smaller tail is sealed.
-        let mut q=tx.prepare("SELECT seg,slots,tokens FROM packed_segments ORDER BY hi")?;
+        let mut q=tx.prepare("SELECT seg,slots,tokens,bytes FROM packed_segments ORDER BY hi")?;
         let mut rows=q.query([])?;
-        let mut prev:Option<(i64,usize,u64)>=None;
+        let mut prev:Option<(i64,usize,u64,i64)>=None;
+        let mut best=u64::MAX;
         while let Some(row)=rows.next()? {
             let (seg,n,t):(i64,usize,u64)=(row.get(0)?,row.get::<_,u32>(1)? as usize,row.get::<_,i64>(2)? as u64);
-            if let Some((p,m,u))=prev {
-                if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && (force || m.max(n)<=m.min(n)*3) {
+            let bytes:i64=row.get(3)?;
+            if let Some((p,m,u,size))=prev {
+                if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && bytes.saturating_add(size)<=2*AUTO_ESTIMATE
+                    && (force || m.max(n)<=m.min(n)*3) && t+u<best {
+                    // Merge the lightest adjacent pair first, avoiding repeated
+                    // rewrites of an already large prefix during manual packing.
+                    selected.clear();
                     selected.extend([p,seg]);
-                    break;
+                    best=t+u;
                 }
             }
-            prev=Some((seg,n,t));
+            prev=Some((seg,n,t,bytes));
         }
     }
     if selected.is_empty() { return Ok(false); }
@@ -381,19 +441,44 @@ fn rollover(db:&Connection, through:i64, auto:bool) -> Result<usize> {
     Ok(n)
 }
 
-pub(crate) fn pack(db:&Connection) -> Result<Value> {
+#[cfg(test)]
+fn pack(db:&Connection) -> Result<Value> { pack_checked(db,|| Ok(false)) }
+
+pub(crate) fn pack_checked(db:&Connection, pressured:impl Fn()->Result<bool>) -> Result<Value> {
     let start=Instant::now();
     let before=stats(db)?;
     let high:i64=db.query_row("SELECT coalesce(max(id),0) FROM fts_docsize",[],|r|r.get(0))?;
     let mut sealed=0;
+    let check_space=|| -> Result<()> {
+        if pressured()? {
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            ensure!(!pressured()?,"packing paused under disk pressure, release readers or free space and rerun pack");
+        }
+        Ok(())
+    };
     while high>0 {
+        check_space()?;
         let n=rollover(db,high,false)?;
         if n==0 { break; }
         sealed+=n;
     }
     let mut rewrites=0;
-    while compact_one(db,true)? { rewrites+=1; }
-    db.execute_batch("PRAGMA incremental_vacuum(4096); PRAGMA wal_checkpoint(PASSIVE)")?;
+    loop {
+        check_space()?;
+        if !compact_one(db,true)? {break;}
+        rewrites+=1;
+    }
+    // Reclaim old FTS pages in bounded transactions. A legacy store may
+    // not have incremental vacuum enabled, so stop when there is no progress.
+    let mut last=i64::MAX;
+    loop {
+        let free:i64=db.query_row("PRAGMA freelist_count",[],|r|r.get(0))?;
+        if free==0 || free>=last { break; }
+        check_space()?;
+        last=free;
+        db.execute_batch("PRAGMA incremental_vacuum(4096); PRAGMA wal_checkpoint(PASSIVE)")?;
+    }
+    db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
     Ok(json!({"sealed":sealed,"rewrites":rewrites,"before":before,"after":stats(db)?,
         "elapsed_ms":start.elapsed().as_secs_f64()*1000.0}))
 }
@@ -419,13 +504,13 @@ fn delta(db:&Connection, map:&Map, term:&str, prefix:bool)->Result<Vec<Posting>>
     }).collect())
 }
 
-fn read_list(db:&Connection, seg:i64, map:&Map, term:&str, prefix:bool) -> Result<Vec<Posting>> {
-    if seg==0 { return delta(db,map,term,prefix); }
+fn read_list(db:&Connection, seg:i64, map:Option<&Map>, slots:usize, term:&str, prefix:bool) -> Result<Vec<Posting>> {
+    if seg==0 { return delta(db,map.context("missing tail")?,term,prefix); }
     let mut exact=Vec::new();
     let mut by_doc=BTreeMap::<u32,Vec<u32>>::new();
     let mut positions=0usize;
     lexicon::lookup(db,seg,term,prefix,|_,df,data|{
-        let list=posting::decode(data,map.ids.len())?;
+        let list=posting::decode(data,slots)?;
         ensure!(list.len()==df as usize,"posting count mismatch");
         if !prefix { exact=list; return Ok(false); }
         for p in list {
@@ -455,7 +540,7 @@ fn visit_maps(db:&Connection,mut visit:impl FnMut(i64,Map)->Result<()>) -> Resul
     }
     let mut after=0;
     loop {
-        let m=tail(db,after,i64::MAX)?;
+        let m=tail(db,after,i64::MAX,None)?;
         let Some(&hi)=m.ids.last() else { break; };
         after=hi;
         visit(0,m)?;
@@ -482,42 +567,86 @@ impl PartialOrd for Ranked {
     fn partial_cmp(&self,other:&Self)->Option<Ordering> {Some(self.cmp(other))}
 }
 
-pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
-                     args:&[Sql], limit:usize)->Result<Vec<(i64,f64)>> {
-    if limit==0 {return Ok(vec![]);}
-    let mut keep=Vec::<Evidence>::new();
-    let mut df=vec![0u64;atoms.len()];
+// A clean segment contributes to global IDF and the mean length even if
+// it has no hits. Probe its dictionary using only the small directory row.
+// Decompress its ID/length map only if a document must be scored.
+fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr,
+                 mut visit:impl FnMut(Evidence)->Result<()>) -> Result<(u64,u64,Vec<u64>)> {
+    static LIVE:[u32;MAX_DOCS]=[1;MAX_DOCS];
     let (mut total,mut tokens)=(0u64,0u64);
-    let mut cost=0usize;
-    let mut replay=false;
-    let evaluate=|seg:i64,m:&Map| matcher::evaluate_with(atoms,expr,&m.lengths,
-            |term,prefix|read_list(db,seg,m,term,prefix),
+    let mut df=vec![0u64;atoms.len()];
+    let mut process=|seg:i64, slots:usize, count:u64, map:Option<&Map>| -> Result<()> {
+        ensure!((1..=MAX_DOCS).contains(&slots) && count<=MAX_TOKENS,"invalid segment statistics");
+        let lengths=map.map_or(&LIVE[..slots],|m|m.lengths.as_slice());
+        if map.is_some() {
+            total+=lengths.iter().filter(|&&n|n!=0).count() as u64;
+        } else {
+            total+=slots as u64;
+        }
+        tokens+=count;
+        let evaluated=matcher::evaluate_with(atoms,expr,lengths,
+            |term,prefix|read_list(db,seg,map,slots,term,prefix),
             |atom| {
                 if seg==0 { return Ok(None); }
                 let mut rows=Vec::new();
                 lexicon::lookup(db,seg,&atom.terms[0],false,|_,df,data| {
-                    rows=posting::frequencies(data,m.ids.len(),atom.field)?;
+                    rows=posting::frequencies(data,slots,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==df as usize, "posting count mismatch");
-                    rows.retain(|&(d,_)| m.lengths[d as usize]!=0);
+                    if map.is_some() { rows.retain(|&(d,_)| lengths[d as usize]!=0); }
                     Ok(false)
                 })?;
                 Ok(Some(rows))
-            });
-    visit_maps(db,|seg,m|{
-        total+=m.lengths.iter().filter(|&&n|n!=0).count() as u64;
-        tokens+=m.total();
-        let evaluated=evaluate(seg,&m)?;
+            })?;
         for (sum,n) in df.iter_mut().zip(evaluated.df) { *sum+=u64::from(n); }
+        if evaluated.hits.is_empty() { return Ok(()); }
+        let loaded;
+        let m=if let Some(m)=map { m } else {
+            loaded=Map::immutable(db,seg,true)?;
+            loaded.as_ref()
+        };
+        for hit in evaluated.hits {
+            let d=hit.doc as usize;
+            visit(Evidence{id:m.ids[d],len:m.lengths[d],freq:hit.frequencies})?;
+        }
+        Ok(())
+    };
+    let mut q=db.prepare_cached(
+        "SELECT seg,slots,tokens,EXISTS(SELECT 1 FROM packed_dead d WHERE d.seg=s.seg)
+         FROM packed_segments s ORDER BY hi")?;
+    let mut rows=q.query([])?;
+    while let Some(row)=rows.next()? {
+        let seg:i64=row.get(0)?;
+        if row.get::<_,bool>(3)? {
+            let m=Map::read(db,seg)?;
+            process(seg,m.ids.len(),m.total(),Some(&m))?;
+        } else {
+            process(seg,row.get::<_,u32>(1)? as usize,row.get::<_,i64>(2)? as u64,None)?;
+        }
+    }
+    let mut after=0;
+    loop {
+        let m=tail(db,after,i64::MAX,None)?;
+        let Some(&hi)=m.ids.last() else { break; };
+        after=hi;
+        process(0,m.ids.len(),m.total(),Some(&m))?;
+    }
+    Ok((total,tokens,df))
+}
+
+pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
+                     args:&[Sql], limit:usize)->Result<Vec<(i64,f64)>> {
+    if limit==0 {return Ok(vec![]);}
+    let mut keep=Vec::<Evidence>::new();
+    let mut cost=0usize;
+    let mut replay=false;
+    let (total,tokens,df)=visit_matches(db,atoms,expr,|hit| {
         if !replay {
-            for hit in evaluated.hits {
-                cost+=4+hit.frequencies.len();
-                if cost>524_288 {
-                    replay=true;
-                    keep=Vec::new();
-                    break;
-                }
-                let d=hit.doc as usize;
-                keep.push(Evidence{id:m.ids[d],len:m.lengths[d],freq:hit.frequencies});
+            cost+=4+hit.freq.len();
+            if cost>524_288 {
+                replay=true;
+                keep=Vec::new();
+            } else {
+                keep.push(hit);
             }
         }
         Ok(())
@@ -549,13 +678,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
         Ok(())
     };
     if replay {
-        visit_maps(db,|seg,m|{
-            for hit in evaluate(seg,&m)?.hits {
-                let d=hit.doc as usize;
-                accept(Evidence{id:m.ids[d],len:m.lengths[d],freq:hit.frequencies})?;
-            }
-            Ok(())
-        })?;
+        visit_matches(db,atoms,expr,&mut accept)?;
     } else {
         for e in keep {accept(e)?;}
     }
@@ -569,8 +692,10 @@ pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(
         "SELECT term,doc FROM vocab WHERE term>=?1 AND term<?2 ORDER BY term LIMIT ?3")?;
     let mut rows=q.query(params![prefix,format!("{prefix}\u{10ffff}"),cap as i64])?;
     while let Some(r)=rows.next()? {
-        terms.insert(r.get(0)?,r.get::<_,i64>(1)? as u64);
+        let key=crate::tokenize::dictionary_key(r.get_ref(0)?.as_bytes()?)?;
+        terms.insert(key.into_owned(),r.get::<_,i64>(1)? as u64);
     }
+    if !active(db)? { return Ok(terms.into_iter().collect()); }
     let mut q=db.prepare_cached(
         "SELECT seg,EXISTS(SELECT 1 FROM packed_dead d WHERE d.seg=s.seg) FROM packed_segments s ORDER BY hi")?;
     let mut rows=q.query([])?;
@@ -582,8 +707,8 @@ pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(
                 return Ok(false);
             }
             let n=if let Some(m)=&map {
-                posting::decode(data,m.ids.len())?.iter()
-                    .filter(|p|m.lengths[p.doc as usize]!=0).count() as u64
+                posting::frequencies(data,m.ids.len(),None)?.iter()
+                    .filter(|(d,_)|m.lengths[*d as usize]!=0).count() as u64
             } else {u64::from(df)};
             if n>0 {
                 *terms.entry(term.to_owned()).or_default()+=n;

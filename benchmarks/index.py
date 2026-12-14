@@ -31,7 +31,9 @@ def main():
             source = call("seed", "--files", "1", "--limit", "5000", "--input-mib", "512",
                           "--seed", "pilot-a")
             print("WET", json.dumps(source), flush=True)
-            assert source["discarded_wet"] and source["indexed"] > 0
+            # discarded_wet reports deletion of a user-supplied local file.
+            # seed streams HTTP directly and has no input file to unlink.
+            assert source["indexed"] > 0 and not list(root.rglob("*.wet*"))
         else:
             documents = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools" / "benchmark.py"))["documents"]
             fixture = root / "input.jsonl"
