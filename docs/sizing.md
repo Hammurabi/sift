@@ -9,7 +9,7 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
-## A measured reference point
+## Earlier reference point on SIFT 0.1
 
 The [bounded archive check](https://github.com/Hammurabi/sift/actions/runs/49239740582) used seed `pilot-a` and a fresh store. SIFT submitted the first 1,000 eligible records of one WET object and retained 988 after deduplication. The object was `CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz`.
 
@@ -22,6 +22,22 @@ The [bounded archive check](https://github.com/Hammurabi/sift/actions/runs/49239
 | Total bytes per retained document | 5,572 |
 
 This is a small, order-dependent sample with fixed schema overhead and a young vocabulary. The observed average was over six times the 877-byte target. Before pursuing a billion-page deployment, repeat on multiple segments and test any proposed compression change against query recall and retained evidence.
+
+## Does size per page fall with scale?
+
+The [0.1 release experiment](https://github.com/Hammurabi/sift/actions/runs/49242274197) started with the same WET object, tested prefixes and added two more files for a total of 50,000 eligible records. The first four rows use automatic retention. The fifth uses the same final inputs with forced compact retention. No duplicates enter the denominator twice.
+
+| Retention | Documents | Live B/doc | Files B/doc | FTS tables B/doc | Compressed display B/doc |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Automatic | 988 | 5,539 | 5,572 | 4,166 | 712 |
+| Automatic | 9,810 | 5,588 | 5,693 | 4,279 | 720 |
+| Automatic | 20,955 | 5,482 | 5,515 | 4,169 | 727 |
+| Automatic | 48,780 | 5,534 | 5,547 | 4,220 | 728 |
+| Compact | 48,780 | 4,859 | 4,874 | 4,220 | 179 |
+
+Live bytes exclude free SQLite pages. Files include SQLite sidecars after checkpointing. FTS tables and compressed display text are components of live bytes. No vectors or live crawl jobs were present. Variation in page length and language can obscure the benefits of sharing a vocabulary. Allocated bytes per page stayed close to 5.5 kB for automatic retention. Compact excerpts alone reduced live bytes by about 12%. The identical FTS allocation explains why further shrinking snippets has limited returns.
+
+SIFT 0.2 uses a [different field layout](ranking.md#compression-without-dropping-phrase-search) on fresh stores and adds per-page signals, graph state and a change signature. Measure a fresh store when comparing versions. The old figures above are a baseline.
 
 ## Measure your corpus
 

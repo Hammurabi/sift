@@ -29,11 +29,12 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 | `limit` | 1 through 100. Zero or omitted selects 10. |
 | `offset` | 0 through 1,000. Pages are independent snapshots. |
 | `lexical` | Set true to skip embedding and reranking services. Defaults to false. |
+| `explore` | Choose a less repetitive ordering among the first 30 hits while fixing the strongest match. Defaults to false. |
 | `vector` | POST only. A 256- or 512-element array of finite floats from the collection's embedding space. Omit in lexical mode. |
 
-Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. Higher scores sort first within a stage. A reranked prefix uses the reranker's score scale. Scores are not probabilities.
+Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score`, `seo`, `pagerank` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. The SEO and PageRank signals are normalized to the range 0 through 1. Zero authority can mean that the graph has no links for that page. In Explore mode, the display order can differ from relevance order. See [Ranking and exploration](ranking.md). A reranked prefix uses the reranker's score scale. Scores are not probabilities.
 
-The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
+The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
 
 ## Query language
 

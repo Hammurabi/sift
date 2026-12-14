@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.1.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.2.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -14,6 +14,7 @@
   <a href="#first-search">First search</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#collect-pages">Crawler</a> ·
+  <a href="docs/ranking.md">Ranking</a> ·
   <a href="docs/api.md">Search API</a> ·
   <a href="docs/operations.md">Operations</a>
 </p>
@@ -62,16 +63,31 @@ $Data = Join-Path $HOME "SIFT Data"
 
 With the executable on your `PATH`, all further examples use `sift`. In a second terminal you can import, crawl or remove URLs while the interface is running.
 
+## Relevance or Explore?
+
+**Relevance** ranks matching pages individually. **Explore** keeps the strongest match and looks for pages that add a different angle. Open *Source details* on a result to see its capture time, storage tier, local PageRank and on-page SEO signals.
+
+Try this on the bundled four-page link graph.
+
+```sh
+sift --dir ./demo import docs/graph.jsonl
+sift --dir ./demo rank --iterations 50
+sift --dir ./demo inspect https://energy.example/storage
+sift --dir ./demo search storage --explore
+```
+
+PageRank uses actual followed links and redistributes dangling mass. Explore applies a geometric diversity score to up to 30 candidates. Both run without a model server. The [ranking guide](docs/ranking.md) explains the algorithm, limits and upgrade path.
+
 ## Performance
 
 **10,000 generated documents · 500 searches · 1 client**
 
 | GitHub runner | Docs imported / s | Searches / s | p50 | p95 | p99 | Store |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Linux x64 | 4,903 | 703 | 1.55 ms | 2.43 ms | 3.30 ms | 11.23 MiB |
-| Windows x64 | 2,706 | 738 | 1.47 ms | 2.33 ms | 3.02 ms | 11.23 MiB |
+| Linux x64 | 3,382 | 651 | 1.37 ms | 2.72 ms | 2.81 ms | 10.15 MiB |
+| Windows x64 | 1,542 | 361 | 3.07 ms | 4.65 ms | 6.53 ms | 10.15 MiB |
 
-[Measured in this release build](https://github.com/Hammurabi/sift/actions/runs/49239740508). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
+[Measured in this release build](https://github.com/Hammurabi/sift/actions/runs/49242979365). The machines and operating systems differ. Treat the rows as two independent runs. The store column includes the database and SQLite sidecar files at measurement time. Each run used 5,000 compact, 2,500 passage and 2,500 full records, with zero vectors.
 
 Reproduce with Python 3 and the release binary. The fixture generator uses seed 83, eight topics, 113 synthetic hosts and 96 random tokens per document in addition to topic text. It checks index integrity, warms eight query shapes, then times 500 serial top-ten searches inside the Rust process. The import rate includes opening the store and excludes generating the input. Search timing includes ranking and snippets. HTTP, embedding, reranking and live web fetching are outside this measurement.
 
@@ -82,11 +98,20 @@ sift --dir ./sift-data bench --iterations 500 --query 'solar' --query 'storage'
 
 Run the Python benchmark with `--documents 100000` for a larger synthetic test. For capacity planning, import representative pages, measure `stats` after `maintain`, and repeat under churn. Multilingual text, vocabulary, page length, vector coverage and term positions change the answer substantially.
 
+### CPU and HTTP
+
+The [Linux transport test](https://github.com/Hammurabi/sift/actions/runs/49242979365) measured **665 searches/s** as the median of three 500-query runs pinned to one logical CPU. Without affinity, the median was 660. The server delivered **556 searches/s** over one persistent loopback connection and **647 searches/s** with four workers and four clients sharing the two available logical CPUs. Each HTTP configuration sent 240 requests after warmup. Reproduce with `python3 -I tools/transport.py ./target/release/sift` on Linux. These numbers describe the synthetic fixture and can vary between shared machines.
+
 ### A real archive sample
 
-In the [live November run](https://github.com/Hammurabi/sift/actions/runs/49239740582), SIFT read 1,000 eligible WET records, identified **12 duplicates** and retained **988 documents**. The database and sidecars measured **5.25 MiB**. The index passed its integrity check. Skim also fetched, indexed and retrieved one public example page in a separate store.
+SIFT [streamed one November 2026 WET file](https://github.com/Hammurabi/sift/actions/runs/49243348863) into a fresh store. Of 21,261 eligible records, **20,955 were indexed** and 306 were duplicates. Nine additional oversized records were skipped. The integrity check passed and **only SQLite state remained**. The stored files measured 96.75 MiB including SQLite sidecars. This run had no vectors or outgoing graph edges.
 
-That sample used about **5,572 bytes per retained page**, including fixed overhead. The synthetic fixture has much shorter documents and a smaller vocabulary. This single file prefix is useful for checking the pipeline. It cannot establish capacity or crawling throughput at web scale. See [the sizing arithmetic](docs/sizing.md).
+| Same WET input | Live database | Bytes per retained page |
+| --- | ---: | ---: |
+| [0.1 baseline](https://github.com/Hammurabi/sift/actions/runs/49242274197) | 114,868,224 B | 5,482 |
+| [0.2 fresh index](https://github.com/Hammurabi/sift/actions/runs/49243348863) | 100,700,160 B | 4,806 |
+
+That is **12.3% fewer live bytes** with phrase search retained. On the new index, 96 warm searches across eight queries achieved 519 searches/s with p95 of 3.77 ms. One archive file cannot establish web-scale capacity. See [the sizing arithmetic](docs/sizing.md) and [field layout experiment](docs/ranking.md#compression-without-dropping-phrase-search).
 
 ## What would you search?
 
@@ -106,6 +131,8 @@ sift --dir ./archive seed --files 1 --limit 1000 --input-mib 256 --seed pilot-a
 sift --dir ./archive stats
 sift --dir ./archive search 'energy lang:eng'
 ```
+
+**No WET cache.** The downloader feeds gzip data straight into the parser. SIFT commits selected records in batches and releases the input buffers. For a disposable local copy, use `import file.warc.wet.gz --discard-wet` to remove the input after a verified complete import. See [streaming and cleanup](docs/operations.md#streaming-and-cleanup) for stdin and partial imports.
 
 `seed` streams a deterministic sample from [Common Crawl CC-MAIN-2026-47](https://www.commoncrawl.org/blog/november-2026-crawl-archive-now-available). It selects WET files by hash, reads extracted text in file order and stops at the requested limits. The compressed budget covers the manifest and declared sizes of selected objects. A file that would exceed it is skipped and sampling stops. No extracted page URL is fetched by this command. Check `indexed`, `rejected`, `stop` and `sources` in the report.
 
@@ -137,7 +164,7 @@ The response includes ranked hits, source URLs, snippets, timestamps, response t
 | Stage | Implementation |
 | --- | --- |
 | **Admission** | Canonical URLs, BLAKE3 hashes of whitespace-normalized bodies, capture ordering and persistent URL suppression |
-| **Lexical retrieval** | SQLite FTS5 with token positions, weighted BM25 over title, body and URL, then small quality and freshness boosts |
+| **Lexical retrieval** | SQLite FTS5 with token positions, weighted BM25 over title, body and URL, then bounded quality, freshness, SEO and authority boosts |
 | **Optional semantic search** | Signed Hadamard transforms compress 256 or 512 floats into 32 or 64 bytes of code. Indexes and keys cost extra. Six indexed bands bound approximate retrieval on larger sets. |
 | **Fusion** | Reciprocal rank fusion for lexical and semantic candidates, with optional reranking of up to 30 hits |
 | **Serving** | Embedded web UI and a read-only loopback JSON API. Four workers by default. Model endpoints are opt-in. |
@@ -165,7 +192,7 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.1 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.2 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 
