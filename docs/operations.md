@@ -139,11 +139,13 @@ sift --dir ./live crawl --limit 100 --refresh-hours 168
 
 Replace the example with permitted public sites. Supply a descriptive identity with contact information using `--user-agent 'SkimBot/0.3 (+https://your-domain.example/crawler)'`. Coordinate a single crawler process per store. Bots on separate stores cannot share politeness timers.
 
-Skim accepts default-port public HTTP and HTTPS pages, plain text, sitemaps, RSS and Atom. It bounds decoded responses and follows redirects through the same destination checks. It checks robots rules, site and IP gates, honors crawl directives, schedules retries, and uses ETag or Last-Modified validators where available. It does not execute scripts, solve challenges or extract PDF contents. HTML extraction uses a bounded DOM. JavaScript-only pages and non-UTF-8 sites may yield poor results.
+Skim accepts default-port public HTTP and HTTPS pages, plain text, sitemaps, RSS and Atom. It bounds decoded responses and follows redirects through the same destination checks. It checks robots rules, site and IP gates, honors crawl directives, schedules retries, and uses ETag or Last-Modified validators where available. Thin HTML pages get a second pass for embedded structured content. You can enable [isolated JavaScript rendering](rendering.md) for remaining app shells. The browser is off by default. Skim skips PDF extraction, never tries to solve challenges and may miss non-UTF-8 content.
 
 Use `--max-depth`, `--max-queue` and `--limit`. The latter counts URL jobs. Redirects, failures and validation requests affect throughput. Robots requests are additional. Each run stops at the limit, on storage pressure, or when no work is ready. Run again with no seeds to resume. The queue includes future revisits. Set its size for the number of origins and pages you can actually refresh.
 
 ### Live scheduling and throughput
+
+In automatic mode, a page awaiting JavaScript holds its origin reservation while freeing the network worker. Use `--render-socket /absolute/path/worker.sock` for an isolated worker on Linux. Set `--render-workers 1` or `2` to cap concurrent contexts. These options also work after the `crawl` subcommand for a foreground run.
 
 Automatic collection assigns at most one outstanding job per origin. When a fetch finishes, the coordinator can store the page and schedule another eligible origin while slower requests continue. The coordinator owns SQLite writes. Workers share client connections, robots policies and host and IP deadlines. The foreground `crawl` command retains its bounded batch behavior.
 

@@ -129,3 +129,7 @@ The automatic service handles Docker stop by requesting a local SIFT shutdown. C
 | HTTP 403 | Check the exact IP and port in the URL and any Origin header. Avoid a hostname alias. |
 | Empty index after restart | Confirm the Compose project, mount and directory before starting new collection. |
 | Permission denied under `/data` | Check the mounted path and effective UID/GID mapping. |
+
+## Optional JavaScript worker
+
+Use the [rendering guide](rendering.md) for the separate, network-isolated browser and startup checks. The ordinary Compose file runs the two native stages without a browser. The additional `compose.render.yaml` file enables the third stage, reserves a dedicated socket volume and accepts `SIFT_RENDER_WORKERS=1` or `2`. Both configurations use the same SIFT data mount when run under the same Compose project.

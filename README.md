@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.4.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.5.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -15,6 +15,7 @@
   <a href="#first-search">First search</a> ·
   <a href="#share-on-your-lan">LAN</a> ·
   <a href="#optional-docker-for-linux">Docker</a> ·
+  <a href="#javascript-pages">JavaScript</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#collect-pages">Crawler</a> ·
   <a href="docs/ranking.md">Ranking</a> ·
@@ -31,7 +32,27 @@
 
 <sub>Interface preview with the bundled example records. The browser timing here reflects a local fixture. See measured performance below.</sub>
 
-## New in 0.4
+## JavaScript pages
+
+[Download 0.5 for Linux and Windows](https://github.com/Hammurabi/sift/actions/runs/49285707153) · [Headless browser tests](https://github.com/Hammurabi/sift/actions/runs/49285707177) · [Performance measurements](docs/rendering.md#performance)
+
+**Three stages, one index.** Skim looks for the article in the server response, reads selected publishing data on thin pages and can send the remaining JavaScript shells to a separate Chromium worker. The engine still runs on its own. Neither Chromium nor Python is installed by the Rust build.
+
+| Pass | What Skim reads | When it runs |
+| --- | --- | --- |
+| HTML | Visible text, metadata, links and crawler directives | Every eligible HTML response |
+| Structured content | JSON-LD, Next.js, Nuxt and selected application data | Fewer than 240 characters of retained body text |
+| Browser | Live DOM, new links and updated directives | Eligible thin script pages with the [optional isolated renderer](docs/rendering.md) |
+
+**Headless Linux works.** The browser needs no desktop, display server or GPU. To enable all three stages with Linux containers, run this from the repository root.
+
+```sh
+docker compose -f compose.yaml -f compose.render.yaml up -d --build
+```
+
+The browser has no direct Internet connection or access to the index. Rust brokers a small number of anonymous same-origin script and JSON requests. A slow browser job returns its native fetch slot immediately in automatic mode. See [the safety boundary, limits and tests](docs/rendering.md) before enabling external JavaScript.
+
+### Search and indexing features
 
 - **A slow origin no longer holds up a batch.** Skim keeps live workers running, commits ready pages and refills slots from other sites. A regression test holds one request open while two other origins finish and become searchable.
 - **Repeated HTTP searches reuse answers.** Each worker checks the database for commits before serving a cached result. The default budget is 8 MiB across workers. Set `--query-cache-mib 0` to turn it off.
@@ -120,7 +141,7 @@ Open `http://192.168.1.20:8787/` from a second computer. The same address serves
 
 ## Optional Docker for Linux
 
-The [tested Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49277090794) is an **8.38 MiB compressed download**. The download excludes the search database. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
+The [0.5 Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49285707117) contains the engine and embedded UI. The separate Chromium worker and search database are excluded. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
 
 From the repository root, choose one deployment.
 
@@ -152,6 +173,8 @@ sift --dir ./demo search storage --explore
 PageRank uses actual followed links and redistributes dangling mass. Explore applies a geometric diversity score to up to 30 candidates. Both run without a model server. The [ranking guide](docs/ranking.md) explains the algorithm, limits and upgrade path.
 
 ## Performance
+
+The [crawler measurements](docs/rendering.md#performance) cover HTML parsing and JavaScript on synthetic pages. The search and storage results below use the named earlier builds.
 
 **10,000 generated documents · 500 searches · 1 client**
 
@@ -301,7 +324,7 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.4 is a single-machine engine. Its crawler parses bounded responses without running JavaScript or extracting PDFs. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.5 is a single-machine engine. Its native crawler handles HTML and structured content. A separate sandboxed Linux worker can run JavaScript. PDF extraction is unsupported. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 

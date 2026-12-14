@@ -31,7 +31,12 @@ Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usa
 | `bootstrap.completed`, `bootstrap.total` | Completed and selected objects. Totals become known when the manifests arrive. `bootstrap.cci` and `bootstrap.wet` provide selected source details. |
 | `bootstrap.documents`, `bootstrap.urls` | Submitted WET records and newly scheduled CCI URLs from checkpointed objects. Duplicates and replay can make these differ from current `documents` and `queue`. |
 | `crawl.state`, `crawl.workers`, `crawl.next_due` | Worker state, concurrency limit and earliest scheduled deadline. Host and IP delays still apply. |
-| `crawl.in_flight` | Dispatched live jobs awaiting processing, including any completed responses still in the queue. |
+| `crawl.in_flight` | Dispatched live jobs awaiting processing, including any awaiting rendering or commit. |
+| `crawl.render_workers`, `crawl.render_in_flight` | Configured browser slots (zero when off) and outstanding jobs including queued and completed renders. |
+| `crawl.stages.structured`, `crawl.stages.candidates` | Pages improved by structured extraction and pages still thin with executable scripts. Counts can overlap. |
+| `crawl.stages.rendered`, `crawl.stages.no_gain` | Renders that supplied a new body or an exclusion, and renders without a better body. New links can still be useful in either case. |
+| `crawl.stages.failed`, `crawl.stages.deferred` | Render failures and jobs deferred for capacity or an unproductive origin. These are independent of fetch failures. |
+| `crawl.script_cache_hits` | Reuse of explicitly public scripts in the live crawler. This is independent of the HTTP query cache. |
 | `crawl.jobs_per_sec`, `crawl.indexed_per_sec` | Recent throughput over roughly 30 seconds, or the elapsed sample period during startup. The first counts completed URL jobs including failures. The second counts newly indexed pages from live fetching. Both exclude WET imports. |
 | `crawl.jobs`, `indexed`, `updated`, `failed`, `unchanged`, `duplicates`, `removed`, `refused`, `retired` | Live job counters under `crawl`, reset at process startup. A refused candidate lost storage admission. A retired schedule frees queue space. |
 | `last_rank`, `last_maintain` | Last successful automatic run of each task, retained across restarts |
