@@ -91,7 +91,9 @@ enum Action {
     Stats,
     /// Check SQLite, FTS, ID coverage and foreign keys.
     Check,
-    /// Perform a bounded FTS merge, incremental vacuum and checkpoint.
+    /// Seal mutable postings, reclaim deleted slots and coalesce adjacent segments.
+    Pack,
+    /// Perform bounded index maintenance, incremental vacuum and checkpoint.
     Maintain,
     /// Time repeated local lexical queries. Requires an existing index.
     Bench {
@@ -105,13 +107,7 @@ enum Action {
 
 fn bench(store: &Store, iterations: u32, mut queries: Vec<String>) -> Result<Value> {
     if queries.is_empty() {
-        let mut q = store.db.prepare(
-            "SELECT term FROM (SELECT term,doc FROM vocab LIMIT 10000)
-          WHERE length(term)>2 ORDER BY doc DESC,term LIMIT 16",
-        )?;
-        queries = q
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
+        queries = store.frequent_terms()?;
     }
     ensure!(!queries.is_empty(), "import some documents first");
     let qs: Vec<_> = queries
@@ -162,7 +158,7 @@ fn run() -> Result<Value> {
     }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
-    let _owner = if matches!(action, Action::Crawl(_)) || args.budget_bytes.is_some() {
+    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack) || args.budget_bytes.is_some() {
         Some(runtime::acquire(&dir)?)
     } else {
         None
@@ -222,6 +218,7 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
+        Action::Pack => store.pack(),
         Action::Maintain => {
             store.maintain()?;
             store.stats()

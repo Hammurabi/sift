@@ -1,6 +1,5 @@
-//! Compile a small web-query language to bound FTS5 parameters. The inverted
-//! index has positions even when a page only retains a short display excerpt.
-//! A matched phrase is therefore independent of how much prose is retained.
+//! One Boolean plan serves both packed segments and the mutable FTS5 index.
+//! The indexed positions remain independent of how much prose was retained.
 use std::collections::{btree_map::Entry, BTreeMap};
 use std::time::Instant;
 
@@ -10,7 +9,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{passage::excerpt, store, vector};
+use crate::{matcher::{Atom, Expr}, packed, passage::excerpt, store, tokenize, vector};
 
 const MAX_OFFSET: usize = 1000;
 const MAX_LIMIT: usize = 100;
@@ -38,7 +37,15 @@ enum Token {
     Not,
     Open,
     Close,
-    Atom(String),
+    Atom(usize),
+}
+
+struct Literal {
+    // Preserve the original spelling. SQLite's case folding and tokenization
+    // can differ from Rust's lowercase mapping used for display anchors.
+    text: String,
+    field: Option<u32>,
+    prefix: bool,
 }
 
 #[derive(Default)]
@@ -46,12 +53,58 @@ struct Plan {
     // Only fixed SQL fragments and placeholders may be appended here.
     filters: String,
     args: Vec<Sql>,
-    expression: String,
+    expression: Option<Expr>,
+    literals: Vec<Literal>,
     terms: Vec<String>,
     structured: bool,
 }
 
 impl Plan {
+    fn atoms(&self) -> Result<Vec<Atom>> {
+        self.literals.iter().map(|literal| {
+            Ok(Atom {
+                terms: tokenize::words(&literal.text)?,
+                field: literal.field,
+                prefix: literal.prefix,
+            })
+        }).collect()
+    }
+
+    // Render only the legacy path. The lexer consumes every double quote,
+    // so punctuation inside a literal cannot introduce FTS syntax.
+    fn fts(&self, expr: &Expr, out: &mut String) {
+        match expr {
+            Expr::Atom(i) => {
+                let literal = &self.literals[*i];
+                out.push_str(match literal.field {
+                    Some(1) => "title:",
+                    Some(2) => "url:",
+                    _ => "",
+                });
+                out.push('"');
+                out.push_str(&literal.text);
+                out.push('"');
+                if literal.prefix { out.push('*'); }
+            }
+            Expr::And(parts) | Expr::Or(parts) => {
+                let op = if matches!(expr, Expr::And(_)) { " AND " } else { " OR " };
+                out.push('(');
+                for (i, child) in parts.iter().enumerate() {
+                    if i > 0 { out.push_str(op); }
+                    self.fts(child, out);
+                }
+                out.push(')');
+            }
+            Expr::Not(include, exclude) => {
+                out.push('(');
+                self.fts(include, out);
+                out.push_str(" NOT ");
+                self.fts(exclude, out);
+                out.push(')');
+            }
+        }
+    }
+
     fn filter(&mut self, key: &str, value: &str, negative: bool) -> Result<()> {
         ensure!(!value.is_empty(), "missing {key} value");
         let condition = match key {
@@ -183,19 +236,19 @@ impl Plan {
                 });
                 continue;
             }
-            let mut column = "";
+            let mut field = None;
             let mut filter = None;
             if let Some((k, v)) = word.split_once(':') {
                 let key = k.to_ascii_lowercase();
                 match key.as_str() {
-                    "intitle" => column = "title:",
-                    "inurl" => column = "url:",
+                    "intitle" => field = Some(1),
+                    "inurl" => field = Some(2),
                     "site" | "lang" | "tier" | "after" | "before" | "filetype" => {
                         filter = Some(key)
                     }
                     _ => {}
                 }
-                if !column.is_empty() || filter.is_some() {
+                if field.is_some() || filter.is_some() {
                     word = v.to_owned();
                 }
             }
@@ -225,16 +278,14 @@ impl Plan {
                 word.chars().any(char::is_alphanumeric),
                 "expected a word or phrase"
             );
-            plan.structured |= quoted || prefix || negative || !column.is_empty();
+            plan.structured |= quoted || prefix || negative || field.is_some();
             if negative {
                 tokens.push(Token::Not);
             } else {
                 plan.terms.push(word.to_lowercase());
             }
-            // The lexer consumed every double quote. Everything else is a
-            // literal, including reserved FTS grammar, apostrophes and colons.
-            let suffix = if prefix { "*" } else { "" };
-            tokens.push(Token::Atom(format!("{column}\"{word}\"{suffix}")));
+            tokens.push(Token::Atom(plan.literals.len()));
+            plan.literals.push(Literal { text: word, field, prefix });
         }
         ensure!(depth == 0, "unclosed group");
         if !tokens.is_empty() {
@@ -242,11 +293,11 @@ impl Plan {
                 tokens: &tokens,
                 pos: 0,
             };
-            plan.expression = parser.expression()?;
+            plan.expression = Some(parser.expression()?);
             ensure!(parser.peek().is_none(), "unexpected query operator");
         }
         ensure!(
-            !plan.expression.is_empty() || !plan.filters.is_empty() || options.vector.is_some(),
+            plan.expression.is_some() || !plan.filters.is_empty() || options.vector.is_some(),
             "enter a search query"
         );
         Ok(plan)
@@ -263,10 +314,10 @@ impl Parser<'_> {
         self.tokens.get(self.pos)
     }
 
-    fn atom(&mut self) -> Result<String> {
+    fn atom(&mut self) -> Result<Expr> {
         match self.peek() {
-            Some(Token::Atom(text)) => {
-                let result = text.clone();
+            Some(Token::Atom(i)) => {
+                let result = Expr::Atom(*i);
                 self.pos += 1;
                 Ok(result)
             }
@@ -275,7 +326,7 @@ impl Parser<'_> {
                 let expr = self.expression()?;
                 ensure!(self.peek() == Some(&Token::Close), "expected ')'");
                 self.pos += 1;
-                Ok(format!("({expr})"))
+                Ok(expr)
             }
             _ => bail!("expected a term or phrase"),
         }
@@ -283,7 +334,7 @@ impl Parser<'_> {
 
     // Negatives apply to the whole conjunction. FTS5's NOT is binary, so
     // postpone leading exclusions until there is a positive set to subtract from.
-    fn conjunction(&mut self) -> Result<String> {
+    fn conjunction(&mut self) -> Result<Expr> {
         let mut include = vec![];
         let mut exclude = vec![];
         loop {
@@ -303,20 +354,19 @@ impl Parser<'_> {
             !include.is_empty(),
             "each group needs a positive search term"
         );
-        let mut expr = include.join(" AND ");
-        if !exclude.is_empty() {
-            expr = format!("({expr}) NOT ({})", exclude.join(" OR "));
-        }
-        Ok(expr)
+        let expr = if include.len() == 1 { include.pop().unwrap() } else { Expr::And(include) };
+        if exclude.is_empty() { return Ok(expr); }
+        let neg = if exclude.len() == 1 { exclude.pop().unwrap() } else { Expr::Or(exclude) };
+        Ok(Expr::Not(Box::new(expr), Box::new(neg)))
     }
 
-    fn expression(&mut self) -> Result<String> {
+    fn expression(&mut self) -> Result<Expr> {
         let mut groups = vec![self.conjunction()?];
         while self.peek() == Some(&Token::Or) {
             self.pos += 1;
             groups.push(self.conjunction()?);
         }
-        Ok(groups.join(" OR "))
+        Ok(if groups.len() == 1 { groups.pop().unwrap() } else { Expr::Or(groups) })
     }
 }
 
@@ -361,8 +411,32 @@ fn layout(db: &Connection) -> Result<(&'static str, &'static str, &'static str)>
 fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Vec<Candidate>> {
     let (weights, join, signals) = layout(db)?;
     let mut results = Vec::new();
-    let browse = plan.expression.is_empty() && vector.is_none();
-    if browse || !plan.expression.is_empty() {
+    let browse = plan.expression.is_none() && vector.is_none();
+    let use_packed = plan.expression.is_some() && packed::active(db)?;
+    if use_packed {
+        let expr = plan.expression.as_ref().context("missing lexical plan")?;
+        // Score the delta and sealed postings together, then hydrate only
+        // the bounded, already filtered top window inside this snapshot.
+        let hits = packed::search(db, &plan.atoms()?, expr, &plan.filters, &plan.args, WINDOW)?;
+        results.reserve(hits.len());
+        let mut meta = db.prepare_cached(&format!(
+            "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
+        ))?;
+        for (index, (id, bm25)) in hits.into_iter().enumerate() {
+            results.push(meta.query_row([id], |row| {
+                Ok(Candidate {
+                    id,
+                    quality: row.get(0)?,
+                    timestamp: row.get(1)?,
+                    bm25,
+                    seo: row.get::<_, f64>(2)?.clamp(0.0, 1.0),
+                    pagerank: row.get::<_, f64>(3)?.clamp(0.0, 1.0),
+                    lexical_rank: index + 1,
+                    ..Candidate::default()
+                })
+            })?);
+        }
+    } else if browse || plan.expression.is_some() {
         let (query, order) = if browse {
             (
                 format!(
@@ -383,8 +457,10 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
         let sql = format!("{query}{} ORDER BY {order} LIMIT {WINDOW}", plan.filters);
         let mut stmt = db.prepare_cached(&sql)?;
         let mut args = Vec::new();
-        if !browse {
-            args.push(Sql::Text(plan.expression.clone()));
+        if let Some(expr) = &plan.expression {
+            let mut text = String::new();
+            plan.fts(expr, &mut text);
+            args.push(Sql::Text(text));
         }
         args.extend_from_slice(&plan.args);
         let mut rows = stmt.query(params_from_iter(args.iter()))?;
@@ -676,15 +752,30 @@ pub fn suggest(db: &Connection, prefix: &str, limit: usize) -> Result<Vec<String
     if word.chars().count() < 2 || limit == 0 {
         return Ok(vec![]);
     }
+    // A concurrent seal must not move a term between the two sources
+    // halfway through suggestion lookup.
+    let tx = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+    let suggestions = completions(db, lead, &word, limit.min(20))?;
+    if let Some(tx) = tx { tx.commit()?; }
+    Ok(suggestions)
+}
+
+fn completions(db: &Connection, lead: &str, word: &str, limit: usize) -> Result<Vec<String>> {
     // Restrict the ranked pool so broad prefixes do not force sorting an
     // entire dictionary. The upper bound covers every Unicode word suffix.
+    if packed::active(db)? {
+        let mut candidates = packed::vocabulary(db, word, 256)?;
+        candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return Ok(candidates.into_iter().take(limit)
+            .map(|(term, _)| format!("{lead}{term}")).collect());
+    }
     let mut stmt = db.prepare_cached(
         "SELECT term FROM (SELECT term,doc FROM vocab \
          WHERE term>=?1 AND term<?2 ORDER BY term LIMIT 256) \
          ORDER BY doc DESC,term LIMIT ?3",
     )?;
     let rows = stmt.query_map(
-        params![word, format!("{word}\u{10ffff}"), limit.min(20) as i64],
+        params![word, format!("{word}\u{10ffff}"), limit as i64],
         |row| {
             let s: String = row.get(0)?;
             Ok(format!("{lead}{s}"))
@@ -725,6 +816,29 @@ mod tests {
              INSERT INTO fts(rowid,title,body,url) SELECT id,title,description,url FROM docs;"
         ))?;
         Ok(db)
+    }
+
+    #[test]
+    fn one_plan_preserves_phrase_fields_prefixes_and_grouped_negatives() -> Result<()> {
+        let q = "-wind (intitle:\"Caf\u{e9} Solar\" OR inurl:paper-202*) battery -coal site:docs.example";
+        let plan = Plan::parse(&lexical(q))?;
+        let atoms = plan.atoms()?;
+        assert_eq!(atoms.len(), 5);
+        assert_eq!(atoms[1].terms, ["cafe", "solar"]);
+        assert_eq!(atoms[1].field, Some(1));
+        assert!(!atoms[1].prefix);
+        assert_eq!(atoms[2].terms, ["paper", "202"]);
+        assert_eq!(atoms[2].field, Some(2));
+        assert!(atoms[2].prefix);
+        assert_eq!(atoms[3].field, None);
+        assert_eq!(plan.args.len(), 3);
+        let mut text = String::new();
+        plan.fts(plan.expression.as_ref().unwrap(), &mut text);
+        assert_eq!(text, "(((title:\"Caf\u{e9} Solar\" OR url:\"paper-202\"*) AND \"battery\") NOT (\"wind\" OR \"coal\"))");
+        let db = fixture(true)?;
+        let hits = search(&db, &lexical("-wind (intitle:lithium OR inurl:org-a*) cells -coal"))?;
+        assert_eq!(hits["candidates"], 2);
+        Ok(())
     }
 
     #[test]

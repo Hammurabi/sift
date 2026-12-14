@@ -26,6 +26,11 @@ jobs:
         run: rustup default stable
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
+      - name: Check positional segments with and without a mutable tail
+        run: python -I tests/packed.py ${{ matrix.binary }}
+      - name: Measure integer compression
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release --lib measure_posting_codec -- --ignored --nocapture
       - name: Verify UI and API over loopback
         run: python -I tests/http.py ${{ matrix.binary }}
       - name: Check query cache isolation, invalidation and opt-out

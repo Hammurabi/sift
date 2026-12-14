@@ -1,5 +1,5 @@
 //! One SQLite transaction owns each document's fields, postings, vector and identity.
-//! FTS keeps positions even when the original body is no longer stored.
+//! The mutable FTS tail and immutable segments both keep full token positions.
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -236,7 +236,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 2, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 3, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -267,6 +267,7 @@ impl Store {
         crate::vector::init(&tx)?;
         crate::crawl::init(&tx)?;
         tx.execute_batch(include_str!("counts.sql"))?;
+        tx.execute_batch(include_str!("packed.sql"))?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
             .optional()?.map(u64::try_from).transpose()?;
@@ -318,7 +319,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1 | 2),
+                && matches!(pragma(&db, "user_version")?, 1 | 2 | 3),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -340,6 +341,7 @@ impl Store {
             },
         ).context("run init once to upgrade an older store")?;
         Ok(json!({
+            "index":crate::packed::stats(&self.db)?,
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
             "vectors":vectors, "budget_bytes":self.budget,
@@ -493,6 +495,13 @@ impl Store {
                 }
             }
         }
+        // Sealing is independent maintenance. An error here must never
+        // turn an already committed batch into a reported write failure.
+        if result.is_ok() && !self.pressured().unwrap_or(true) {
+            if let Err(e)=crate::packed::maybe_seal(&self.db) {
+                eprintln!("Packing deferred, writable index intact: {e:#}");
+            }
+        }
         result
     }
 
@@ -539,16 +548,28 @@ impl Store {
                 AND n_queue=(SELECT count(*) FROM skim_queue))",
             "SELECT 1 WHERE (SELECT count(*) FROM vector_codes) <> COALESCE((SELECT population FROM vector_meta),0)",
             "SELECT 1 FROM vector_codes JOIN vector_meta ON singleton=1 WHERE 8*length(code)<>dim LIMIT 1",
-            "SELECT id FROM docs EXCEPT SELECT rowid FROM fts LIMIT 1",
-            "SELECT rowid FROM fts EXCEPT SELECT id FROM docs LIMIT 1",
+
         ] {
             ensure!(!self.db.prepare(sql)?.exists([])?,"integrity failure: {sql}");
         }
+        crate::packed::check(&self.db)?;
         Ok(())
     }
 
+    pub fn pack(&self) -> Result<Value> {
+        ensure!(!self.pressured()?, "checkpoint or free space before packing");
+        crate::packed::pack(&self.db)
+    }
+
+    pub fn frequent_terms(&self) -> Result<Vec<String>> {
+        let mut terms=crate::packed::vocabulary(&self.db,"",10000)?;
+        terms.retain(|(t,_)|t.chars().count()>2);
+        terms.sort_unstable_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        Ok(terms.into_iter().take(16).map(|v|v.0).collect())
+    }
+
     pub fn maintain(&self) -> Result<()> {
-        // Small FTS merge step, never a full rebuild of the drive.
+        if !self.pressured()? { crate::packed::maintain(&self.db)?; }
         self.db.execute_batch(
             "INSERT INTO fts(fts,rank) VALUES ('merge',256);
             PRAGMA incremental_vacuum(256); PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);",

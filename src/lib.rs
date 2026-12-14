@@ -12,3 +12,8 @@ pub mod runtime;
 pub mod server;
 pub mod store;
 pub mod vector;
+mod packed;
+mod matcher;
+mod lexicon;
+mod posting;
+mod tokenize;
