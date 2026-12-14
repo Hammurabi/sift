@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS docs(
     utility REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS eviction ON docs(utility,timestamp);
-CREATE INDEX IF NOT EXISTS by_tier ON docs(tier);
+CREATE INDEX IF NOT EXISTS by_time ON docs(timestamp DESC,id);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
     title,body,url,content='',contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'

@@ -192,6 +192,7 @@ impl Store {
         tx.execute_batch(SCHEMA)?;
         crate::vector::init(&tx)?;
         crate::crawl::init(&tx)?;
+        tx.execute_batch(include_str!("counts.sql"))?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
             .optional()?.map(u64::try_from).transpose()?;
@@ -239,26 +240,26 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<Value> {
-        let mut tiers = json!({"full":0,"passage":0,"compact":0});
-        let mut rows = self
-            .db
-            .prepare("SELECT tier,count(*) FROM docs GROUP BY tier")?;
-        let mut total = 0_i64;
-        for pair in rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (tier, n) = pair?;
-            tiers[tier] = json!(n);
-            total += n;
-        }
-        let scalar = |q: &str| self.db.query_row(q, [], |r| r.get::<_, i64>(0));
-        Ok(
-            json!({"documents":total,"tiers":tiers,"bytes":file_bytes(&self.dir)?,
-            "vectors":scalar("SELECT COALESCE((SELECT population FROM vector_meta WHERE singleton=1),0)")?,
-            "budget_bytes":self.budget,"database_limit_bytes":self.budget*70/100,
-            "database_used_bytes":used(&self.db)?,
-            "blocked":scalar("SELECT count(*) FROM blocked")?,
-            "queue":scalar("SELECT count(*) FROM skim_queue")?,
-            "evictions":scalar("SELECT evicted FROM counters WHERE id=1")?}),
-        )
+        // The UI requests this on every load. Read one consistent row even for
+        // large stores, without traversing the document or frontier indexes.
+        let [full, passage, compact, blocked, queue, vectors, evictions] = self.db.query_row(
+            "SELECT n_full,n_passage,n_compact,n_blocked,n_queue,
+                    COALESCE((SELECT population FROM vector_meta WHERE singleton=1),0),
+                    (SELECT evicted FROM counters WHERE id=1)
+               FROM live_counts WHERE id=1",
+            [],
+            |r| -> rusqlite::Result<[i64; 7]> {
+                Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?])
+            },
+        ).context("run init once to upgrade an older store")?;
+        Ok(json!({
+            "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
+            "tiers":{"full":full, "passage":passage, "compact":compact},
+            "vectors":vectors, "budget_bytes":self.budget,
+            "database_limit_bytes":self.budget*70/100,
+            "database_used_bytes":used(&self.db)?, "blocked":blocked,
+            "queue":queue, "evictions":evictions
+        }))
     }
 
     pub fn put(&mut self, d: Document) -> Result<Outcome> {
@@ -372,6 +373,12 @@ impl Store {
         for sql in [
             "SELECT 1 FROM pragma_foreign_key_check LIMIT 1",
             "SELECT 1 FROM docs JOIN blocked USING(url) LIMIT 1",
+            "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM live_counts WHERE id=1
+                AND n_full=(SELECT count(*) FROM docs WHERE tier='full')
+                AND n_passage=(SELECT count(*) FROM docs WHERE tier='passage')
+                AND n_compact=(SELECT count(*) FROM docs WHERE tier='compact')
+                AND n_blocked=(SELECT count(*) FROM blocked)
+                AND n_queue=(SELECT count(*) FROM skim_queue))",
             "SELECT 1 WHERE (SELECT count(*) FROM vector_codes) <> COALESCE((SELECT population FROM vector_meta),0)",
             "SELECT 1 FROM vector_codes JOIN vector_meta ON singleton=1 WHERE 8*length(code)<>dim LIMIT 1",
             "SELECT id FROM docs EXCEPT SELECT rowid FROM fts LIMIT 1",

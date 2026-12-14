@@ -6,6 +6,63 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 #[test]
+fn small_store_stops_cleanly_and_accepts_writes_after_removal() {
+    use std::io::{BufWriter, Write};
+    const BUDGET: u64 = 16 * 1024 * 1024;
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    ok(cwd, &["--dir", "db", "--budget-bytes", &BUDGET.to_string(), "init"]);
+
+    // High-entropy punctuation occupies compressed storage without creating
+    // millions of artificial dictionary terms. Stop based on actual outcomes.
+    let alphabet = b"!#$%&()*+,-./:;<=>?@[]^_{|}~";
+    let mut noise = vec![0_u8; 256 * 1024];
+    let mut stream = blake3::Hasher::new().update(b"sift-pressure-v1").finalize_xof();
+    let mut fixture = BufWriter::new(fs::File::create(cwd.join("pressure.jsonl")).unwrap());
+    for i in 0..96 {
+        stream.fill(&mut noise);
+        for b in &mut noise {
+            *b = alphabet[*b as usize % alphabet.len()];
+        }
+        let row = json!({
+            "url":format!("https://example.org/load/{i}"),
+            "title":"Pressure specimen",
+            "tier":"full",
+            "text":format!("pressuretoken {i} {}", std::str::from_utf8(&noise).unwrap())
+        });
+        serde_json::to_writer(&mut fixture, &row).unwrap();
+        writeln!(fixture).unwrap();
+    }
+    fixture.flush().unwrap();
+    drop(fixture);
+    let report = ok(cwd, &["--dir", "db", "import", "pressure.jsonl"]);
+    assert_eq!(report["stop"], "store full", "{report}");
+    assert!(report["full"].as_u64().unwrap() > 0);
+    let verify = || {
+        assert_eq!(ok(cwd, &["--dir", "db", "check"])["integrity"], "ok");
+        let stats = ok(cwd, &["--dir", "db", "stats"]);
+        assert_eq!(stats["budget_bytes"], BUDGET);
+        assert!(stats["bytes"].as_u64().unwrap() <= BUDGET);
+        assert!(
+            stats["database_used_bytes"].as_u64().unwrap()
+                <= stats["database_limit_bytes"].as_u64().unwrap()
+        );
+        stats["documents"].as_u64().unwrap()
+    };
+    let count = verify();
+    assert!(count > 0);
+    let results = hits(cwd, "db", "pressuretoken");
+    let victim = results[0]["url"].as_str().unwrap();
+    assert_eq!(ok(cwd, &["--dir", "db", "remove", victim])["removed"], true);
+    assert_eq!(ok(cwd, &["--dir", "db", "maintain"])["documents"], count - 1);
+    let url = "https://example.org/resumed";
+    let next = json!({"url":url, "text":"resumedtoken admission after removal"});
+    assert_eq!(load(cwd, "db", &[next])["indexed"], 1);
+    assert_eq!(hits(cwd, "db", "resumedtoken")[0]["url"], url);
+    assert_eq!(verify(), count);
+}
+
+#[test]
 fn vector_space_mismatch_rolls_back_the_entire_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path();

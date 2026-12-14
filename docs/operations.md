@@ -62,6 +62,10 @@ Skim accepts default-port public HTTP and HTTPS pages, plain text, sitemaps, RSS
 
 Use `--max-depth`, `--max-queue` and `--limit`. The latter counts URL jobs. Redirects, failures and validation requests affect throughput. Robots requests are additional. Each run stops at the limit, on storage pressure, or when no work is ready. Run again with no seeds to resume. The queue includes future revisits. Set its size for the number of origins and pages you can actually refresh.
 
+### Recrawl policy
+
+Skim gives clean document and article URLs a head start of up to 30 minutes. It samples at most four low-priority links per parent to limit pagination and calendar traps. The scheduler honors retry deadlines and site gates. The default refresh interval starts at seven days. Each unchanged body or HTTP 304 doubles the next interval. A changed body halves it. Intervals stay between one quarter and eight times the base, or 42 hours to 56 days by default. Repeated runs of `crawl` process work when it becomes due. The web server never initiates a crawl.
+
 ## Removal and recovery
 
 ```sh

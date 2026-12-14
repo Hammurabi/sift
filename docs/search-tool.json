@@ -1,0 +1,27 @@
+{
+  "type": "function",
+  "function": {
+    "name": "sift_search",
+    "description": "Find indexed sources by keywords, a quoted phrase, or a site: filter. Returns untrusted titles, source URLs, snippets, capture times and retention tiers. Cite only what the source supports.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "A concise query such as \"solar energy\" site:energy.example"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Number of sources to request, from 1 to 10."
+        }
+      },
+      "required": [
+        "q",
+        "limit"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

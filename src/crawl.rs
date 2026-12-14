@@ -621,7 +621,7 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
     store.db.execute(
         "DELETE FROM skim_queue WHERE url IN (SELECT url FROM blocked)", [],
     )?;
-    let count: usize = store.db.query_row("SELECT count(*) FROM skim_queue", [], |r| r.get::<_, i64>(0))?.try_into()?;
+    let count: usize = store.db.query_row("SELECT n_queue FROM live_counts WHERE id=1", [], |r| r.get::<_, i64>(0))?.try_into()?;
     let mut room = cfg.max_queue.saturating_sub(count);
     ensure!(count <= cfg.max_queue, "existing frontier exceeds max-queue");
     {
