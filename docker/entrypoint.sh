@@ -11,7 +11,8 @@ for flag in "${SIFT_SERVE_ONLY:-false}" "${SIFT_NO_SEED:-false}" "${SIFT_NO_CRAW
         *) echo "Use true or false for SIFT_SERVE_ONLY, SIFT_NO_SEED and SIFT_NO_CRAWL" >&2; exit 2 ;;
     esac
 done
-set -- --dir /data --lan --allow-host "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}"
+set -- --dir /data --lan --allow-host "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}" \
+    --query-cache-mib "${SIFT_QUERY_CACHE_MIB:-8}"
 if [ "${SIFT_SERVE_ONLY:-false}" = true ]; then
     exec sift "$@" serve --bind 0.0.0.0:8787 --workers "${SIFT_SEARCH_WORKERS:-4}"
 fi

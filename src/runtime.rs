@@ -128,11 +128,16 @@ fn tick(halt:&AtomicBool,ms:u64) {
 #[derive(Default,Clone,serde::Serialize)]
 struct Live {
     state:&'static str, workers:usize,jobs:u64,indexed:u64,updated:u64,failed:u64,unchanged:u64,
-    refused:u64,retired:u64,next_due:Option<i64>,
+    refused:u64,retired:u64,next_due:Option<i64>,in_flight:u64,duplicates:u64,removed:u64,
+    jobs_per_sec:f64,indexed_per_sec:f64,
 }
 
 fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
         view:Arc<Mutex<Live>>,halt:Arc<AtomicBool>) {
+    // Sample cumulative counters once per second. Polls with no completions
+    // must also age out old samples, including when waiting for revisits.
+    let mut samples=std::collections::VecDeque::from([(Instant::now(),0_u64,0_u64)]);
+    let mut due_check=Instant::now();
     while !halt.load(Ordering::Relaxed) {
         if store.pressured().unwrap_or(true) {
             view.lock().unwrap().state="paused";
@@ -143,8 +148,15 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
         view.lock().unwrap().state="running";
         let delay=match session.step(&mut store,&cfg) {
             Ok(out)=>{
-                let mut v=view.lock().unwrap();
                 let n=|k:&str|out[k].as_u64().unwrap_or(0);
+                let idle=n("jobs")==0 && n("in_flight")==0 && out["scanning"]!=true;
+                let next=if idle || Instant::now()>=due_check {
+                    due_check=Instant::now()+Duration::from_secs(1);
+                    Some(store.db.query_row("SELECT min(due) FROM skim_queue",[],|r|r.get(0)).ok().flatten())
+                }else{None};
+                let mut v=view.lock().unwrap();
+                if let Some(deadline)=next { v.next_due=deadline; }
+                v.in_flight=n("in_flight");
                 v.jobs+=n("jobs");
                 v.indexed+=n("indexed");
                 v.updated+=n("updated");
@@ -152,8 +164,20 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
                 v.unchanged+=n("unchanged");
                 v.refused+=n("refused");
                 v.retired+=n("retired");
-                v.next_due=store.db.query_row("SELECT min(due) FROM skim_queue",[],|r|r.get(0)).ok().flatten();
-                if n("jobs")==0 {
+                v.duplicates+=n("duplicates");
+                v.removed+=n("removed");
+                let t=Instant::now();
+                if t.duration_since(samples.back().unwrap().0)>=Duration::from_secs(1) {
+                    while samples.len()>1 && t.duration_since(samples[1].0)>=Duration::from_secs(30) {
+                        samples.pop_front();
+                    }
+                    let (start,jobs,indexed)=samples[0];
+                    let secs=t.duration_since(start).as_secs_f64();
+                    v.jobs_per_sec=(v.jobs-jobs) as f64 / secs;
+                    v.indexed_per_sec=(v.indexed-indexed) as f64 / secs;
+                    samples.push_back((t,v.jobs,v.indexed));
+                }
+                if idle {
                     v.state="idle";
                     // Periodic wakeup also catches newly admitted archive URLs.
                     if v.next_due.is_some_and(|t|t<=now()) {500} else {2_000}

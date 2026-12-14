@@ -28,6 +28,8 @@ jobs:
         run: cargo test --locked --release --all-targets --no-fail-fast
       - name: Verify UI and API over loopback
         run: python -I tests/http.py ${{ matrix.binary }}
+      - name: Check query cache isolation, invalidation and opt-out
+        run: python -I tests/cache.py ${{ matrix.binary }}
       - name: Exercise the always-on service across restarts
         run: python -I tests/runtime.py ${{ matrix.binary }}
       - name: Measure the public fixture
@@ -35,6 +37,9 @@ jobs:
       - name: Measure pinned CPU and persistent HTTP throughput
         if: runner.os == 'Linux'
         run: python -I tools/transport.py ${{ matrix.binary }}
+      - name: Compare fresh and reused compression contexts
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --lib store::tests::benchmark_storage_hot_path -- --ignored --nocapture
       - name: Keep the tested executable
         uses: actions/upload-artifact@v5
         with:

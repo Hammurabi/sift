@@ -10,7 +10,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{store, vector};
+use crate::{passage::excerpt, store, vector};
 
 const MAX_OFFSET: usize = 1000;
 const MAX_LIMIT: usize = 100;
@@ -484,47 +484,6 @@ fn order_prefix(items: &mut [Candidate], end: usize) {
     items[..count].sort_unstable_by(cmp);
 }
 
-// Display retained text verbatim, never synthesize evidence for an omitted
-// passage. Map the folded byte position back to an original character index
-// because Unicode case folding can change both the character and byte counts.
-fn excerpt(text: &str, terms: &[String]) -> String {
-    const LEN: usize = 300;
-    if text.chars().nth(LEN).is_none() {
-        return text.trim().to_owned();
-    }
-    if terms.is_empty() {
-        return format!("{}…", text.chars().take(LEN).collect::<String>().trim());
-    }
-    let folded = text.to_lowercase();
-    let hit = terms
-        .iter()
-        .filter_map(|term| {
-            folded
-                .find(term)
-                .map(|index| (term.len(), std::cmp::Reverse(index)))
-        })
-        .max()
-        .map(|(_, p)| p.0)
-        .unwrap_or(0);
-    let mut offset = 0;
-    let anchor = text
-        .chars()
-        .take_while(|c| {
-            if offset >= hit {
-                return false;
-            }
-            offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-            true
-        })
-        .count();
-    let start = anchor.saturating_sub(80).min(text.chars().count() - LEN);
-    let mut chars = text.chars().skip(start);
-    let content = chars.by_ref().take(LEN).collect::<String>();
-    let left = if start > 0 { "…" } else { "" };
-    let right = if chars.next().is_some() { "…" } else { "" };
-    format!("{left}{}{right}", content.trim())
-}
-
 #[derive(Serialize)]
 struct Hit {
     id: i64,
@@ -546,11 +505,11 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<H
     for item in ranked {
         let mut rows = stmt.query([item.id])?;
         let r = rows.next()?.context("missing indexed document")?;
-        let packed: Vec<u8> = r.get(4)?;
+        let packed = r.get_ref(4)?.as_blob()?;
         let text: String = if packed.is_empty() {
             r.get(5)?
         } else {
-            store::unpack(&packed)?
+            store::unpack(packed)?
         };
         output.push(Hit {
             id: item.id,
@@ -652,7 +611,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     let window = &ranked[begin.min(ranked.len())..end.min(ranked.len())];
     let mut anchors = plan.terms.clone();
     anchors.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    anchors.truncate(8);
+    // The passage selector skips duplicate and empty anchors before its cap.
     let mut hits = load(db, window, &anchors)?;
     if let Some(tx) = tx {
         tx.commit()?;

@@ -22,11 +22,11 @@ def bench_run(d, qs, mode, times, pin):
     report("bench",tag=mode, pinned=pin, times=times, qps=round(b["queries_per_second"],2),
            p50_us=round(b["p50_us"]), p95_us=round(b["p95_us"]),hits=b["results_returned"])
 
-def serve_load(d, workers, clients, reuse):
+def serve_load(d, workers, clients, reuse, cache_mib=0):
     with socket.socket() as s:
         s.bind(("127.0.0.1",0))
         port=s.getsockname()[1]
-    proc=subprocess.Popen([engine,"--dir",d,"serve","--workers",str(workers),"--bind",f"127.0.0.1:{port}"])
+    proc=subprocess.Popen([engine,"--dir",d,"serve","--workers",str(workers),"--bind",f"127.0.0.1:{port}","--query-cache-mib",str(cache_mib)])
     try:
         for _ in range(120):
             try:
@@ -46,7 +46,7 @@ def serve_load(d, workers, clients, reuse):
                     data=r.read()
                     parsed=json.loads(data)
                     assert r.status==200 and "results" in parsed
-                    timings.append((1000*(time.perf_counter()-start),parsed["elapsed_ms"]))
+                    timings.append((1000*(time.perf_counter()-start),parsed["elapsed_ms"],int(parsed["cached"])))
                     if not reuse: conn.close()
                 return timings
             finally:
@@ -57,7 +57,14 @@ def serve_load(d, workers, clients, reuse):
             batches=list(pool.map(lambda idx:client(idx,240//clients),range(clients)))
             elapsed=time.perf_counter()-start
         times=sorted(t for batch in batches for t in batch)
-        report("http",reuse=reuse,clients=clients,workers=workers,qps=round(len(times)/elapsed,2),p95_ms=round(times[int(.95*len(times))-1][0],2),mean_ms=round(statistics.mean(x[0] for x in times),3),mean_query_ms=round(statistics.mean(x[1] for x in times),3))
+        hits = sum(x[2] for x in times)
+        if not cache_mib:
+            assert hits == 0
+        report("http",reuse=reuse,clients=clients,workers=workers,cache_mib=cache_mib,
+               cache_hits=hits,requests=len(times),qps=round(len(times)/elapsed,2),
+               p95_ms=round(times[int(.95*len(times))-1][0],2),
+               mean_ms=round(statistics.mean(x[0] for x in times),3),
+               mean_query_ms=round(statistics.mean(x[1] for x in times),3))
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -75,6 +82,11 @@ def main(root):
     for reuse in [True,False]:
         for w,n in [(1,1),(1,4),(4,4)]:
             serve_load(d,w,n,reuse)
+    # Same eight recurring queries, same hardware and connections. Alternate
+    # cache settings so hot-response throughput stays separate from ranking.
+    for mib in (8, 0, 8, 0, 8):
+        for w,n in [(1,1),(4,4)]:
+            serve_load(d,w,n,True,mib)
 
 with tempfile.TemporaryDirectory() as d:
     main(Path(d))

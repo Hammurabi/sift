@@ -1,6 +1,9 @@
 //! Skim. A single SQLite writer commits the results of parallel public-web
 //! fetches. A job remains pending until commit; a restart may repeat a GET.
 //!
+//! Live workers share a bounded completion queue. Each origin owns at
+//! most one job until its response is handed back to the SQLite writer.
+//!
 //! New URLs receive a bounded priority head start of 0–30 minutes on the
 //! existing due-time index. Older work eventually outranks any new discovery.
 //! This never advances a retry, an existing recrawl deadline or an origin gate.
@@ -27,9 +30,9 @@ use std::{
     collections::{HashMap, HashSet},
     io::Read,
     net::{IpAddr, ToSocketAddrs},
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::{Host, Position, Url};
 
@@ -39,7 +42,7 @@ const MAX_XML: u64 = 8 * 1024 * 1024;
 const MAX_LINKS: usize = 512;
 const MAX_XML_LINKS: usize = 10_000;
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Clone, Debug)]
 pub struct Crawl {
     /// Public HTTP(S) seeds. With no seeds, resume the stored frontier.
     pub urls: Vec<String>,
@@ -138,8 +141,25 @@ fn millis() -> i64 {
 }
 
 #[derive(Default)]
+struct Gates {
+    deadlines: HashMap<String, i64>,
+    changed: HashSet<String>,
+    cleanup: i64,
+}
+
+impl Gates {
+    fn defer(&mut self, key: &str, until: i64) {
+        if self.deadlines.get(key).is_none_or(|&v| until > v) {
+            self.deadlines.insert(key.to_owned(), until);
+            self.changed.insert(key.to_owned());
+        }
+    }
+}
+
+#[derive(Default)]
 struct Network {
-    gates: Mutex<HashMap<String, i64>>,
+    gates: Mutex<Gates>,
+    stopping: AtomicBool,
     robots: Mutex<HashMap<String, (i64, Arc<robots::Rules>)>>,
     clients: Mutex<HashMap<(String, std::net::SocketAddr), Client>>,
 }
@@ -147,27 +167,26 @@ struct Network {
 impl Network {
     fn reserve(&self, origin: &str, peer: &str, delay: u64) -> Result<()> {
         loop {
+            ensure!(!self.stopping.load(Ordering::Relaxed), "stopping crawler");
             let wait = {
                 let mut map = self.gates.lock().unwrap();
                 let t = millis();
-                let next = map.get(origin).copied().unwrap_or(0)
-                    .max(map.get(peer).copied().unwrap_or(0));
+                let next = map.deadlines.get(origin).copied().unwrap_or(0)
+                    .max(map.deadlines.get(peer).copied().unwrap_or(0));
                 if next <= t {
-                    map.insert(origin.into(), t.saturating_add(delay.min(i64::MAX as u64) as i64));
-                    map.insert(peer.into(), t + 1000);
+                    map.defer(origin, t.saturating_add(delay.min(i64::MAX as u64) as i64));
+                    map.defer(peer, t + 1000);
                     return Ok(());
                 }
                 next - t
             };
             ensure!(wait <= 30_000, "host deferred");
-            thread::sleep(Duration::from_millis(wait as u64));
+            thread::sleep(Duration::from_millis(wait.min(250) as u64));
         }
     }
 
     fn defer(&self, key: &str, until: i64) {
-        let mut map = self.gates.lock().unwrap();
-        let value = map.entry(key.to_owned()).or_default();
-        *value = (*value).max(until);
+        self.gates.lock().unwrap().defer(key, until);
     }
 
     fn get(&self, u: &Url, cfg: &Crawl, delay: u64, job: Option<&Job>) -> Result<Response> {
@@ -480,6 +499,7 @@ impl Network {
 
 #[derive(Debug)]
 struct Job {
+    origin: String,
     url: String,
     depth: u16,
     hops: u8,
@@ -684,32 +704,61 @@ fn may_rotate(source: &str, depth: u16, step: i64, cfg: &Crawl) -> bool {
     step == 0 && (blake3::hash(source.as_bytes()).as_bytes()[0] & 15) == 0
 }
 
-fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
+// Continue beyond dense runs of gated or already active origins. Fetch
+// validators and document hashes only for URLs we can actually dispatch.
+const SCAN_ROWS: usize = 1024;
+type Cursor = (i64, i64, i64);
+
+fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
+              cursor: &mut Option<Cursor>, budget: usize) -> Result<Vec<Job>> {
+    let resuming = cursor.is_some();
+    let (due, depth, rowid) = cursor.unwrap_or((i64::MIN, 0, 0));
     let mut query = db.prepare_cached(
-        "SELECT q.url,q.depth,q.hops,q.failures,q.etag,q.modified,q.origin,
-             (SELECT d.digest FROM docs d WHERE d.url=q.url),q.refresh_step
-         FROM skim_queue q LEFT JOIN skim_gate h ON h.k=q.origin
-         WHERE q.due<=?1 AND coalesce(h.until_ms,0)<=?2
-         ORDER BY q.due,q.depth"
+        "SELECT q.due,q.depth,q.rowid,q.origin,h.until_ms
+         FROM skim_queue q INDEXED BY skim_due LEFT JOIN skim_gate h ON h.k=q.origin
+         WHERE (q.due,q.depth,q.rowid)>(?1,?2,?3) AND q.due<=?4
+         ORDER BY q.due,q.depth,q.rowid LIMIT ?5"
     )?;
-    let mut rows = query.query(params![now(), millis()])?;
+    let mut rows = query.query(params![due, depth, rowid, now(), budget as i64])?;
+    let mut details = db.prepare_cached(
+        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,d.digest,q.refresh_step
+         FROM skim_queue q LEFT JOIN docs d ON d.url=q.url WHERE q.rowid=?"
+    )?;
+    let t = millis();
     let mut origins = HashSet::new();
     let mut out = Vec::new();
+    let mut scanned = 0;
     while let Some(row) = rows.next()? {
-        if !origins.insert(row.get::<_, String>(6)?) { continue; }
-        // Re-fetch the full body after index eviction, even if the server
-        // still considers the last representation current.
-        let digest: Option<Vec<u8>> = row.get(7)?;
-        let exists = digest.is_some();
-        out.push(Job {
-            url: row.get(0)?, depth: row.get(1)?, hops: row.get(2)?, failures: row.get(3)?,
-            etag: if exists { row.get(4)? } else { None },
-            modified: if exists { row.get(5)? } else { None },
-            digest, refresh_step: row.get(8)?,
-        });
-        if out.len() >= n { break; }
+        scanned += 1;
+        let key: Cursor = (row.get(0)?, row.get(1)?, row.get(2)?);
+        *cursor = Some(key);
+        if row.get::<_, Option<i64>>(4)?.is_some_and(|until| until > t) { continue; }
+        let origin = row.get_ref(3)?.as_str()?;
+        if busy.contains(origin) || !origins.insert(origin.to_owned()) { continue; }
+        let job = details.query_row([key.2], |r| {
+            // After eviction the old HTTP validators no longer describe an
+            // indexed body. Force a fresh GET, even if the server has a copy.
+            let digest: Option<Vec<u8>> = r.get(5)?;
+            let exists = digest.is_some();
+            Ok(Job {
+                origin: origin.to_owned(), url: r.get(0)?, depth: row.get(1)?,
+                hops: r.get(1)?, failures: r.get(2)?,
+                etag: if exists { r.get(3)? } else { None },
+                modified: if exists { r.get(4)? } else { None },
+                digest, refresh_step: r.get(6)?,
+            })
+        })?;
+        out.push(job);
+        if out.len() == n { break; }
     }
+    // Keep a bookmark beyond a dense prefix. Resetting as soon as one
+    // origin is found would repeatedly scan the same thousands of rows.
+    if scanned < budget && (!resuming || out.len() < n) { *cursor = None; }
     Ok(out)
+}
+
+fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
+    ready_page(db, n, &HashSet::new(), &mut None, i64::MAX as usize)
 }
 
 fn restore_gates(db: &Connection) -> Result<Network> {
@@ -718,27 +767,50 @@ fn restore_gates(db: &Connection) -> Result<Network> {
     let mut stmt = db.prepare("SELECT k,until_ms FROM skim_gate")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        network.gates.get_mut().unwrap().insert(row.get(0)?, row.get(1)?);
+        network.gates.get_mut().unwrap().deadlines.insert(row.get(0)?, row.get(1)?);
     }
     Ok(network)
 }
 
-fn save_gates(net: &mut Network, db: &Connection) -> Result<()> {
-    let tx = db.unchecked_transaction()?;
+fn save_gates(net: &Network, db: &Connection) -> Result<()> {
+    // Snapshot just deadlines changed since the previous drain. A slow WAL
+    // writer must not hold up another worker's IP reservation.
     let t = millis();
-    tx.execute("DELETE FROM skim_gate WHERE until_ms<=?1", [t])?;
-    let gates = net.gates.get_mut().unwrap();
-    gates.retain(|_, until| *until > t);
+    let (cleanup, changed) = {
+        let mut gates = net.gates.lock().unwrap();
+        let cleanup = gates.cleanup <= t;
+        if cleanup {
+            gates.deadlines.retain(|_, until| *until > t);
+        }
+        let changed: Vec<_> = gates.changed.iter().filter_map(|k|
+            gates.deadlines.get(k).map(|&until| (k.clone(), until))).collect();
+        if cleanup {
+            let Gates { deadlines, changed, .. } = &mut *gates;
+            changed.retain(|k| deadlines.contains_key(k));
+        }
+        (cleanup, changed)
+    };
+    if !cleanup && changed.is_empty() { return Ok(()); }
+    let tx = db.unchecked_transaction()?;
+    if cleanup {
+        tx.execute("DELETE FROM skim_gate WHERE until_ms<=?1", [t])?;
+    }
     {
         let mut upsert = tx.prepare_cached(
             "INSERT INTO skim_gate VALUES (?1,?2) ON CONFLICT(k) DO UPDATE
              SET until_ms=excluded.until_ms WHERE excluded.until_ms > skim_gate.until_ms"
         )?;
-        for (k, until) in gates.iter() {
-            upsert.execute(params![k, until])?;
+        for (k, until) in &changed {
+            if *until > t { upsert.execute(params![k, until])?; }
         }
     }
     tx.commit()?;
+    let mut gates = net.gates.lock().unwrap();
+    if cleanup { gates.cleanup = t + 1000; }
+    for (key, until) in changed {
+        // A concurrent extension or failed transaction stays dirty.
+        if gates.deadlines.get(&key) == Some(&until) { gates.changed.remove(&key); }
+    }
     Ok(())
 }
 
@@ -753,12 +825,119 @@ fn validate(cfg: &Crawl) -> Result<()> {
     Ok(())
 }
 
+type Fetched = Result<(Change, Vec<String>)>;
+type Completion = (Job, Fetched);
+type Fetcher = dyn Fn(&Network, &Job, &Crawl) -> Fetched + Send + Sync;
+
+// The coordinator is the only owner of SQLite. Workers see owned jobs and
+// send results in completion order. The origin set is also a credit budget:
+// queued + fetching + completed but undrained jobs never exceed the limit.
+struct Pool {
+    settings: Arc<Crawl>,
+    fetcher: Arc<Fetcher>,
+    workers: usize,
+    submit: mpsc::SyncSender<Job>,
+    inbox: Arc<Mutex<mpsc::Receiver<Job>>>,
+    report: mpsc::SyncSender<Completion>,
+    results: mpsc::Receiver<Completion>,
+    pending: HashSet<String>,
+    cursor: Option<Cursor>,
+    advanced: usize,
+    probe: Instant,
+}
+
+impl Pool {
+    fn new(cfg: &Crawl) -> Self {
+        let (submit, inbox) = mpsc::sync_channel(cfg.workers);
+        let (report, results) = mpsc::sync_channel(cfg.workers);
+        Self {
+            settings: Arc::new(cfg.clone()), fetcher: Arc::new(fetch), workers: 0,
+            submit, inbox: Arc::new(Mutex::new(inbox)), report, results,
+            pending: HashSet::new(), cursor: None, advanced: 0, probe: Instant::now(),
+        }
+    }
+
+    fn grow(&mut self, net: &Arc<Network>, needed: usize) -> Result<()> {
+        // Grow lazily. An empty frontier creates no fetch threads, even if
+        // the configured ceiling is large.
+        while self.workers < needed {
+            let (net, cfg, fetcher) = (net.clone(), self.settings.clone(), self.fetcher.clone());
+            let (inbox, report) = (self.inbox.clone(), self.report.clone());
+            let name = format!("skim-{}", self.workers);
+            thread::Builder::new().name(name).spawn(move || loop {
+                // Release the inbox lock before the request. Receiver has
+                // one consumer at a time; network work remains independent.
+                let job = inbox.lock().unwrap().recv();
+                let Ok(job) = job else { break };
+                if net.stopping.load(Ordering::Relaxed) { break; }
+                let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                    fetcher(&net, &job, &cfg)))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("fetch worker panic")));
+                if report.send((job, fetched)).is_err() { break; }
+            })?;
+            self.workers += 1;
+        }
+        Ok(())
+    }
+
+    fn scanning(&self, limit: usize) -> bool {
+        self.cursor.is_some() && self.pending.len() < self.settings.workers.min(limit)
+    }
+
+    fn poll(&mut self, net: &Arc<Network>, db: &Connection, limit: usize) -> Result<Vec<Completion>> {
+        let slots = self.settings.workers.min(limit).saturating_sub(self.pending.len());
+        if slots > 0 && Instant::now() >= self.probe {
+            let jobs = ready_page(db, slots, &self.pending, &mut self.cursor, SCAN_ROWS)?;
+            // Periodically return to the head for newly inserted priorities
+            // and gates that have since opened.
+            self.advanced += jobs.len();
+            if self.advanced >= 64 { self.cursor = None; }
+            if self.cursor.is_none() { self.advanced = 0; }
+            if jobs.len() < slots && self.cursor.is_none() {
+                // Hold off on rescanning a sparse frontier while a slow
+                // request is outstanding. A completion wakes it sooner.
+                self.probe = Instant::now() + Duration::from_millis(500);
+            }
+            self.grow(net, self.pending.len() + jobs.len())?;
+            for job in jobs {
+                let origin = job.origin.clone();
+                self.submit.send(job).map_err(|_| anyhow::anyhow!("fetch pool closed"))?;
+                self.pending.insert(origin);
+            }
+        }
+        let scanning = self.scanning(limit);
+        let wait = Duration::from_millis(if scanning { 8 } else { 100 });
+        if self.pending.is_empty() {
+            if scanning { thread::sleep(wait); }
+            return Ok(Vec::new());
+        }
+        let first = match self.results.recv_timeout(wait) {
+            Ok(item) => item,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut done = vec![first];
+        done.extend(self.results.try_iter().take(limit.saturating_sub(1)));
+        for (job, _) in &done { self.pending.remove(&job.origin); }
+        self.probe = Instant::now();
+        Ok(done)
+    }
+}
+
 /// A persistent session owns its robots policies, address-pinned connection
 /// cache and host/IP gates. A crawler identity change requires a fresh session.
 pub struct Session {
-    net: Network,
-    user_agent: String,
+    net: Arc<Network>,
+    pool: Pool,
     dir: std::path::PathBuf,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Dropping the channels wakes idle workers. In-progress network
+        // reads can finish without holding SQLite open or sending new GETs.
+        self.net.stopping.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Session {
@@ -773,60 +952,68 @@ impl Session {
         ensure!(queue_len(&tx)? <= cfg.max_queue, "existing frontier exceeds max-queue");
         seed_urls(&tx, &cfg.urls, cfg.max_queue)?;
         tx.commit()?;
-        Ok(Self { net, user_agent: cfg.user_agent.clone(), dir: store.dir.clone() })
+        Ok(Self { net: Arc::new(net), pool: Pool::new(cfg), dir: store.dir.clone() })
     }
 
     /// Process ready work up to the current limit. The caller handles idle
     /// waiting, status reporting and scheduling the next iteration.
     pub fn step(&mut self, store: &mut Store, cfg: &Crawl) -> Result<serde_json::Value> {
         validate(cfg)?;
-        ensure!(self.user_agent == cfg.user_agent && self.dir == store.dir,
-            "crawler session changed identity or data directory");
-        process(&mut self.net, store, cfg, true)
+        let settings = &self.pool.settings;
+        ensure!(settings.user_agent == cfg.user_agent && settings.delay_ms == cfg.delay_ms
+                && settings.workers == cfg.workers && self.dir == store.dir,
+            "crawler session changed network settings or data directory");
+        process(&self.net, store, cfg, Some(&mut self.pool))
     }
 }
 
 /// Run one bounded foreground crawl. Brief gaps between origins are allowed
 /// here so a single-domain invocation can follow multiple pages.
 pub fn run(store: &mut Store, cfg: &Crawl) -> Result<serde_json::Value> {
-    let mut session = Session::new(store, cfg)?;
-    process(&mut session.net, store, cfg, false)
+    let session = Session::new(store, cfg)?;
+    process(&session.net, store, cfg, None)
 }
 
-fn process(net: &mut Network, store: &mut Store, cfg: &Crawl, continuous: bool)
+fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<&mut Pool>)
     -> Result<serde_json::Value>
 {
+    let continuous = pool.is_some();
     let (mut jobs, mut indexed, mut updated, mut duplicates, mut unchanged, mut removed, mut failed)
         = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut retired, mut refused) = (0usize, 0usize);
     let mut full = false;
     while jobs < cfg.limit && !full {
-        let batch = ready(&store.db, cfg.workers.min(cfg.limit - jobs))?;
-        if batch.is_empty() {
-            if continuous { break; }
-            let next: Option<i64> = store.db.query_row(
-                "SELECT min(h.until_ms) FROM skim_queue q JOIN skim_gate h ON h.k=q.origin
-                 WHERE q.due<=?1", [now()], |r| r.get(0),
-            )?;
-            let Some(until) = next else { break };
-            let wait = (until - millis()).max(1);
-            if wait > 30_000 { break; }
-            thread::sleep(Duration::from_millis(wait as u64));
-            continue;
-        }
-        let network: &Network = net;
-        let results = thread::scope(|scope| {
-            let handles: Vec<_> = batch.iter()
-                .map(|j| thread::Builder::new().spawn_scoped(scope, move || fetch(network, j, cfg)))
-                .collect();
-            handles.into_iter().map(|h| match h {
-                Ok(h) => h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("fetch panic"))),
-                Err(e) => Err(anyhow::anyhow!("worker unavailable: {e}")),
-            }).collect::<Vec<_>>()
-        });
+        let completed: Vec<Completion> = if let Some(live) = pool.as_deref_mut() {
+            let done = live.poll(net, &store.db, cfg.limit)?;
+            if done.is_empty() { break; }
+            done
+        } else {
+            let batch = ready(&store.db, cfg.workers.min(cfg.limit - jobs))?;
+            if batch.is_empty() {
+                let next: Option<i64> = store.db.query_row(
+                    "SELECT min(h.until_ms) FROM skim_queue q JOIN skim_gate h ON h.k=q.origin
+                     WHERE q.due<=?1", [now()], |r| r.get(0),
+                )?;
+                let Some(until) = next else { break };
+                let wait = (until - millis()).max(1);
+                if wait > 30_000 { break; }
+                thread::sleep(Duration::from_millis(wait as u64));
+                continue;
+            }
+            let results = thread::scope(|scope| {
+                let handles: Vec<_> = batch.iter()
+                    .map(|j| thread::Builder::new().spawn_scoped(scope, move || fetch(net, j, cfg)))
+                    .collect();
+                handles.into_iter().map(|h| match h {
+                    Ok(h) => h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("fetch panic"))),
+                    Err(e) => Err(anyhow::anyhow!("worker unavailable: {e}")),
+                }).collect::<Vec<_>>()
+            });
+            batch.into_iter().zip(results).collect()
+        };
         save_gates(net, &store.db)?;
-        jobs += batch.len();
-        for (j, result) in batch.into_iter().zip(results) {
+        jobs += completed.len();
+        for (j, result) in completed {
             let (change, maps) = match result {
                 Ok(result) => result,
                 Err(e) => {
@@ -935,10 +1122,14 @@ fn process(net: &mut Network, store: &mut Store, cfg: &Crawl, continuous: bool)
             }
             tx.commit()?;
         }
+        if continuous { break; }
     }
+    let in_flight = pool.as_ref().map_or(0, |p| p.pending.len());
+    let scanning = pool.as_ref().is_some_and(|p| p.scanning(cfg.limit));
     let scheduled = queue_len(&store.db)?;
     Ok(serde_json::json!({
-        "jobs": jobs, "indexed": indexed, "updated": updated, "duplicates": duplicates,
+        "jobs": jobs, "in_flight": in_flight, "scanning": scanning,
+        "indexed": indexed, "updated": updated, "duplicates": duplicates,
         "unchanged": unchanged, "removed": removed, "failed": failed, "full": full,
         "scheduled": scheduled, "queue_full": scheduled >= cfg.max_queue,
         "retired": retired, "refused": refused,
@@ -1125,6 +1316,87 @@ mod tests {
     }
 
     #[test]
+    fn fast_origins_commit_and_refill_before_a_slow_fetch_finishes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.workers = 2;
+        cfg.limit = 2;
+        cfg.urls = ["https://a.example/slow", "https://a.example/second",
+                    "https://b.example/fast", "https://c.example/refill"]
+            .map(str::to_owned).to_vec();
+        let mut session = Session::new(&mut s, &cfg)?;
+        s.db.execute("UPDATE skim_queue SET due=1", [])?;
+        let (release, blocked) = mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let called = calls.clone();
+        session.pool.fetcher = Arc::new(move |_, job, _| {
+            called.lock().unwrap().push(job.url.clone());
+            if job.url.ends_with("/slow") {
+                blocked.lock().unwrap().recv_timeout(Duration::from_secs(10))?;
+            }
+            let doc = Document {
+                url: job.url.clone(), text: format!("Article at {}", job.url),
+                ..Default::default()
+            };
+            Ok((Change::Page(Page { doc: Some(doc), links: vec![] }, None, None), vec![]))
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut indexed = 0;
+        while indexed < 2 && Instant::now() < deadline {
+            let step = session.step(&mut s, &cfg)?;
+            assert!(step["in_flight"].as_u64().unwrap() <= 2);
+            indexed += step["indexed"].as_u64().unwrap();
+        }
+        assert_eq!(indexed, 2);
+        assert_eq!(s.stats()?["documents"], 2);
+        assert_eq!(session.pool.workers, 2);
+        assert_eq!(session.pool.pending.len(), 1);
+        assert!(session.pool.pending.contains("https://a.example"));
+        // Another step while both URLs for a.example remain due must not
+        // dispatch the same job or that origin's second URL.
+        let step = session.step(&mut s, &cfg)?;
+        assert_eq!(step["in_flight"], 1);
+        assert_eq!(step["jobs"], 0);
+        release.send(())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while indexed < 4 && Instant::now() < deadline {
+            indexed += session.step(&mut s, &cfg)?["indexed"].as_u64().unwrap();
+        }
+        assert_eq!(indexed, 4);
+        assert!(session.pool.pending.is_empty());
+        let mut urls = calls.lock().unwrap().clone();
+        urls.sort();
+        assert_eq!(urls, ["https://a.example/second", "https://a.example/slow",
+                          "https://b.example/fast", "https://c.example/refill"]);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_resumes_after_dense_busy_tail_and_wraps_for_new_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Store::open(dir.path(), None)?;
+        let mut urls: Vec<_> = (0..6).map(|i| format!("https://busy.example/{i}")).collect();
+        urls.push("https://ready.example/".into());
+        seed_urls(&s.db, &urls, 100)?;
+        s.db.execute("UPDATE skim_queue SET due=1", [])?;
+        let busy = HashSet::from(["https://busy.example".to_owned()]);
+        let mut cursor = None;
+        for i in 1..=3 {
+            assert!(ready_page(&s.db, 2, &busy, &mut cursor, 2)?.is_empty());
+            assert_eq!(cursor, Some((1, 0, 2 * i)));
+        }
+        let tail = ready_page(&s.db, 2, &busy, &mut cursor, 2)?;
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].origin, "https://ready.example");
+        assert!(cursor.is_none());
+        assert_eq!(ready(&s.db, 1)?[0].url, urls[0]);
+        Ok(())
+    }
+
+    #[test]
     fn idle_steps_preserve_session_and_future_deadlines() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut s = Store::open(dir.path(), None)?;
@@ -1141,6 +1413,8 @@ mod tests {
         for _ in 0..3 {
             let status = session.step(&mut s, &cfg)?;
             assert_eq!(status["jobs"], 0);
+            assert_eq!(status["in_flight"], 0);
+            assert_eq!(session.pool.workers, 0);
             assert_eq!(status["scheduled"], 1);
             assert_eq!(status["queue_full"], false);
         }

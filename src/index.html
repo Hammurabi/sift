@@ -481,8 +481,12 @@ function renderStats(data) {
   if(crawl) {
     const dl=section('Live crawler',rt.running?crawl.state:'stopped');
     metric(dl,'Queued URLs',count(data.queue));
-    metric(dl,'Worker limit',count(crawl.workers));
+    metric(dl,'In flight · worker limit',count(rt.running?crawl.in_flight:0)+' · '+count(crawl.workers));
+    if(Number.isFinite(crawl.jobs_per_sec) && rt.running && ['idle','running'].includes(crawl.state)) {
+      metric(dl,'Jobs/s · new pages/s',crawl.jobs_per_sec.toFixed(2)+' · '+crawl.indexed_per_sec.toFixed(2));
+    }
     metric(dl,'Jobs · indexed · failed',count(crawl.jobs)+' · '+count(crawl.indexed)+' · '+count(crawl.failed));
+    if(crawl.duplicates!=null) metric(dl,'Duplicates · unchanged · removed',[crawl.duplicates,crawl.unchanged,crawl.removed].map(count).join(' · '));
     const ready=crawl.next_due && crawl.next_due<=rt.updated_at;
     metric(dl,'Next scheduled fetch',ready && rt.running?'Due now':stamp(crawl.next_due,'No deadline'));
   }
@@ -492,9 +496,21 @@ function renderStats(data) {
   if(!crawl && data.queue!=null) metric(dl,'Queued URLs',count(data.queue));
   if(data.blocked!=null) metric(dl,'Blocked URLs',count(data.blocked));
   if(data.evictions!=null) metric(dl,'Evictions',count(data.evictions));
+  if(data.database_used_bytes && data.documents) metric(dl,'Live bytes per page',size(data.database_used_bytes/data.documents));
   if(data.bytes!=null) {
     metric(dl,'Disk usage',size(data.bytes)+(data.budget_bytes?' / '+size(data.budget_bytes):''));
     bar(dl,'Storage budget used',data.bytes,data.budget_bytes,data.bytes>=.90*data.budget_bytes);
+  }
+  const cache=data.query_cache;
+  if(cache) {
+    const dl=section('Search cache',cache.limit_bytes?'':'disabled');
+    if(cache.limit_bytes) {
+      const n=cache.hits+cache.misses;
+      metric(dl,'Hit rate',n?(100*cache.hits/n).toFixed(1)+'%':'No eligible searches');
+      metric(dl,'Hits · misses · bypasses',[cache.hits,cache.misses,cache.bypasses].map(count).join(' · '));
+      metric(dl,'Cache usage',size(cache.bytes)+' / '+size(cache.limit_bytes));
+      bar(dl,'Search cache budget used',cache.bytes,cache.limit_bytes);
+    }
   }
   if(rt) {
     const dl=section('Maintenance');
@@ -933,7 +949,7 @@ async function run() {
       }
       return;
     }
-    summary.textContent=(rows.length===1?'Result '+(offset+1):'Results '+(offset+1)+'–'+(offset+rows.length))+' · '+elapsed+' ms';
+    summary.textContent=(rows.length===1?'Result '+(offset+1):'Results '+(offset+1)+'–'+(offset+rows.length))+' · '+elapsed+' ms'+(data.cached?' · Cached':'');
     const terms=new Set(q.replace(/(^|\s)-?\w+:\S+|(^|\s)-\S+|\b(?:OR|AND|NOT)\b/g,' ').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)||[]);
     rows.forEach((hit,i)=>hits.append(result(hit,offset+i+1,terms)));
     $('copyAll').hidden=false;

@@ -1,11 +1,12 @@
 //! Read-only search with loopback defaults and explicit private-network access. Each worker has its own read connection.
 //! HTTP is deliberately separate from administration and crawl scheduling.
 use crate::{
+    cache::{Cache, Metrics},
     query::{self, Search},
     store::Store,
 };
 use anyhow::{anyhow, ensure, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{io::Write, net::{IpAddr, SocketAddr}, path::Path, sync::Arc, thread};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -38,7 +39,7 @@ fn send(req: Request, status: u16, content_type: &str, body: String) {
     }
 }
 
-fn route(store: &Store, req: &mut Request, path: &str, params: &str) -> Result<Value> {
+fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params: &str) -> Result<String> {
     let mut s = Search::default();
     if req.method() == &Method::Post {
         ensure!(
@@ -70,19 +71,32 @@ fn route(store: &Store, req: &mut Request, path: &str, params: &str) -> Result<V
             }
         }
     }
-    match path {
-        "/api/stats" => store.stats(),
-        "/api/suggest" => Ok(
-            json!({"suggestions":query::suggest(&store.db,&s.q,if s.limit==0 {8}else{s.limit})?}),
-        ),
-        "/health" => Ok(json!({"ok":true})),
-        _ => query::search(&store.db, &s),
-    }
+    let result = match path {
+        "/api/stats" => {
+            let mut stats = store.stats()?;
+            stats["query_cache"] = cache.stats();
+            stats
+        }
+        "/api/suggest" => json!({
+            "suggestions":query::suggest(&store.db, &s.q, if s.limit == 0 { 8 } else { s.limit })?
+        }),
+        "/health" => json!({"ok":true}),
+        _ => {
+            let bypass = req.headers().iter().any(|h| h.field.equiv("Cache-Control")
+                && h.value.as_str().split(',').any(|v| {
+                    let v = v.trim();
+                    v.eq_ignore_ascii_case("no-cache") || v.eq_ignore_ascii_case("no-store")
+                        || v.eq_ignore_ascii_case("max-age=0")
+                }));
+            return cache.search(&store.db, &s, bypass);
+        }
+    };
+    Ok(result.to_string())
 }
 
 /// Direct installs bind a single private address. A bridged container has
 /// a separate published endpoint, which must be named explicitly.
-#[derive(clap::Args, Debug, Clone, Copy, Default)]
+#[derive(clap::Args, Debug, Clone, Copy)]
 pub struct Access {
     /// Enable trusted LAN access. Requires a private --bind IP or a container mapping.
     #[arg(long, global = true)]
@@ -90,6 +104,15 @@ pub struct Access {
     /// Container only. Exact published loopback or private IPv4 endpoint.
     #[arg(long, global = true, value_name = "IP:PORT", requires = "lan")]
     pub allow_host: Option<SocketAddr>,
+    /// Total memory budget for HTTP result caching across all query workers. 0 disables it.
+    #[arg(long, global = true, default_value_t = 8, value_parser = clap::value_parser!(u32).range(0..=256))]
+    pub query_cache_mib: u32,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self { lan: false, allow_host: None, query_cache_mib: 8 }
+    }
 }
 
 fn private(ip: IpAddr) -> bool {
@@ -185,7 +208,7 @@ impl Policy {
     }
 }
 
-fn handle(store: &Store, mut req: Request, policy: &Policy) {
+fn handle(store: &Store, cache: &mut Cache, mut req: Request, policy: &Policy) {
     const JSON: &str = "application/json; charset=utf-8";
     if !policy.allows(&req) {
         return send(req, 403, JSON, json!({"error":"untrusted peer, host or origin"}).to_string());
@@ -222,8 +245,8 @@ fn handle(store: &Store, mut req: Request, policy: &Policy) {
             json!({"error":"method not allowed"}).to_string(),
         );
     }
-    match route(store, &mut req, path, params) {
-        Ok(value) => send(req, 200, JSON, value.to_string()),
+    match route(store, cache, &mut req, path, params) {
+        Ok(value) => send(req, 200, JSON, value),
         Err(err) => send(req, 400, JSON, json!({"error":err.to_string()}).to_string()),
     }
 }
@@ -257,13 +280,15 @@ pub fn listen_with_access(
     if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
         eprintln!("LAN search has no login or TLS. Use a trusted network only.");
     }
+    let metrics = Metrics::new(access.query_cache_mib.min(256));
     let mut joins = Vec::new();
     for store in readers {
         let server = server.clone();
         let policy = policy.clone();
+        let mut cache = Cache::new(metrics.clone(), workers);
         joins.push(thread::spawn(move || {
             for request in server.incoming_requests() {
-                handle(&store, request, &policy);
+                handle(&store, &mut cache, request, &policy);
             }
         }));
     }
@@ -278,7 +303,7 @@ mod tests {
     fn private_bind_requires_opt_in_and_ignores_other_hosts() -> Result<()> {
         let addr = "192.168.1.20:8787".parse()?;
         assert!(Access::default().validate(addr).is_err());
-        let access = Access { lan: true, allow_host: None };
+        let access = Access { lan: true, ..Access::default() };
         let p = Policy::new(addr, access)?;
         let peer = "10.10.0.4".parse()?;
         let host = "192.168.1.20:8787";
@@ -294,7 +319,7 @@ mod tests {
 
     #[test]
     fn mapped_port_and_container_health_are_distinct() -> Result<()> {
-        let access = Access { lan: true, allow_host: Some("172.16.0.3:80".parse()?) };
+        let access = Access { lan: true, allow_host: Some("172.16.0.3:80".parse()?), ..Access::default() };
         let p = Policy::new("0.0.0.0:8787".parse()?, access)?;
         let peer = "172.31.0.8".parse()?;
         assert!(p.accepts(peer, "172.16.0.3", Some("http://172.16.0.3")));

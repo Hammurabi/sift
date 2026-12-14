@@ -4,6 +4,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -103,17 +104,68 @@ fn prefix(text: &str, bytes: usize) -> &str {
 
 fn clean(text: &str, limit: usize) -> String {
     let text = prefix(text, limit);
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('\0', " ")
+    let mut result = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(word);
+    }
+    if result.as_bytes().contains(&0) {
+        result = result.replace('\0', " ");
+    }
+    result
+}
+
+// Reuse only the codec workspace. Frames remain independent, including
+// across stores on the same thread. A failed call drops its codec.
+thread_local! {
+    static ENCODER: Cell<Option<zstd::bulk::Compressor<'static>>> = const { Cell::new(None) };
+    static DECODER: Cell<Option<zstd::bulk::Decompressor<'static>>> = const { Cell::new(None) };
+}
+
+fn pack(text: &str) -> Result<Vec<u8>> {
+    ENCODER.with(|slot| {
+        let mut encoder = match slot.take() {
+            Some(codec) => codec,
+            None => zstd::bulk::Compressor::new(3)?,
+        };
+        let packed = encoder.compress(text.as_bytes())?;
+        slot.set(Some(encoder));
+        Ok(packed)
+    })
 }
 
 pub fn unpack(bytes: &[u8]) -> Result<String> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
-    Ok(String::from_utf8(zstd::bulk::decompress(bytes, MAX_TEXT)?)?)
+    // SIFT's bulk frames carry their exact output size. Check it before
+    // allocation instead of reserving 2 MiB for a 240-byte snippet.
+    let capacity = match zstd::zstd_safe::get_frame_content_size(bytes) {
+        Ok(Some(n)) => {
+            ensure!(n <= MAX_TEXT as u64, "oversized compressed body");
+            n as usize
+        }
+        Ok(None) => MAX_TEXT,
+        Err(_) => anyhow::bail!("invalid compressed body"),
+    };
+    DECODER.with(|slot| {
+        let mut decoder = match slot.take() {
+            Some(codec) => codec,
+            None => zstd::bulk::Decompressor::new()?,
+        };
+        let decoded = match decoder.decompress(bytes, capacity) {
+            // The header describes only the first frame of a concatenated
+            // stream. Keep the original upper bound for that uncommon case.
+            Err(_) if capacity < MAX_TEXT && zstd::zstd_safe::find_frame_compressed_size(bytes)
+                .is_ok_and(|n| n < bytes.len()) => decoder.decompress(bytes, MAX_TEXT)?,
+            result => result?,
+        };
+        let text = String::from_utf8(decoded)?;
+        slot.set(Some(decoder));
+        Ok(text)
+    })
 }
 
 pub struct Store {
@@ -127,12 +179,12 @@ fn pragma(db: &Connection, name: &str) -> Result<u64> {
 }
 
 fn used(db: &Connection) -> Result<u64> {
-    Ok(db.query_row(
+    // Cache the compiled statement, never a byte count. Each execution
+    // observes changes since the previous document in the transaction.
+    Ok(db.prepare_cached(
         "SELECT (page_count - freelist_count) * page_size
         FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",
-        [],
-        |row| row.get::<_, i64>(0),
-    )?.try_into()?)
+    )?.query_row([], |row| row.get::<_, i64>(0))?.try_into()?)
 }
 
 pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
@@ -361,6 +413,7 @@ impl Store {
             }
         }
         // Keep all network requests outside the SQLite write transaction.
+        let embed = std::env::var_os("SIFT_EMBED_URL").is_some();
         for d in &mut docs {
             d.url = canonical_url(&d.url)?;
             ensure!(
@@ -388,7 +441,7 @@ impl Store {
                 d.timestamp = now();
             }
             if d.embedding.is_none()
-                && std::env::var_os("SIFT_EMBED_URL").is_some()
+                && embed
                 && !blocked(&self.db, &d.url)?
                 && (source == Source::Live || !withdrawal(&self.db, &d.url, Marker::Check)?)
                 && !self
@@ -555,11 +608,9 @@ fn withdrawal(db: &Connection, url: &str, action: Marker) -> Result<bool> {
 }
 
 fn purge(db: &Connection, url: &str) -> Result<bool> {
-    db.execute(
-        "DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE url=?)",
-        [url],
-    )?;
-    Ok(db.execute("DELETE FROM docs WHERE url=?", [url])? != 0)
+    db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE url=?)")?
+        .execute([url])?;
+    Ok(db.prepare_cached("DELETE FROM docs WHERE url=?")?.execute([url])? != 0)
 }
 
 // A capture time alone must not invalidate every term position or graph edge.
@@ -644,9 +695,8 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         return Ok(Outcome::Blocked);
     }
     let old: Option<(i64, i64, i64)> = db
-        .query_row("SELECT id,timestamp,size FROM docs WHERE url=?", [&d.url], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .prepare_cached("SELECT id,timestamp,size FROM docs WHERE url=?")?
+        .query_row([&d.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     if old.is_some_and(|(_, t, _)| t > d.timestamp) {
         return Ok(Outcome::Duplicate);
@@ -656,7 +706,8 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         if db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND signature=?")?
             .exists(params![id, &stamp[..]])? {
             if ts != d.timestamp {
-                db.execute("UPDATE docs SET timestamp=? WHERE id=?", params![d.timestamp,id])?;
+                db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
+                    .execute(params![d.timestamp,id])?;
             }
             return Ok(Outcome::Updated);
         }
@@ -668,11 +719,8 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     }
     let digest = hash.finalize();
     let other: Option<i64> = db
-        .query_row(
-            "SELECT id FROM docs WHERE digest=?",
-            [digest.as_bytes().as_slice()],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM docs WHERE digest=?")?
+        .query_row([digest.as_bytes().as_slice()], |r| r.get(0))
         .optional()?;
     if let Some(id) = other {
         if old.map(|r| r.0) != Some(id) {
@@ -699,11 +747,9 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
             }
         }
     };
-    let packed = zstd::bulk::compress(kept.as_bytes(), 3)?;
-    let host = Url::parse(&d.url)?
-        .host_str()
-        .context("invalid host")?
-        .to_owned();
+    let packed = pack(kept)?;
+    let parsed = Url::parse(&d.url)?;
+    let host = parsed.host_str().context("invalid host")?;
     let size = packed.len()
         + d.url.len()
         + d.title.len()
@@ -717,14 +763,14 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     if old.is_some() {
         purge(db, &d.url)?;
     }
-    db.execute("INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
-         digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
+    db.prepare_cached(
+        "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )?.execute(params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
+        digest.as_bytes().as_slice(),"",size as i64,(d.quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
     let id = db.last_insert_rowid();
-    db.execute(
-        "INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)",
-        params![id, d.title, d.text, d.url],
-    )?;
+    db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
+        .execute(params![id, d.title, d.text, d.url])?;
     crate::ranking::record(db, id, &d)?;
     if let Some(v) = d.embedding {
         crate::vector::index(db, id, &v)?;
@@ -749,6 +795,118 @@ mod tests {
             quality,
             ..Document::default()
         }
+    }
+
+    #[test]
+    fn reused_codecs_read_old_frames_and_write_standalone_frames() -> Result<()> {
+        let exact_limit = "x".repeat(MAX_TEXT);
+        for input in ["短句", "عن الطاقة الشمسية", &exact_limit, "short again"] {
+            let old = zstd::bulk::compress(input.as_bytes(), 3)?;
+            let new = pack(input)?;
+            assert_eq!(unpack(&old)?, input);
+            assert_eq!(unpack(&new)?, input);
+            assert_eq!(zstd::bulk::decompress(&new, MAX_TEXT)?, input.as_bytes());
+        }
+        let compact = unpack(&pack("small")?)?;
+        assert!(compact.capacity() < 1024);
+        assert_eq!(unpack(&[])?, "");
+        let mut combined = pack("one ")?;
+        combined.extend(pack("two")?);
+        assert_eq!(unpack(&combined)?, "one two");
+        assert_eq!(unpack(&zstd::stream::encode_all(&b"unknown size"[..], 3)?)?, "unknown size");
+        Ok(())
+    }
+
+    #[test]
+    fn unpack_rejects_corruption_and_expansion_then_recovers() -> Result<()> {
+        let good = pack("intact")?;
+        let oversized = vec![b'x'; MAX_TEXT + 1];
+        for bad in [
+            b"invalid".to_vec(),
+            good[..good.len() - 1].to_vec(),
+            zstd::bulk::compress(&[0xff], 3)?,
+            zstd::bulk::compress(&oversized, 3)?,
+            zstd::stream::encode_all(&oversized[..], 3)?,
+        ] {
+            assert!(unpack(&bad).is_err());
+            assert_eq!(unpack(&good)?, "intact");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_usage_query_tracks_transaction_growth_and_rollback() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute("CREATE TABLE sizes(body BLOB)", [])?;
+        let before = used(&db)?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO sizes VALUES(zeroblob(131072))", [])?;
+        assert!(used(&tx)? > before);
+        tx.rollback()?;
+        assert_eq!(used(&db)?, before);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "diagnostic release benchmark, no timing threshold"]
+    fn benchmark_storage_hot_path() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+        let samples: Vec<_> = (0..128).map(|i| {
+            let mut s = String::new();
+            let len = [240, 1024, 1536, 4096][i % 4];
+            for j in 0.. {
+                s.push_str(&format!("solar-{} energy {} ", (i + j * 13) % 617, j));
+                if s.len() >= len { break; }
+            }
+            s.truncate(len);
+            s
+        }).collect();
+        let frames = samples.iter().map(|s| pack(s)).collect::<Result<Vec<_>>>()?;
+        let db = Connection::open_in_memory()?;
+        db.execute("CREATE TABLE sizes(body BLOB)", [])?;
+        let mut times = [[Duration::ZERO; 3]; 2];
+        const N: usize = 2048;
+        const ROUNDS: usize = 4;
+        for round in 0..ROUNDS {
+            for idx in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                for text in samples.iter().cycle().take(N) {
+                    black_box(if idx == 0 {
+                        zstd::bulk::compress(black_box(text.as_bytes()), 3)?
+                    } else {
+                        pack(black_box(text))?
+                    });
+                }
+                times[idx][0] += start.elapsed();
+                let start = Instant::now();
+                for frame in frames.iter().cycle().take(N) {
+                    black_box(if idx == 0 {
+                        String::from_utf8(zstd::bulk::decompress(black_box(frame), MAX_TEXT)?)?
+                    } else {
+                        unpack(black_box(frame))?
+                    });
+                }
+                times[idx][1] += start.elapsed();
+                let start = Instant::now();
+                for _ in 0..N {
+                    black_box(if idx == 0 {
+                        db.query_row(
+                            "SELECT (page_count - freelist_count) * page_size
+                             FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",
+                            [], |r| r.get::<_, u64>(0),
+                        )?
+                    } else {
+                        used(&db)?
+                    });
+                }
+                times[idx][2] += start.elapsed();
+            }
+        }
+        for (label, times) in ["one-shot", "reused"].iter().zip(times) {
+            let [pack, unpack, usage] = times.map(|t| (N * ROUNDS) as f64 / t.as_secs_f64());
+            println!("STORAGE {label} pack/s={pack:.0} unpack/s={unpack:.0} size-checks/s={usage:.0}");
+        }
+        Ok(())
     }
 
     #[test]
