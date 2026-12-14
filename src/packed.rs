@@ -103,7 +103,7 @@ impl Map {
             "SELECT slots,lo,hi,tokens,data FROM packed_segments JOIN packed_maps USING(seg) WHERE seg=?")?;
         let mut rows = stmt.query([seg])?;
         let row = rows.next()?.context("missing segment map")?;
-        let mut map = Self::unpack(row.get_ref(4)?.as_blob()?,row.get(0)?)?;
+        let mut map = Self::unpack(row.get_ref(4)?.as_blob()?,row.get::<_,u32>(0)? as usize)?;
         ensure!(map.ids[0]==row.get::<_,i64>(1)? && map.ids.last()==Some(&row.get(2)?)
             && map.total() == row.get::<_,i64>(3)? as u64 && map.total() <= MAX_TOKENS, "invalid segment bounds");
         let mut stale = db.prepare_cached("SELECT doc FROM packed_dead WHERE seg=?")?;
@@ -337,7 +337,7 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
         let mut rows=q.query([])?;
         let mut prev:Option<(i64,usize,u64)>=None;
         while let Some(row)=rows.next()? {
-            let (seg,n,t):(i64,usize,u64)=(row.get(0)?,row.get(1)?,row.get::<_,i64>(2)? as u64);
+            let (seg,n,t):(i64,usize,u64)=(row.get(0)?,row.get::<_,u32>(1)? as usize,row.get::<_,i64>(2)? as u64);
             if let Some((p,m,u))=prev {
                 if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && (force || m.max(n)<=m.min(n)*3) {
                     selected.extend([p,seg]);
@@ -490,8 +490,19 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let (mut total,mut tokens)=(0u64,0u64);
     let mut cost=0usize;
     let mut replay=false;
-    let evaluate=|seg:i64,m:&Map| matcher::evaluate(atoms,expr,&m.lengths,
-            |term,prefix|read_list(db,seg,m,term,prefix));
+    let evaluate=|seg:i64,m:&Map| matcher::evaluate_with(atoms,expr,&m.lengths,
+            |term,prefix|read_list(db,seg,m,term,prefix),
+            |atom| {
+                if seg==0 { return Ok(None); }
+                let mut rows=Vec::new();
+                lexicon::lookup(db,seg,&atom.terms[0],false,|_,df,data| {
+                    rows=posting::frequencies(data,m.ids.len(),atom.field)?;
+                    ensure!(atom.field.is_some() || rows.len()==df as usize, "posting count mismatch");
+                    rows.retain(|&(d,_)| m.lengths[d as usize]!=0);
+                    Ok(false)
+                })?;
+                Ok(Some(rows))
+            });
     visit_maps(db,|seg,m|{
         total+=m.lengths.iter().filter(|&&n|n!=0).count() as u64;
         tokens+=m.total();

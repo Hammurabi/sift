@@ -31,6 +31,9 @@ jobs:
       - name: Measure integer compression
         if: runner.os == 'Linux'
         run: cargo test --locked --release --lib measure_posting_codec -- --ignored --nocapture
+      - name: Measure vector selection
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release --lib measure_vector_geometry -- --ignored --nocapture
       - name: Verify UI and API over loopback
         run: python -I tests/http.py ${{ matrix.binary }}
       - name: Check query cache isolation, invalidation and opt-out

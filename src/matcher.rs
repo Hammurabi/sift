@@ -171,11 +171,24 @@ fn select(expr: &Expr, terms: &[Rc<Frequencies>], words: usize, score: bool) -> 
     Ok(out)
 }
 
-pub(crate) fn evaluate(atoms: &[Atom], expr: &Expr, lengths: &[u32],
-                       mut loader: impl FnMut(&str, bool) -> Result<Vec<Posting>>) -> Result<Evaluation> {
+#[cfg(test)]
+fn evaluate(atoms: &[Atom], expr: &Expr, lengths: &[u32],
+            loader: impl FnMut(&str, bool) -> Result<Vec<Posting>>) -> Result<Evaluation> {
+    evaluate_with(atoms, expr, lengths, loader, |_| Ok(None))
+}
+
+pub(crate) fn evaluate_with(atoms: &[Atom], expr: &Expr, lengths: &[u32],
+                       mut loader: impl FnMut(&str, bool) -> Result<Vec<Posting>>,
+                       mut fast: impl FnMut(&Atom) -> Result<Option<Frequencies>>) -> Result<Evaluation> {
+    let mut load = |atom: &Atom| -> Result<Frequencies> {
+        if atom.terms.len() == 1 && !atom.prefix {
+            if let Some(rows) = fast(atom)? { return Ok(rows); }
+        }
+        frequencies(atom, lengths, &mut loader)
+    };
     ensure!(atoms.len() <= 64, "too many search atoms");
     if atoms.len() == 1 && matches!(expr, Expr::Atom(0)) {
-        let rows = frequencies(&atoms[0], lengths, &mut loader)?;
+        let rows = load(&atoms[0])?;
         let df = vec![rows.len() as u32];
         let hits = rows.into_iter().map(|(doc, tf)| Match {
             doc, frequencies: vec![(0, tf)],
@@ -188,7 +201,7 @@ pub(crate) fn evaluate(atoms: &[Atom], expr: &Expr, lengths: &[u32],
         let rows = if let Some(j) = atoms[..i].iter().position(|a| a == atom) {
             terms[j].clone()
         } else {
-            Rc::new(frequencies(atom, lengths, &mut loader)?)
+            Rc::new(load(atom)?)
         };
         terms.push(rows);
     }

@@ -213,6 +213,17 @@ fn probes(q: &[f64], width: usize) -> Vec<u32> {
     masks
 }
 
+fn top_hits(mut hits: Vec<(i64, f64)>, limit: usize) -> Vec<(i64, f64)> {
+    let order = |a: &(i64, f64), b: &(i64, f64)| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0));
+    // The ID tie-breaker must participate in partitioning as well as sorting.
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit, order);
+        hits.truncate(limit);
+    }
+    hits.sort_unstable_by(order);
+    hits
+}
+
 /// Approximate above FULL_SCAN. Bounds work even for heavily skewed buckets,
 /// at the cost of potentially missing neighbors. Results use score descending,
 /// then document ID ascending. A missing vector index yields no candidates.
@@ -223,6 +234,16 @@ pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)
         return Ok(Vec::new());
     }
     let tables = score_table(&x);
+    if count <= FULL_SCAN {
+        // The primary key guarantees uniqueness. Only LSH probes can overlap.
+        let mut hits = Vec::with_capacity(count as usize);
+        let mut stmt = db.prepare_cached("SELECT id,code FROM vector_codes LIMIT 4096")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            hits.push((row.get(0)?, score(&tables, row.get_ref(1)?.as_blob()?)?));
+        }
+        return Ok(top_hits(hits, limit));
+    }
     let mut scores = HashMap::<i64, f64>::new();
     let mut consume = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
         while let Some(row) = rows.next()? {
@@ -234,39 +255,31 @@ pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)
         }
         Ok(())
     };
-    if count <= FULL_SCAN {
-        let mut stmt = db.prepare("SELECT id,code FROM vector_codes LIMIT 4096")?;
-        consume(stmt.query([])?)?;
-    } else {
-        // Aim for about 32 rows per probed key under uniform signs. Alternate
-        // traversal directions across bands to avoid always favoring old IDs.
-        let width = ((count as f64 / 32.0).log2().ceil() as usize).clamp(8, 24);
-        let packed = pack(&x);
-        for band in 0..BANDS {
-            let i = band * 3;
-            let key = u32::from_be_bytes([0, packed[i], packed[i + 1], packed[i + 2]]);
-            let order = if band % 2 == 0 { "ASC" } else { "DESC" };
-            let expr = format!("substr(code,{},3)", i + 1);
-            let mut stmt = db.prepare_cached(&format!(
-                "SELECT id,code FROM vector_codes INDEXED BY vector_band_{band}
-                 WHERE {expr} BETWEEN ?1 AND ?2
-                 ORDER BY {expr} {order},id {order} LIMIT {BUCKET_CAP}"
-            ))?;
-            // Also inspect the precise bucket when the coarser range overflows.
-            for mask in probes(&x[i * 8..], width) {
-                let (lo, hi) = prefix_range(key ^ mask, width);
-                consume(stmt.query(params![&lo[..], &hi[..]])?)?;
-            }
-            if width < 24 {
-                let (lo, hi) = prefix_range(key, 24);
-                consume(stmt.query(params![&lo[..], &hi[..]])?)?;
-            }
+    // Aim for about 32 rows per probed key under uniform signs. Alternate
+    // traversal directions across bands to avoid always favoring old IDs.
+    let width = ((count as f64 / 32.0).log2().ceil() as usize).clamp(8, 24);
+    let packed = pack(&x);
+    for band in 0..BANDS {
+        let i = band * 3;
+        let key = u32::from_be_bytes([0, packed[i], packed[i + 1], packed[i + 2]]);
+        let order = if band % 2 == 0 { "ASC" } else { "DESC" };
+        let expr = format!("substr(code,{},3)", i + 1);
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT id,code FROM vector_codes INDEXED BY vector_band_{band}
+             WHERE {expr} BETWEEN ?1 AND ?2
+             ORDER BY {expr} {order},id {order} LIMIT {BUCKET_CAP}"
+        ))?;
+        // Also inspect the precise bucket when the coarser range overflows.
+        for mask in probes(&x[i * 8..], width) {
+            let (lo, hi) = prefix_range(key ^ mask, width);
+            consume(stmt.query(params![&lo[..], &hi[..]])?)?;
+        }
+        if width < 24 {
+            let (lo, hi) = prefix_range(key, 24);
+            consume(stmt.query(params![&lo[..], &hi[..]])?)?;
         }
     }
-    let mut hits: Vec<_> = scores.into_iter().collect();
-    hits.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    hits.truncate(limit);
-    Ok(hits)
+    Ok(top_hits(scores.into_iter().collect(), limit))
 }
 
 // Only process configuration can select a destination. Never use a URL from
@@ -450,6 +463,79 @@ mod tests {
     }
 
     #[test]
+    fn partial_selection_matches_full_sort_with_ties() {
+        let hits: Vec<_> = (1i64..=4096).rev().map(|i| (i, (i % 7) as f64)).collect();
+        let mut expected = hits.clone();
+        expected.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for k in [0, 1, 10, 30, 512, 4095, 4096, 8192] {
+            assert_eq!(top_hits(hits.clone(), k), expected[..k.min(hits.len())]);
+        }
+    }
+
+    fn original_scan(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)>> {
+        let x = rotate(v)?;
+        population(db, &model_for_db()?, v.len())?;
+        let tables = score_table(&x);
+        let mut scores = HashMap::<i64, f64>::new();
+        let mut stmt = db.prepare("SELECT id,code FROM vector_codes LIMIT 4096")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, i64>(0)?;
+            if let std::collections::hash_map::Entry::Vacant(entry) = scores.entry(id) {
+                entry.insert(score(&tables, row.get_ref(1)?.as_blob()?)?);
+            }
+        }
+        let mut hits: Vec<_> = scores.into_iter().collect();
+        hits.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    #[test]
+    #[ignore = "release diagnostic for synthetic in-memory SQLite vector retrieval"]
+    fn measure_vector_geometry() -> Result<()> {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for dim in [256, 512] {
+            let db = db()?;
+            let query = vec![1.0; dim];
+            index(&db, 1, &query)?;
+            let mut seed = 13u64;
+            db.execute_batch(
+                "WITH RECURSIVE ids(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM ids WHERE i<4096)
+                 INSERT INTO docs SELECT i FROM ids;",
+            )?;
+            let mut stmt = db.prepare("INSERT INTO vector_codes VALUES(?1,?2)")?;
+            let mut code = vec![0u8; dim / 8];
+            for id in 2..=FULL_SCAN {
+                for byte in &mut code {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    *byte = (seed >> 56) as u8;
+                }
+                stmt.execute(params![id, code])?;
+            }
+            drop(stmt);
+            assert_eq!(original_scan(&db, &query, 30)?, search(&db, &query, 30)?);
+            let mut elapsed = [Duration::ZERO; 2];
+            for round in 0usize..128 {
+                for mode in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    let scan = if mode == 0 { original_scan } else { search };
+                    black_box(scan(&db, &query, 30)?);
+                    elapsed[mode] += start.elapsed();
+                }
+            }
+            println!(
+                "GEOMETRY dim={dim} rows={FULL_SCAN} k=30 rounds=128 old_qps={:.1} new_qps={:.1}",
+                128.0 / elapsed[0].as_secs_f64(),
+                128.0 / elapsed[1].as_secs_f64()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rotation_and_asymmetric_scores() -> Result<()> {
         for n in [256usize, 512] {
             let mut impulse = vec![0.0; n];
@@ -493,6 +579,7 @@ mod tests {
         assert_eq!(search(&db, &positive, 1)?[0].0, 2);
         index(&db, 1, &positive)?;
         let hits = search(&db, &positive, 3)?;
+        assert_eq!(hits, original_scan(&db, &positive, 3)?);
         assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(population(&db, &model_for_db()?, 256)?, Some(2));
         assert!(index(&db, 3, &[1.0; 512]).is_err());
@@ -542,7 +629,7 @@ mod tests {
         assert!(endpoint("http://example.org/rerank").is_err());
         assert!(endpoint("https://user:secret@example.org/rerank").is_err());
         assert!(endpoint("file:///tmp/model.json").is_err());
-        assert_eq!(clip("Aλx", 2), "A");
+        assert_eq!(clip("A?x", 2), "A");
         let reply: RerankResponse = serde_json::from_value(json!({
             "results": [{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]
         }))?;

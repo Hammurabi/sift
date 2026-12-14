@@ -88,6 +88,27 @@ impl Reader<'_> {
         Ok(value)
     }
 
+    // A common case on exact-term queries is a single fixed-width offset.
+    // Larger runs may span many words. Seek straight to their last byte.
+    #[inline]
+    fn skip(&mut self, width: u32) -> Result<()> {
+        if width <= self.bits {
+            self.word >>= width;
+            self.bits -= width;
+        } else if width < 32 {
+            self.take(width)?;
+        } else {
+            let excess = width - self.bits;
+            let bytes = (excess / 8) as usize;
+            ensure!(bytes <= self.bytes.len(), "truncated posting run");
+            self.bytes = &self.bytes[bytes..];
+            self.word = 0;
+            self.bits = 0;
+            self.take(excess % 8)?;
+        }
+        Ok(())
+    }
+
     #[inline]
     fn unary(&mut self) -> Result<u32> {
         if self.bits < 32 { self.refill(); }
@@ -282,7 +303,30 @@ pub(crate) fn encode(posts: &[Posting]) -> Result<Vec<u8>> {
     Ok(w.finish())
 }
 
+const WEIGHT: [u32; 3] = [5, 25, 2];
+
 pub(crate) fn decode(bytes: &[u8], docs: usize) -> Result<Vec<Posting>> {
+    unpack::<true, _>(bytes, docs, WEIGHT, |doc, positions, _| Posting { doc, positions })
+}
+
+/// Exact term queries only need the weighted frequencies in fifths. Skip
+/// the per-document position allocation and any provably safe fixed runs.
+pub(crate) fn frequencies(bytes: &[u8], docs: usize, field: Option<u32>) -> Result<Vec<(u32, u32)>> {
+    let mut weights = WEIGHT;
+    if let Some(f) = field {
+        ensure!(f < 3, "invalid query field");
+        weights = [0; 3];
+        weights[f as usize] = WEIGHT[f as usize];
+    }
+    unpack::<false, _>(bytes, docs, weights, |doc, _, tf| (doc, tf))
+}
+
+// The const parameter specializes the same checked parser at compile time.
+// With POSITIONS=false the empty scratch vector never needs heap storage.
+fn unpack<const POSITIONS: bool, T>(
+    bytes: &[u8], docs: usize, weights: [u32; 3],
+    emit: impl Fn(u32, Vec<u32>, u32) -> T,
+) -> Result<Vec<T>> {
     ensure!(docs > 0 && docs <= MAX_DOCS && !bytes.is_empty(), "invalid posting bounds");
     let header = bytes[0];
     if header & 3 != 3 {
@@ -296,7 +340,11 @@ pub(crate) fn decode(bytes: &[u8], docs: usize) -> Result<Vec<Posting>> {
         };
         let doc = pair as u16 as u32;
         ensure!((doc as usize) < docs && pair >> 16 <= u64::from(OFFSET), "invalid singleton");
-        return Ok(vec![Posting { doc, positions: vec![(field << SHIFT) | (pair >> 16) as u32] }]);
+        let tf = weights[field as usize];
+        if tf == 0 { return Ok(Vec::new()); }
+        let mut positions = Vec::new();
+        if POSITIONS { positions.push((field << SHIFT) | (pair >> 16) as u32); }
+        return Ok(vec![emit(doc, positions, tf)]);
     }
     let mut r = Reader { bytes: &bytes[1..], word: 0, bits: 0 };
     let common = u32::from(header >> 2 & 7);
@@ -320,6 +368,7 @@ pub(crate) fn decode(bytes: &[u8], docs: usize) -> Result<Vec<Posting>> {
             mask
         };
         let mut positions = Vec::new();
+        let mut tf = 0;
         while fields != 0 {
             let f = fields.trailing_zeros();
             fields &= fields - 1;
@@ -331,16 +380,29 @@ pub(crate) fn decode(bytes: &[u8], docs: usize) -> Result<Vec<Posting>> {
                 ensure!(count <= r.bytes.len().saturating_mul(8).saturating_add(r.bits as usize),
                         "truncated posting positions");
             }
-            positions.reserve_exact(count);
+            if POSITIONS {
+                positions.reserve_exact(count);
+            } else {
+                // MAX_HITS * max(WEIGHT) fits in u32. For a w-bit gap
+                // the largest possible offset after m values is m*2^w-1.
+                // If it fits, even invalid data cannot overflow the field.
+                tf += weights[f as usize] * count as u32;
+                if let Code::Fixed(w) = code {
+                    if count <= (1usize << (SHIFT - w)) {
+                        r.skip(w * count as u32)?;
+                        continue;
+                    }
+                }
+            }
             let mut next = 0;
             for _ in 0..count {
                 let off = next + code.get(&mut r)?;
                 ensure!(off <= OFFSET, "posting exceeds field");
-                positions.push((f << SHIFT) | off);
+                if POSITIONS { positions.push((f << SHIFT) | off); }
                 next = off + 1;
             }
         }
-        out.push(Posting { doc, positions });
+        if POSITIONS || tf != 0 { out.push(emit(doc, positions, tf)); }
     }
     ensure!(r.bits < 8 && r.word == 0 && r.bytes.is_empty(), "invalid posting padding");
     Ok(out)
@@ -358,6 +420,17 @@ mod tests {
         let docs = list.last().unwrap().doc as usize + 1;
         let bytes = encode(list)?;
         assert_eq!(decode(&bytes, docs)?, list);
+        for field in [None, Some(0), Some(1), Some(2)] {
+            let expected: Vec<_> = list.iter().filter_map(|p| {
+                let tf: u32 = p.positions.iter().map(|&pos| {
+                    let f = pos >> SHIFT;
+                    if field.is_none_or(|wanted| wanted == f) { [5u32, 25, 2][f as usize] }
+                    else { 0 }
+                }).sum();
+                (tf > 0).then_some((p.doc, tf))
+            }).collect();
+            assert_eq!(frequencies(&bytes, docs, field)?, expected);
+        }
         assert!(decode(&bytes, docs - 1).is_err());
         let mut extended = bytes.clone();
         extended.push(0);
@@ -444,8 +517,30 @@ mod tests {
         for bytes in [&[][..], &[0, 0], &[1, 0, 0, 0, 0, 0, 2], &[3], &[103, 0, 128],
                       &[255, 0, 0, 0, 0, 0], &[103, 255, 255, 255]] {
             assert!(decode(bytes, MAX_DOCS).is_err(), "{bytes:?}");
+            assert!(frequencies(bytes, MAX_DOCS, None).is_err(), "{bytes:?}");
         }
         assert!(decode(&[0], MAX_DOCS + 1).is_err());
+        assert!(frequencies(&[0], MAX_DOCS, Some(3)).is_err());
+    }
+
+    #[test]
+    fn frequency_skip_matches_checked_positions_for_long_runs() -> Result<()> {
+        let rows = [Posting { doc: 22, positions: (0..1024).map(|x| 8 * x + 7).collect() },
+                    post(65, &[7, 15, 23, 31, 39, 47, 55, 63, 71, 79, 87, 95])];
+        let bytes = roundtrip(&rows)?;
+        assert!(frequencies(&bytes[..bytes.len() - 1], 66, None).is_err());
+
+        let mut w = Writer::default();
+        w.put(7, 8); // One document with body occurrences.
+        w.put(0, 5);
+        w.put(30, 6);
+        w.gamma(2);
+        w.put(OFFSET, 30);
+        w.put(0, 30); // A second position cannot follow the maximum offset.
+        let bad = w.finish();
+        assert!(decode(&bad, 1).is_err());
+        assert!(frequencies(&bad, 1, Some(1)).is_err());
+        Ok(())
     }
 
     #[test]
@@ -459,7 +554,10 @@ mod tests {
             let start = Instant::now();
             for _ in 0..n { black_box(decode(&bytes, MAX_DOCS)?); }
             let rate = (n * list.len()) as f64 / start.elapsed().as_secs_f64();
-            println!("POSTING stride={gap} docs={} bytes={} bits/doc={:.2} decode_docs/s={rate:.0}",
+            let start = Instant::now();
+            for _ in 0..n { black_box(frequencies(&bytes, MAX_DOCS, None)?); }
+            let tf = (n * list.len()) as f64 / start.elapsed().as_secs_f64();
+            println!("POSTING stride={gap} docs={} bytes={} bits/doc={:.2} decode_docs/s={rate:.0} tf_docs/s={tf:.0}",
                      list.len(), bytes.len(), 8.0 * bytes.len() as f64 / list.len() as f64);
         }
         Ok(())
