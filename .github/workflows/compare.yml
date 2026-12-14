@@ -1,0 +1,31 @@
+name: Compare native builds
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/compare.yml', '.github/check_versions.py']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Fetch the last two successful Linux builds from main pushes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t builds < <(gh run list --branch main --event push --workflow test.yml --status success --limit 2 --json databaseId --jq '.[].databaseId')
+          test "${#builds[@]}" -eq 2
+          for i in 0 1; do
+            echo "Build $i from run ${builds[$i]}"
+            gh run download "${builds[$i]}" --name sift-Linux-X64 --dir "$RUNNER_TEMP/run-$i"
+            chmod +x "$RUNNER_TEMP/run-$i/sift"
+          done
+      - name: Alternate versions on a single logical CPU
+        run: python3 -I .github/check_versions.py "$RUNNER_TEMP/run-1/sift" "$RUNNER_TEMP/run-0/sift"
