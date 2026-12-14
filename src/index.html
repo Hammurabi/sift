@@ -474,7 +474,7 @@ function renderStats(data) {
     if(seed.state!=='disabled') {
       metric(dl,'Files complete',seed.total?count(seed.completed)+' / '+count(seed.total):'Awaiting manifest');
       metric(dl,'Active workers',count(rt.running?seed.active:0)+' / '+count(seed.workers));
-      metric(dl,'WET records · CCI URLs',count(seed.documents)+' · '+count(seed.urls));
+      metric(dl,'WET records · CCI queued',count(seed.documents)+' · '+count(seed.urls));
       bar(dl,'Common Crawl files complete',seed.completed,seed.total,seed.state==='paused');
     }
   }

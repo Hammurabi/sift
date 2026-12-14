@@ -32,6 +32,10 @@ pub(crate) fn init(db: &Connection, cfg: &Config) -> Result<()> {
     if cfg.no_seed { return Ok(()); }
     let tx = db.unchecked_transaction()?;
     if !tx.prepare("SELECT 1 FROM seed_plan")?.exists([])? {
+        ensure!(cfg.seed_source!=Source::Cci || cfg.seed_files==0,
+                "--seed-files requires --seed-source wet or --seed-source both");
+        ensure!(cfg.seed_source!=Source::Wet || cfg.cci_files==0,
+                "--cci-files requires --seed-source cci or --seed-source both");
         if cfg.seed_source != Source::Wet {
             tx.execute("INSERT INTO seed_plan(source,cap,sample) VALUES(0,?,?)",
                        params![cfg.cci_files,cfg.cci_urls])?;
@@ -135,13 +139,17 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
     guard()?;
     ensure!(!store.pressured()?,"storage pressure");
     let accepted=if job.source==CCI {
+        let mut scheduled=0;
         cci::stream(client,path,job.sample,|urls| {
             guard()?;
             let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            crawl::seed_urls(&tx,&urls,max_queue)?;
+            scheduled+=crawl::seed_urls(&tx,&urls,max_queue)? as u64;
             tx.commit()?;
             Ok(())
-        })?
+        })?;
+        // Count newly scheduled URLs, excluding full queues, duplicate
+        // schedules and blocked records. A file is a single sampling pass.
+        scheduled
     } else {
         let mut sampled=0;
         ingest::stream_wet(client,path,|batch:Vec<Document>| {
@@ -174,7 +182,7 @@ fn ensure_running(stop:&AtomicBool)->Result<()> {
 pub(crate) fn run(
     dir: PathBuf, workers: usize, max_queue:usize, state:Arc<Mutex<Progress>>,stop:Arc<AtomicBool>,
 ) -> Result<()> {
-    let store=Store::open(&dir,None)?;
+    let mut store=Store::open(&dir,None)?;
     let mut jobs=BinaryHeap::new();
     let start=Instant::now();
     for (source,sample) in pending(&store.db)? {
@@ -201,7 +209,12 @@ pub(crate) fn run(
             jobs.push(Reverse((start,attempt,job)));
         }
         if clock>=pressure_check {
-            paused=store.pressured()?;
+            paused=store.pressured().unwrap_or(true);
+            if paused {
+                // This also runs in archive-only mode with both timers off.
+                if let Err(e)=store.relieve_pressure(){eprintln!("Archive pressure recovery: {e:#}");}
+                paused=store.pressured().unwrap_or(true);
+            }
             pressure_check=clock+Duration::from_secs(3);
         }
         if !paused && active<workers && clock>=release &&
@@ -271,6 +284,17 @@ mod tests {
     fn opts(args:&[&str])->Config { Options::parse_from(args).cfg }
 
     #[test]
+    fn default_collects_urls_only_and_never_implicitly_starts_wet()->Result<()> {
+        let db=Connection::open_in_memory()?;
+        assert!(init(&db,&opts(&["sift","--seed-files","1"])).is_err());
+        init(&db,&opts(&["sift"]))?;
+        assert_eq!(pending(&db)?,vec![(0,128)]);
+        init(&db,&opts(&["sift","--seed-source","both"]))?;
+        assert_eq!(pending(&db)?,vec![(0,128)]);
+        Ok(())
+    }
+
+    #[test]
     fn restart_keeps_completed_objects_and_plan_across_worker_changes()->Result<()> {
         let root=tempfile::tempdir()?;
         let paths:Vec<_>=(0..13).map(|i|format!("shard-{i}")).collect();
@@ -303,7 +327,7 @@ mod tests {
         let mut db=Connection::open_in_memory()?;
         init(&db,&opts(&["sift","--no-seed"]))?;
         assert!(pending(&db)?.is_empty());
-        init(&db,&opts(&["sift","--cci-urls","12"]))?;
+        init(&db,&opts(&["sift","--seed-source","both","--cci-urls","12"]))?;
         let paths=vec!["a".to_string(),"b".to_string()];
         plan(&db,0,paths.clone())?;
         plan(&db,1,paths.clone())?;

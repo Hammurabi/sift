@@ -1,11 +1,12 @@
-//! Bounded link graph and weighted PageRank. A graph rebuild is explicit.
+//! Bounded live link ranking and explicit full-graph PageRank.
 //! Source IDs cascade on deletion. Targets are 128-bit hashes of canonical
 //! URLs, so links resolve across out-of-order imports and ID replacements.
 use crate::store::{canonical_url, Document};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
 const DAMPING: f64 = 0.85;
@@ -235,6 +236,170 @@ pub fn rebuild(db: &mut Connection, iterations: u32) -> Result<Value> {
               "dangling":dangling, "l1_delta":delta}))
 }
 
+// Even if every source has full fanout, resolve at most 200,000 edges.
+const LIVE_SOURCES: usize = 200_000 / FANOUT;
+const LIVE_BATCH: usize = 128;
+
+struct Node {
+    id: i64,
+    key: [u8; 16],
+    connected: bool,
+}
+
+#[derive(Default)]
+struct Graph {
+    nodes: Vec<Node>,
+    sources: Vec<(usize, Vec<(usize, f64)>)>,
+}
+
+fn running(halt: &AtomicBool) -> Result<()> {
+    ensure!(!halt.load(Ordering::Relaxed), "stopping graph refresh");
+    Ok(())
+}
+
+impl Graph {
+    fn load(db: &Connection, total: usize, cap: usize, halt: &AtomicBool) -> Result<Self> {
+        let mut graph = Self::default();
+        let mut by_key = HashMap::new();
+        let mut links = Vec::new();
+        // Recently indexed link sources, not a scan over the WET corpus.
+        // For small stores include isolated pages to clear obsolete scores.
+        let mut read = db.prepare(if total <= cap {
+            "SELECT id,identity,links FROM ranks WHERE id<?1 ORDER BY id DESC LIMIT ?2"
+        } else {
+            "SELECT id,identity,links FROM ranks INDEXED BY rank_sources
+             WHERE links IS NOT NULL AND id<?1 ORDER BY id DESC LIMIT ?2"
+        })?;
+        let mut cursor = i64::MAX;
+        while graph.nodes.len() < cap {
+            running(halt)?;
+            let limit = LIVE_BATCH.min(cap - graph.nodes.len());
+            let mut rows = read.query(params![cursor, limit as i64])?;
+            let start = graph.nodes.len();
+            while let Some(row) = rows.next()? {
+                cursor = row.get(0)?;
+                let key: [u8; 16] = row.get_ref(1)?.as_blob()?.try_into()?;
+                let idx = graph.nodes.len();
+                by_key.insert(key, Some(idx));
+                graph.nodes.push(Node { id: cursor, key, connected: false });
+                if let Some(blob) = row.get::<_, Option<Vec<u8>>>(2)? {
+                    links.push((idx, blob));
+                }
+            }
+            // Drop rows between pages so readers never pin WAL for a full pass.
+            if graph.nodes.len() - start < limit { break; }
+        }
+        let mut lookup = db.prepare("SELECT id FROM ranks WHERE identity=?")?;
+        for (source, blob) in links.into_iter().rev() {
+            running(halt)?;
+            let mut targets = Vec::with_capacity(blob.len() / EDGE);
+            let mut weight = 0.0;
+            for edge in blob.chunks_exact(EDGE) {
+                let key: [u8; 16] = edge[..16].try_into()?;
+                // Cache unresolved targets as well as shared and target-only pages.
+                let target = if let Some(found) = by_key.get(&key) {
+                    *found
+                } else {
+                    let id: Option<i64> = lookup.query_row([&key[..]], |r| r.get(0)).optional()?;
+                    let found = id.map(|id| {
+                        let idx = graph.nodes.len();
+                        graph.nodes.push(Node { id, key, connected: false });
+                        idx
+                    });
+                    by_key.insert(key, found);
+                    found
+                };
+                if let Some(idx) = target {
+                    let w = f64::from(edge[16]);
+                    targets.push((idx, w));
+                    weight += w;
+                }
+            }
+            if weight > 0.0 {
+                graph.nodes[source].connected = true;
+                for (idx, w) in &mut targets {
+                    graph.nodes[*idx].connected = true;
+                    *w /= weight;
+                }
+                graph.sources.push((source, targets));
+            }
+        }
+        Ok(graph)
+    }
+
+    fn publish(&self, db: &mut Connection, mass: &[f64], halt: &AtomicBool) -> Result<usize> {
+        let budget: i64 = db.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
+        let dir = db.path().and_then(|p| std::path::Path::new(p).parent()).map(|p| p.to_owned());
+        let mut updates = 0;
+        for (nodes, scores) in self.nodes.chunks(LIVE_BATCH).zip(mass.chunks(LIVE_BATCH)) {
+            running(halt)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(dir) = &dir {
+                ensure!(crate::store::file_bytes(dir)? <= budget as u64 * 9 / 10,
+                    "storage pressure during graph refresh");
+            }
+            // Documents use AUTOINCREMENT. A replacement with the same URL
+            // has a new row id and must wait until the next refresh.
+            {
+                let mut write = tx.prepare_cached(
+                    "UPDATE ranks SET pagerank=?1 WHERE id=?2 AND identity=?3 AND pagerank<>?1"
+                )?;
+                for (node, x) in nodes.iter().zip(scores) {
+                    let score = if node.connected { 1.0 - 1.0 / (1.0 + x) } else { 0.0 };
+                    updates += write.execute(params![score, node.id, &node.key[..]])?;
+                }
+            }
+            running(halt)?;
+            tx.commit()?;
+        }
+        Ok(updates)
+    }
+}
+
+/// Keep the full graph's mean-one normalization. Pages outside the window
+/// have no outgoing mass in this approximation and keep their stored scores.
+/// No SQLite transaction spans the CPU work or multiple publication batches.
+pub fn refresh(db: &mut Connection, iterations: u32, halt: &AtomicBool) -> Result<Value> {
+    ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
+    running(halt)?;
+    let total: i64 = db.query_row(
+        "SELECT n_full+n_passage+n_compact FROM live_counts WHERE id=1", [], |r| r.get(0),
+    )?;
+    let total = usize::try_from(total)?;
+    let graph = Graph::load(db, total, LIVE_SOURCES, halt)?;
+    let n = total.max(graph.nodes.len());
+    let mut mass = vec![1.0; graph.nodes.len()];
+    let mut next = vec![0.0; graph.nodes.len()];
+    let mut base = 1.0;
+    let mut steps = 0;
+    let mut delta = 0.0;
+    let edges: usize = graph.sources.iter().map(|(_, targets)| targets.len()).sum();
+    if n != 0 {
+        for step in 1..=iterations {
+            running(halt)?;
+            let sent: f64 = graph.sources.iter().map(|(src, _)| mass[*src]).sum();
+            let new_base = 1.0 - DAMPING * (sent / n as f64).clamp(0.0, 1.0);
+            next.fill(new_base);
+            for (src, targets) in &graph.sources {
+                let share = DAMPING * mass[*src];
+                for (dest, w) in targets {
+                    next[*dest] += share * w;
+                }
+            }
+            let diff: f64 = next.iter().zip(&mass).map(|(x, y)| (x - y).abs()).sum();
+            delta = (diff + (new_base - base).abs() * (n - mass.len()) as f64) / n as f64;
+            std::mem::swap(&mut next, &mut mass);
+            base = new_base;
+            steps = step;
+            if delta < 1e-9 { break; }
+        }
+    }
+    let updated = graph.publish(db, &mass, halt)?;
+    Ok(json!({"documents":n, "sampled":graph.nodes.len(), "updated":updated,
+              "edges":edges, "iterations":steps, "damping":DAMPING,
+              "dangling":n-graph.sources.len(), "l1_delta":delta}))
+}
+
 pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
     let url = canonical_url(url)?;
     let (id, seo, pagerank, bits, links): (i64, f64, f64, i64, Option<Vec<u8>>) = db.query_row(
@@ -311,6 +476,62 @@ mod tests {
         assert!(inspect(&s.db, a).is_err());
         assert!(rebuild(&mut s.db, 0).is_err());
         s.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn live_scores_match_full_rank_and_clear_stale_targets() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let halt = AtomicBool::new(false);
+        let a = "https://source.example/a";
+        let b = "https://source.example/b";
+        let c = "https://other.example/c";
+        let d = "https://isolated.example/d";
+        s.put(page(a, "Source", &[b, c, "https://unresolved.example/"]))?;
+        s.put(page(b, "Cycle", &[a]))?;
+        s.put(page(c, "Target only", &[]))?;
+        s.put(page(d, "Isolated", &[]))?;
+        let stats = refresh(&mut s.db, 20, &halt)?;
+        assert_eq!(stats["edges"], 3);
+        assert_eq!(stats["dangling"], 2);
+        assert_eq!(stats["updated"], 3);
+        let scores = |db: &Connection| -> Result<Vec<f64>> {
+            let mut read = db.prepare("SELECT pagerank FROM ranks ORDER BY id")?;
+            let scores = read.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(scores)
+        };
+        let live = scores(&s.db)?;
+        rebuild(&mut s.db, 20)?;
+        for (x, y) in live.iter().zip(scores(&s.db)?) {
+            assert!((x - y).abs() < 1e-12);
+        }
+        s.remove(a)?;
+        assert_eq!(refresh(&mut s.db, 20, &halt)?["edges"], 0);
+        assert_eq!(inspect(&s.db, c)?["pagerank"], 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn live_window_includes_targets_and_skips_replaced_rows() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let halt = AtomicBool::new(false);
+        let a = "https://source.example/a";
+        let b = "https://target.example/b";
+        s.put(page(b, "Old", &[a]))?;
+        s.put(page(a, "Recent", &[b]))?;
+        s.put(page("https://text.example/", "Unlinked", &[]))?;
+        let graph = Graph::load(&s.db, 3, 1, &halt)?;
+        assert_eq!(graph.sources.len(), 1);
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.nodes[0].key, fingerprint(a));
+        s.put(page(b, "Replacement", &[]))?;
+        assert_eq!(graph.publish(&mut s.db, &[1.0, 1.0], &halt)?, 1);
+        assert_eq!(inspect(&s.db, b)?["pagerank"], 0.0);
+        halt.store(true, Ordering::Relaxed);
+        assert!(refresh(&mut s.db, 20, &halt).is_err());
+        assert_eq!(inspect(&s.db, a)?["pagerank"], 0.5);
         Ok(())
     }
 

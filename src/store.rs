@@ -16,6 +16,12 @@ const MAX_TEXT: usize = 2 * 1024 * 1024;
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_VICTIMS: usize = 8;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Import,
+    Live,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Document {
@@ -129,7 +135,7 @@ fn used(db: &Connection) -> Result<u64> {
     )?.try_into()?)
 }
 
-fn file_bytes(dir: &Path) -> Result<u64> {
+pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
     let mut bytes = 0;
     for suffix in ["", "-wal", "-shm", "-journal"] {
         match dir.join(format!("{DB}{suffix}")).metadata() {
@@ -217,6 +223,18 @@ impl Store {
             (MIN_BUDGET..=MAX_BUDGET).contains(&size),
             "invalid stored budget"
         );
+        // Persist the bucket count so a subsequent budget change does not
+        // remap old withdrawals. Allocate rows lazily, at most 256 bytes of
+        // fingerprints per 128 KiB of initial budget, capped at 1 GiB.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS removal_layout(
+                id INTEGER PRIMARY KEY CHECK(id=1), slots INTEGER NOT NULL CHECK(slots>0));
+             CREATE TABLE IF NOT EXISTS live_removals(
+                slot INTEGER PRIMARY KEY, digests BLOB NOT NULL
+                CHECK(length(digests)<=256 AND length(digests)%16=0));"
+        )?;
+        tx.execute("INSERT OR IGNORE INTO removal_layout VALUES(1,?)",
+            [i64::try_from((size / 131_072).min(4_194_304))?])?;
         let pages = size * 70 / 100 / pragma(&tx, "page_size")?;
         ensure!(
             pragma(&tx, "page_count")? <= pages,
@@ -314,17 +332,23 @@ impl Store {
 
     /// Manual imports retain their stop-on-full contract.
     pub fn put_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
-        self.write_batch(docs, false)
+        self.write_batch(docs, false, Source::Import)
     }
 
     /// Continuous writers skip individual Full decisions and keep going.
     /// Real disk exhaustion or a pinned WAL is an error, so the caller can
     /// pause work and retry without advancing its checkpoint.
     pub fn admit_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
-        self.write_batch(docs, true)
+        self.write_batch(docs, true, Source::Import)
     }
 
-    fn write_batch(&mut self, mut docs: Vec<Document>, continuous: bool) -> Result<Vec<Outcome>> {
+    /// Only a permitted live fetch may supersede a live withdrawal.
+    pub(crate) fn put_live(&mut self, doc: Document, continuous: bool) -> Result<Outcome> {
+        Ok(self.write_batch(vec![doc], continuous, Source::Live)?[0])
+    }
+
+    fn write_batch(&mut self, mut docs: Vec<Document>, continuous: bool,
+                   source: Source) -> Result<Vec<Outcome>> {
         let n = docs.len();
         if n == 0 {
             return Ok(vec![]);
@@ -366,6 +390,7 @@ impl Store {
             if d.embedding.is_none()
                 && std::env::var_os("SIFT_EMBED_URL").is_some()
                 && !blocked(&self.db, &d.url)?
+                && (source == Source::Live || !withdrawal(&self.db, &d.url, Marker::Check)?)
                 && !self
                     .db
                     .prepare_cached("SELECT 1 FROM docs WHERE url=? AND timestamp>?")?
@@ -389,7 +414,18 @@ impl Store {
             }
             let mut output = Vec::with_capacity(n);
             for d in docs {
-                output.push(write_doc(&tx, d, pool)?);
+                if source == Source::Import && withdrawal(&tx, &d.url, Marker::Check)? {
+                    output.push(Outcome::Blocked);
+                    continue;
+                }
+                let live_url = (source == Source::Live).then(|| d.url.clone());
+                let outcome = write_doc(&tx, d, pool)?;
+                if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                    if let Some(url) = live_url {
+                        withdrawal(&tx, &url, Marker::Clear)?;
+                    }
+                }
+                output.push(outcome);
             }
             tx.commit()?;
             Ok(output)
@@ -407,11 +443,14 @@ impl Store {
         result
     }
 
+    /// Record an authoritative withdrawal even if the archive worker has
+    /// not yet reached the URL. A manual block remains a separate policy.
     pub fn remove(&mut self, url: &str) -> Result<bool> {
         let url = canonical_url(url)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        withdrawal(&tx, &url, Marker::Record)?;
         let n = purge(&tx, &url)?;
         tx.commit()?;
         Ok(n)
@@ -469,6 +508,50 @@ fn blocked(db: &Connection, url: &str) -> Result<bool> {
     Ok(db
         .prepare_cached("SELECT 1 FROM blocked WHERE url=?")?
         .exists([url])?)
+}
+
+enum Marker {
+    Check,
+    Record,
+    Clear,
+}
+
+// Both mutations run inside the same writer transaction as the associated
+// document change. Store no URL, timestamp, or publisher content here. The
+// marker overrides even an undated archive capture assigned today's date.
+fn withdrawal(db: &Connection, url: &str, action: Marker) -> Result<bool> {
+    let hash = blake3::hash(url.as_bytes());
+    let index = i64::from_le_bytes(hash.as_bytes()[..8].try_into()?) & i64::MAX;
+    let key = &hash.as_bytes()[8..24];
+    let (slot, keys): (i64, Option<Vec<u8>>) = db.prepare_cached(
+        "SELECT ?1 % slots, digests FROM removal_layout
+         LEFT JOIN live_removals ON slot=(?1 % slots) WHERE id=1"
+    )?.query_row([index], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // An empty *stored* bucket is saturated. Never evict a publisher's
+    // withdrawal to admit another. These URLs require live verification.
+    if keys.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(true);
+    }
+    let mut keys = keys.unwrap_or_default();
+    let found = keys.chunks_exact(16).position(|k| k == key);
+    match (action, found) {
+        (Marker::Record, None) => {
+            if keys.len() == 256 { keys.clear(); } else { keys.extend_from_slice(key); }
+        }
+        (Marker::Clear, Some(i)) => {
+            keys.drain(i * 16..(i + 1) * 16);
+            if keys.is_empty() {
+                db.prepare_cached("DELETE FROM live_removals WHERE slot=?")?.execute([slot])?;
+                return Ok(true);
+            }
+        }
+        _ => return Ok(found.is_some()),
+    }
+    db.prepare_cached(
+        "INSERT INTO live_removals VALUES(?,?)
+         ON CONFLICT(slot) DO UPDATE SET digests=excluded.digests"
+    )?.execute(params![slot, keys])?;
+    Ok(found.is_some())
 }
 
 fn purge(db: &Connection, url: &str) -> Result<bool> {
@@ -666,6 +749,66 @@ mod tests {
             quality,
             ..Document::default()
         }
+    }
+
+    #[test]
+    fn live_withdrawals_override_archive_replay_across_writers_and_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut archive = Store::open(dir.path(), Some(MIN_BUDGET))?;
+        let old = page("withdrawn", 0.4);
+        let unseen = page("not-yet-imported", 0.5);
+        assert_eq!(archive.put(old.clone())?, Outcome::Indexed);
+        {
+            let mut live = Store::open(dir.path(), None)?;
+            assert!(live.remove(&format!("{}#fragment", old.url))?);
+            assert!(!live.remove(&unseen.url)?);
+            assert!(!live.remove(&old.url)?);
+        }
+        let mut undated = unseen.clone();
+        undated.timestamp = 0;
+        assert_eq!(
+            archive.admit_batch(vec![old.clone(), undated, page("other", 0.5)])?,
+            vec![Outcome::Blocked, Outcome::Blocked, Outcome::Indexed],
+        );
+        assert_eq!(archive.put(old.clone())?, Outcome::Blocked);
+        drop(archive);
+        let mut live = Store::open(dir.path(), None)?;
+        assert_eq!(live.stats()?["documents"], 1);
+        let mut allowed = old.clone();
+        allowed.timestamp += 10;
+        allowed.text = "Freshly permitted content".into();
+        assert_eq!(live.put_live(allowed, true)?, Outcome::Indexed);
+        assert!(!withdrawal(&live.db, &old.url, Marker::Check)?);
+        assert_eq!(live.admit_batch(vec![old])?, vec![Outcome::Duplicate]);
+        assert!(withdrawal(&live.db, &unseen.url, Marker::Check)?);
+        assert_eq!(live.put_live(unseen, false)?, Outcome::Indexed);
+        assert!(!live.db.prepare("SELECT 1 FROM live_removals")?.exists([])?);
+        live.check()
+    }
+
+    #[test]
+    fn bounded_withdrawals_never_reveal_older_records_on_overflow() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        // Force all hashes into one bucket and exercise both deletion and
+        // saturation without manufacturing actual hash collisions.
+        s.db.execute("UPDATE removal_layout SET slots=1", [])?;
+        for i in 0..16 {
+            s.remove(&page(&i.to_string(), 0.5).url)?;
+        }
+        let first = page("0", 0.5);
+        let last = page("15", 0.5);
+        assert_eq!(s.put_live(first.clone(), true)?, Outcome::Indexed);
+        assert!(!withdrawal(&s.db, &first.url, Marker::Check)?);
+        assert!(withdrawal(&s.db, &last.url, Marker::Check)?);
+        s.remove(&first.url)?;
+        s.remove(&page("overflow", 0.5).url)?;
+        assert_eq!(s.admit_batch(vec![first.clone(), last])?, vec![Outcome::Blocked; 2]);
+        assert_eq!(s.put_live(first, true)?, Outcome::Indexed);
+        let size: i64 = s.db.query_row(
+            "SELECT sum(length(digests)) FROM live_removals", [], |r| r.get(0))?;
+        assert_eq!(size, 0);
+        s.check()
     }
 
     #[test]

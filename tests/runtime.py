@@ -43,7 +43,7 @@ def wait_until(read, ready, label, seconds=30):
 
 
 @contextmanager
-def server(base, *options):
+def server(base, *options, clean_stop=False):
     port = free_port()
     command = [*base, *options, "--bind", f"{HOST}:{port}"]
     proc = subprocess.Popen(command, env=ENV)
@@ -70,9 +70,15 @@ def server(base, *options):
     try:
         wait_until(healthy, bool, "loopback listener")
         yield get
+        if clean_stop:
+            assert proc.poll() is None, "daemon exited before the stop request"
+            response = call(base, "stop")
+            assert response["stop_requested"] is True, response
+            assert proc.wait(timeout=15) == 0, proc.returncode
+            snapshot = call(base, "stats")["runtime"]
+            assert snapshot["running"] is False, snapshot
     finally:
-        # Simulate an interrupted process. A persistent lock file alone must
-        # never prevent the next invocation from reopening the same store.
+        # Force termination for the crash case, passive serve or failed tests.
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=10)
@@ -133,16 +139,26 @@ def exercise(binary, root):
             "computed authority",
         )
 
-    with server(base, *BACKGROUND) as get:
-        recovered = wait_until(get, runtime_ready, "restart")
+    # The first run was killed. A leftover lock file must not prevent recovery.
+    with server(base, *BACKGROUND, clean_stop=True) as get:
+        recovered = wait_until(get, runtime_ready, "restart after a forced exit")
         assert recovered["budget_bytes"] == BUDGET, recovered
         assert recovered["documents"] == 4 and recovered["queue"] == 0, recovered
         rows = get("/api/search?q=storage")["results"]
         assert len(rows) == 4 and any(row["pagerank"] > 0 for row in rows), rows
+
+    # This time the prior service acknowledged a clean shutdown. A fresh
+    # heartbeat proves the next instance did not inherit the old stop request.
+    with server(base, *BACKGROUND, clean_stop=True) as get:
+        restarted = wait_until(get, runtime_ready, "restart after stop")
+        started = restarted["runtime"]["updated_at"]
+        wait_until(get, lambda s: runtime_ready(s) and s["runtime"]["updated_at"] > started,
+                   "heartbeat after a clean restart")
+        assert len(get("/api/search?q=storage")["results"]) == 4
+        assert get()["budget_bytes"] == BUDGET
     assert call(base, "check")["integrity"] == "ok"
 
-    # Use a separate directory to avoid observing the last heartbeat of the
-    # killed daemon. Explicit serve must never launch autonomous collection.
+    # Explicit serve must never launch autonomous collection.
     passive = [binary, "--dir", root / "serve only"]
     call(passive, "init")
     with server(passive, "serve") as get:
@@ -156,4 +172,5 @@ def exercise(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sift-runtime-") as temp:
         exercise(Path(sys.argv[1]).resolve(strict=True), Path(temp))
-    print("Runtime checks passed: lock, heartbeat, live search, PageRank, maintenance, restart and serve")
+    print("Runtime checks passed: lock, heartbeat, live search, PageRank, maintenance,"
+          " crash recovery, clean shutdown, restart and serve")

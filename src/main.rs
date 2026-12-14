@@ -174,6 +174,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
+        Action::Stop => unreachable!("handled before opening a store"),
         Action::Init | Action::Stats => store.stats(),
         Action::Import(opts) => ingest::import(&mut store, &opts),
         Action::Seed(opts) => ingest::seed(&mut store, &opts),

@@ -29,9 +29,9 @@ pub struct Config {
     #[arg(long,default_value_t=16)]
     pub crawl_workers:usize,
     /// Initial November plan. CCI discovers URLs and WET indexes extracted text.
-    #[arg(long,value_enum,default_value="both")]
+    #[arg(long,value_enum,default_value="cci")]
     pub seed_source:Source,
-    /// New plan only. WET object count, zero for one pass over all files.
+    /// New wet/both plans only. WET object count, zero for the full archive.
     #[arg(long,default_value_t=0)]
     pub seed_files:u32,
     /// New plan only. CCI shard count, zero to sample every shard.
@@ -188,7 +188,7 @@ fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<(
             }
         }
         if due(ranked,started,cfg.rank_interval_secs) && now()>=rank_retry {
-            match ranking::rebuild(&mut s.db,20).and_then(|_|{
+            match ranking::refresh(&mut s.db,20,&halt).and_then(|_|{
                 s.db.execute("UPDATE service SET ranked=? WHERE id=1",[now()])?;
                 Ok(())
             }){

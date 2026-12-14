@@ -872,11 +872,7 @@ fn process(net: &mut Network, store: &mut Store, cfg: &Crawl, continuous: bool)
                 Change::Page(page, tag, date) => {
                     links = page.links;
                     if let Some(doc) = page.doc {
-                        let outcome = if continuous {
-                            store.admit_batch(vec![doc])?[0]
-                        } else {
-                            store.put(doc)?
-                        };
+                        let outcome = store.put_live(doc, continuous)?;
                         match outcome {
                             Outcome::Indexed => indexed += 1,
                             Outcome::Updated => {
