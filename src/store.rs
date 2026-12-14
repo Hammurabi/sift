@@ -14,6 +14,7 @@ const MIN_BUDGET: u64 = 16 * 1024 * 1024;
 const MAX_BUDGET: u64 = 2_000_000_000_000;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const SCHEMA: &str = include_str!("schema.sql");
+const MAX_VICTIMS: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -174,7 +175,7 @@ impl Store {
         }
         std::fs::create_dir_all(dir)?;
         let dir = dir.canonicalize()?;
-        let db = Connection::open(db_path(&dir)?)?;
+        let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
         ensure!(version <= 2, "newer SIFT schema, upgrade the binary");
@@ -191,8 +192,13 @@ impl Store {
             db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
-        let tx = db.unchecked_transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
+        // FTS5 contentless deletes leave tombstones until their segment is
+        // merged. Start recycling earlier than the 6% live-pool reserve.
+        if !tx.prepare("SELECT 1 FROM fts_config WHERE k='deletemerge'")?.exists([])? {
+            tx.execute("INSERT INTO fts(fts,rank) VALUES('deletemerge',4)", [])?;
+        }
         let has_signature: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('docs') WHERE name='signature')",
             [], |r| r.get(0))?;
@@ -269,7 +275,8 @@ impl Store {
             "vectors":vectors, "budget_bytes":self.budget,
             "database_limit_bytes":self.budget*70/100,
             "database_used_bytes":used(&self.db)?, "blocked":blocked,
-            "queue":queue, "evictions":evictions
+            "queue":queue, "evictions":evictions,
+            "runtime":crate::runtime::status(&self.db)?
         }))
     }
 
@@ -277,14 +284,55 @@ impl Store {
         Ok(self.put_batch(vec![d])?[0])
     }
 
-    pub fn put_batch(&mut self, mut docs: Vec<Document>) -> Result<Vec<Outcome>> {
+    /// Physical pressure includes WAL held open by readers. The admission
+    /// threshold inside the main file is deliberately a separate decision.
+    pub fn pressured(&self) -> Result<bool> {
+        Ok(file_bytes(&self.dir)? > self.budget * 9 / 10)
+    }
+
+    /// Try to recover space without deleting any documents. The caller must
+    /// recheck pressure: a busy reader may have prevented WAL truncation.
+    /// Returns physical bytes reclaimed, capped by the platform's usize.
+    pub fn relieve_pressure(&mut self) -> Result<usize> {
+        let before = file_bytes(&self.dir)?;
+        if before > self.budget * 9 / 10 {
+            self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            if self.pressured()? {
+                return Ok(0);
+            }
+        }
+        if used(&self.db)? >= self.budget * 70 / 100 * 94 / 100 {
+            self.db.execute_batch(
+                "INSERT INTO fts(fts,rank) VALUES('merge',64);
+                 PRAGMA incremental_vacuum(64);
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+        }
+        Ok(usize::try_from(before.saturating_sub(file_bytes(&self.dir)?))
+            .unwrap_or(usize::MAX))
+    }
+
+    /// Manual imports retain their stop-on-full contract.
+    pub fn put_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+        self.write_batch(docs, false)
+    }
+
+    /// Continuous writers skip individual Full decisions and keep going.
+    /// Real disk exhaustion or a pinned WAL is an error, so the caller can
+    /// pause work and retry without advancing its checkpoint.
+    pub fn admit_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+        self.write_batch(docs, true)
+    }
+
+    fn write_batch(&mut self, mut docs: Vec<Document>, continuous: bool) -> Result<Vec<Outcome>> {
         let n = docs.len();
         if n == 0 {
             return Ok(vec![]);
         }
-        if file_bytes(&self.dir)? > self.budget * 9 / 10 {
-            self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-            if file_bytes(&self.dir)? > self.budget * 9 / 10 {
+        if self.pressured()? {
+            self.relieve_pressure()?;
+            if self.pressured()? {
+                ensure!(!continuous, "storage pressure persists after WAL checkpoint");
                 return Ok(vec![Outcome::Full; n]);
             }
         }
@@ -332,6 +380,13 @@ impl Store {
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // A lengthy embedding request may have overlapped another writer.
+            // Recheck under SQLite's writer lock before changing any pages.
+            if continuous {
+                let current: i64 = tx.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
+                ensure!(current == self.budget as i64, "storage budget changed; reopen store");
+                ensure!(file_bytes(&self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
+            }
             let mut output = Vec::with_capacity(n);
             for d in docs {
                 output.push(write_doc(&tx, d, pool)?);
@@ -344,7 +399,7 @@ impl Store {
             if let Some(rusqlite::Error::SqliteFailure(code, _)) =
                 e.downcast_ref::<rusqlite::Error>()
             {
-                if code.code == rusqlite::ErrorCode::DiskFull {
+                if !continuous && code.code == rusqlite::ErrorCode::DiskFull {
                     return Ok(vec![Outcome::Full; n]);
                 }
             }
@@ -447,20 +502,74 @@ fn signature(d: &Document) -> [u8; 16] {
     out
 }
 
+// Plan the whole replacement before deleting anything. Estimates account for
+// the candidate's size and credit a prior version of its own document. A
+// larger page must beat the aggregate value of all other pages displaced.
+fn make_room(
+    db: &Connection,
+    previous: Option<(i64, i64, i64)>,
+    size: u64,
+    quality: f64,
+    pool: u64,
+) -> Result<bool> {
+    let target = pool * 94 / 100;
+    let (own_id, credit) = previous.map_or((0, 0), |(id, _, bytes)| (id, bytes.max(0) as u64));
+    let growth = size.saturating_sub(credit);
+    if growth == 0 {
+        return Ok(true);
+    }
+    let mut needed = growth.saturating_sub(target.saturating_sub(used(db)?));
+    if needed == 0 {
+        return Ok(true);
+    }
+    if size > target {
+        return Ok(false);
+    }
+    let value = quality + 0.05;
+    let utility = value / (size as f64).sqrt();
+    let mut victims = Vec::new();
+    let mut cost = 0.0;
+    {
+        let mut query = db.prepare_cached(
+            "SELECT url,utility,size,quality FROM docs WHERE id<>?1
+             ORDER BY utility,timestamp LIMIT ?2",
+        )?;
+        let mut rows = query.query(params![own_id, MAX_VICTIMS as i64])?;
+        while needed > 0 {
+            let Some(row) = rows.next()? else { return Ok(false) };
+            let score: f64 = row.get(1)?;
+            cost += row.get::<_, f64>(3)? + 0.05;
+            if score * 1.05 >= utility || (!victims.is_empty() && cost * 1.05 >= value) {
+                return Ok(false);
+            }
+            needed = needed.saturating_sub(row.get::<_, i64>(2)?.max(0) as u64);
+            victims.push(row.get::<_, String>(0)?);
+        }
+    }
+    for url in &victims {
+        ensure!(purge(db, url)?, "replacement victim disappeared");
+    }
+    db.execute(
+        "UPDATE counters SET evicted=evicted+? WHERE id=1",
+        [victims.len() as i64],
+    )?;
+    Ok(true)
+}
+
 fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
-    let old: Option<(i64, i64)> = db
-        .query_row("SELECT id,timestamp FROM docs WHERE url=?", [&d.url], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+    let old: Option<(i64, i64, i64)> = db
+        .query_row("SELECT id,timestamp,size FROM docs WHERE url=?", [&d.url], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()?;
-    if old.is_some_and(|(_, t)| t > d.timestamp) {
+    if old.is_some_and(|(_, t, _)| t > d.timestamp) {
         return Ok(Outcome::Duplicate);
     }
     let stamp = signature(&d);
-    if let Some((id, ts)) = old {
+    if let Some((id, ts, _)) = old {
         if db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND signature=?")?
             .exists(params![id, &stamp[..]])? {
             if ts != d.timestamp {
@@ -519,24 +628,8 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
         + 256
         + d.links.len().min(16) * 17
         + d.embedding.as_ref().map_or(0, |v| v.len() / 8 + 120);
-    let occupied = used(db)?;
-    if old.is_none() && occupied + size as u64 > pool * 94 / 100 {
-        // Evict only if the incoming score improves quality per estimated byte.
-        let victim: Option<(String, f64)> = db
-            .query_row(
-                "SELECT url,utility FROM docs ORDER BY utility,timestamp LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((url, score)) = victim else {
-            return Ok(Outcome::Full);
-        };
-        if score * 1.05 >= (d.quality + 0.05) / (size as f64).sqrt() {
-            return Ok(Outcome::Full);
-        }
-        purge(db, &url)?;
-        db.execute("UPDATE counters SET evicted=evicted+1 WHERE id=1", [])?;
+    if !make_room(db, old, size as u64, d.quality, pool)? {
+        return Ok(Outcome::Full);
     }
     if old.is_some() {
         purge(db, &d.url)?;
@@ -558,4 +651,74 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
     } else {
         Outcome::Indexed
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(label: &str, quality: f64) -> Document {
+        Document {
+            url: format!("https://sample.example/{label}"),
+            title: "Storage fixture".into(),
+            text: format!("Term {label}"),
+            timestamp: 42,
+            quality,
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn refusal_does_not_stop_a_better_candidate_or_remove_a_partial_set() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), Some(MIN_BUDGET))?;
+        s.put(page("old", 0.1))?;
+        assert!(!s.pressured()?);
+        assert_eq!(s.relieve_pressure()?, 0);
+        let tx = s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Put the policy threshold exactly at current occupancy without
+        // filling the disk. A lower-value record must be a no-op.
+        let pool = used(&tx)? * 100 / 94;
+        assert_eq!(write_doc(&tx, page("bad", 0.0), pool)?, Outcome::Full);
+        assert!(!make_room(&tx, None, 1024, 1.0, pool)?);
+        assert!(tx.prepare("SELECT 1 FROM docs WHERE url=?")?
+            .exists(["https://sample.example/old"])?);
+        assert_eq!(write_doc(&tx, page("new", 1.0), pool)?, Outcome::Indexed);
+        tx.commit()?;
+        assert_eq!(s.stats()?["evictions"], 1);
+        assert_eq!(s.stats()?["documents"], 1);
+        s.check()
+    }
+
+    #[test]
+    fn failed_replacement_rolls_back_deletions_and_counters() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), Some(MIN_BUDGET))?;
+        s.put(page("low", 0.0))?;
+        s.put(page("old", 0.0))?;
+        let tx = s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pool = used(&tx)? * 100 / 94;
+        let mut invalid = page("new", 1.0);
+        invalid.embedding = Some(vec![1.0; 16]);
+        assert!(write_doc(&tx, invalid, pool).is_err());
+        assert!(tx.query_row("SELECT evicted FROM counters WHERE id=1", [], |r| r.get::<_, i64>(0))? > 0);
+        tx.rollback()?;
+        assert_eq!(s.stats()?["evictions"], 0);
+        assert_eq!(s.stats()?["documents"], 2);
+        s.check()
+    }
+
+    #[test]
+    fn continuous_writes_surface_real_storage_failures_for_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), Some(MIN_BUDGET))?;
+        let pages = pragma(&s.db, "page_count")?;
+        s.db.execute_batch(&format!("PRAGMA max_page_count={pages};"))?;
+        let mut large = page("large", 1.0);
+        large.text = "large ".repeat(50_000);
+        assert!(s.admit_batch(vec![large.clone()]).is_err());
+        assert_eq!(s.put(large)?, Outcome::Full);
+        assert_eq!(s.stats()?["documents"], 0);
+        Ok(())
+    }
 }

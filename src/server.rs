@@ -134,6 +134,14 @@ fn handle(store: &Store, mut req: Request, hosts: &[String]) {
 }
 
 pub fn serve(dir: &Path, addr: SocketAddr, workers: usize) -> Result<()> {
+    for j in listen(dir, addr, workers)? {
+        j.join().map_err(|_| anyhow!("HTTP worker exited"))?;
+    }
+    Ok(())
+}
+
+/// Bind synchronously, before any background collector can start.
+pub fn listen(dir: &Path, addr: SocketAddr, workers: usize) -> Result<Vec<thread::JoinHandle<()>>> {
     ensure!(
         addr.ip().is_loopback() && addr.port() > 0,
         "bind to a loopback IP and a nonzero port"
@@ -155,8 +163,5 @@ pub fn serve(dir: &Path, addr: SocketAddr, workers: usize) -> Result<()> {
             }
         }));
     }
-    for j in joins {
-        j.join().map_err(|_| anyhow!("HTTP worker exited"))?;
-    }
-    Ok(())
+    Ok(joins)
 }

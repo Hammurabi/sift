@@ -13,7 +13,7 @@
   color-scheme:light;
   --bg:#fbfcfe; --paper:#fff; --ink:#151b2a; --body:#353d4f; --muted:#616b7e;
   --soft:#eef2f8; --rule:#e1e6ef; --outline:#cad2e1; --accent:#2853ed;
-  --wash:#ebf0ff; --link:#1b42bd; --ok:#007e65; --wave:#3863eb;
+  --wash:#ebf0ff; --link:#1b42bd; --ok:#007e65; --warn:#985100; --wave:#3863eb;
   --shadow:0 10px 32px -10px #22396722, 0 2px 5px #24335909;
   --mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
   --column: min(746px, 100%);
@@ -22,7 +22,7 @@
   color-scheme:dark;
   --bg:#11151f; --paper:#181e2b; --ink:#f1f4fc; --body:#d6dbea; --muted:#a8b1c5;
   --soft:#232a3b; --rule:#2b3446; --outline:#3b465c; --accent:#89a8ff;
-  --wash:#222f53; --link:#9eb7ff; --ok:#4cd5ad; --wave:#7295ff;
+  --wash:#222f53; --link:#9eb7ff; --ok:#4cd5ad; --warn:#ffc878; --wave:#7295ff;
   --shadow:0 12px 34px -8px #0004, 0 2px 4px #0001;
 }
 *{box-sizing:border-box}
@@ -45,9 +45,11 @@ svg{display:block}
 .action:hover{background:#193ecd}
 .action .icon{width:21px;height:21px;stroke-width:2}
 .nav{display:flex;align-items:center;gap:6px;padding:24px clamp(16px,3vw,56px);position:relative;z-index:3}
-#statsButton{margin-right:auto;gap:11px}
-.dot{width:8px;height:8px;display:inline-block;border-radius:100%;background:var(--muted)}
+#statsButton{margin-right:auto;gap:11px;min-width:0}
+#statsText{font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.dot{flex:none;width:8px;height:8px;display:inline-block;border-radius:100%;background:var(--muted)}
 .dot.up{background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 10%,transparent)}
+.dot.wait{background:var(--warn);box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 12%,transparent)}
 .divider{width:1px;height:18px;background:var(--rule);margin:0 5px}
 #theme .sun,[data-theme=dark] #theme .moon{display:none}
 [data-theme=dark] #theme .sun{display:block}
@@ -151,6 +153,27 @@ dl{margin:0 0 15px}
 .metric{padding:12px 0;display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--rule)}
 dt{color:var(--muted);font-size:14px}
 dd{font:14px var(--mono);overflow-wrap:anywhere;text-align:right;margin:0}
+.stats-sheet{width:min(520px,calc(100vw - 28px));padding-top:0}
+.stats-sheet .sheet-top{position:sticky;top:0;background:var(--paper);padding:15px 0 9px;margin:0;z-index:1}
+.stats-block{border-bottom:1px solid var(--rule);padding:12px 0}
+.stats-block:first-child{padding-top:4px}
+.stats-block h3{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin:0 0 6px;font-size:15px;font-weight:600}
+.stats-state{font-size:12px;font-weight:600;border-radius:6px;color:var(--muted);background:var(--soft);padding:3px 8px}
+.stats-state.up{color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.stats-state.wait{color:var(--warn);background:color-mix(in srgb,var(--warn) 11%,transparent)}
+.stats-block dl{margin:0}
+.stats-block .metric{padding:2px 0;border:0}
+.stats-block dt,.stats-block dd{font-size:13px;line-height:1.5}
+.stats-block dd{font-family:inherit;font-weight:500;font-variant-numeric:tabular-nums}
+.stats-block progress{display:block;width:100%;height:5px;border:0;border-radius:5px;overflow:hidden;margin:7px 0 4px;background:var(--soft);color:var(--accent);appearance:none}
+.stats-block progress::-webkit-progress-bar{background:var(--soft)}
+.stats-block progress::-webkit-progress-value{background:currentColor}
+.stats-block progress::-moz-progress-bar{background:currentColor}
+.stats-block progress.wait,.stats-alert{color:var(--warn)}
+.snapshot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:13px 0 0;font-size:12px}
+.snapshot a{font-size:13px;flex:none}
+.snapshot .icon{width:14px;height:14px}
+.stats-alert{margin:0 0 7px;font-size:13px}
 textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px solid var(--outline);background:var(--bg);font:13px/1.5 var(--mono);padding:12px}
 #toast{position:fixed;bottom:24px;max-width:90%;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:10px 18px;font-size:14px;border-radius:10px;z-index:6;box-shadow:var(--shadow)}
 @media(max-width:1220px){.has-query #statsText{display:none}.has-query #statsButton{margin:0;gap:0}.has-query .dot{margin:0 4px}.has-query .guide-label{display:none}}
@@ -205,6 +228,9 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
   .page{padding:8px 11px}
   .sheet-row{padding:12px 0;gap:8px}
   .sheet-row code{font-size:12px}
+  .stats-sheet{padding:0 16px 15px}
+  .stats-block .metric{gap:6px;flex-wrap:wrap}
+  .stats-block dd{margin-left:auto}
 }
 @media(max-width:745px){.hints{display:none}}
 @media(max-width:420px){.filter-grid{grid-template-columns:1fr;gap:8px}}
@@ -334,6 +360,7 @@ function button(cls, name, label, action) {
   return b;
 }
 function modal(title, ...items) {
+  sheet.classList.toggle('stats-sheet',title==='Index statistics');
   $('sheetTitle').textContent = title;
   body.replaceChildren(...items);
   if (!sheet.open) sheet.showModal();
@@ -394,39 +421,168 @@ $('theme').onclick=()=>{
   terrain();
 };
 
-let stats, statsRequest;
+let stats, statsRequest, statsTimer;
+const count = n => Number.isFinite(n) ? format(n) : '—';
+function stamp(ts, fallback='Not yet') {
+  const date=new Date(ts*1000);
+  return ts>0 && Number.isFinite(date.getTime()) ? date.toISOString().slice(0,16).replace('T',' ')+' UTC' : fallback;
+}
+function statusLabel(rt) {
+  if(!rt) return '';
+  if(!rt.running) return 'Stopped';
+  const states=[rt.bootstrap?.state,rt.crawl?.state];
+  if(states.includes('retrying')) return 'Retrying';
+  if(states.includes('paused')) return 'Paused';
+  if(['pending','running'].includes(states[0])) return 'Seeding';
+  return states[1]==='running' ? 'Crawling' : 'Live';
+}
+function statsHeader(data) {
+  const state=statusLabel(data?.runtime);
+  let label='Index unavailable';
+  if(data) label=(state?state+' · ':'')+count(data.documents)+(state?' ':' indexed ')+(data.documents===1?'page':'pages');
+  $('statsText').textContent=label;
+  $('statsButton').title='Index statistics · '+label;
+  $('statsButton').setAttribute('aria-description',label);
+  $('statsButton').querySelector('.dot').className='dot '+(['Retrying','Paused'].includes(state)?'wait':!data || state==='Stopped'?'':'up');
+}
+function renderStats(data) {
+  const rt=data.runtime, seed=rt?.bootstrap, crawl=rt?.crawl;
+  const blocks=document.createDocumentFragment();
+  function section(title,state) {
+    const group=element('section','stats-block');
+    const heading=element('h3',null,title);
+    if(state) {
+      const label=state==='idle'?'Waiting':state.charAt(0).toUpperCase()+state.slice(1);
+      const tone=['running','complete'].includes(state)?'up':['retrying','paused'].includes(state)?'wait':'';
+      heading.append(element('span','stats-state '+tone,label));
+    }
+    const dl=element('dl');
+    group.append(heading,dl);
+    blocks.append(group);
+    return dl;
+  }
+  function bar(dl,name,used,total,warn=false) {
+    if(!Number.isFinite(used) || !Number.isFinite(total) || total<=0) return;
+    const p=element('progress',warn?'wait':null);
+    p.max=total;
+    p.value=used;
+    p.setAttribute('aria-label',name);
+    dl.after(p);
+  }
+  if(seed) {
+    const dl=section('Common Crawl',!rt.running && !['disabled','complete'].includes(seed.state)?'stopped':seed.state);
+    if(seed.state!=='disabled') {
+      metric(dl,'Files complete',seed.total?count(seed.completed)+' / '+count(seed.total):'Awaiting manifest');
+      metric(dl,'Active workers',count(rt.running?seed.active:0)+' / '+count(seed.workers));
+      metric(dl,'WET records · CCI URLs',count(seed.documents)+' · '+count(seed.urls));
+      bar(dl,'Common Crawl files complete',seed.completed,seed.total,seed.state==='paused');
+    }
+  }
+  if(crawl) {
+    const dl=section('Live crawler',rt.running?crawl.state:'stopped');
+    metric(dl,'Queued URLs',count(data.queue));
+    metric(dl,'Worker limit',count(crawl.workers));
+    metric(dl,'Jobs · indexed · failed',count(crawl.jobs)+' · '+count(crawl.indexed)+' · '+count(crawl.failed));
+    const ready=crawl.next_due && crawl.next_due<=rt.updated_at;
+    metric(dl,'Next scheduled fetch',ready && rt.running?'Due now':stamp(crawl.next_due,'No deadline'));
+  }
+  const dl=section('Collection');
+  metric(dl,'Indexed pages',count(data.documents));
+  if(data.tiers) metric(dl,'Full · passage · compact',['full','passage','compact'].map(k=>count(data.tiers[k])).join(' · '));
+  if(!crawl && data.queue!=null) metric(dl,'Queued URLs',count(data.queue));
+  if(data.blocked!=null) metric(dl,'Blocked URLs',count(data.blocked));
+  if(data.evictions!=null) metric(dl,'Evictions',count(data.evictions));
+  if(data.bytes!=null) {
+    metric(dl,'Disk usage',size(data.bytes)+(data.budget_bytes?' / '+size(data.budget_bytes):''));
+    bar(dl,'Storage budget used',data.bytes,data.budget_bytes,data.bytes>=.90*data.budget_bytes);
+  }
+  if(rt) {
+    const dl=section('Maintenance');
+    metric(dl,'Last PageRank update',stamp(rt.last_rank));
+    metric(dl,'Last optimization',stamp(rt.last_maintain));
+  }
+  $('statsData').replaceChildren(blocks);
+  $('statsTime').textContent=rt?.updated_at?'Updated '+stamp(rt.updated_at):'';
+  $('statsAlert').hidden=true;
+}
+function emptyMessage() {
+  const notice=$('emptyIndex') || (stats?.documents===0 && $('noMatch'));
+  if(!notice) return;
+  if(notice.id==='noMatch') {
+    notice.id='emptyIndex';
+    const action=notice.querySelector('button');
+    action.onclick=run;
+    action.title=action.querySelector('.label').textContent='Retry';
+    action.setAttribute('aria-label','Retry');
+  }
+  const rt=stats?.runtime;
+  let title='The index is empty', message='Add pages to the SIFT index, then try your search again.';
+  if(stats?.documents>0) {
+    title='New pages are available';
+    message='Search again to include the latest pages.';
+  } else if(rt?.running) {
+    const state=statusLabel(rt);
+    if(state==='Paused' || state==='Retrying') {
+      title=state==='Paused'?'Indexing is paused':'Waiting to retry';
+      message='Open index statistics to check the crawler and Common Crawl.';
+    } else if(state==='Seeding' || state==='Crawling' || stats.queue>0) {
+      title='Building the index';
+      message='The first pages will be searchable as soon as they are indexed. Try again in a moment.';
+    }
+  }
+  notice.querySelector('h2').textContent=title;
+  notice.querySelector('p').textContent=message;
+}
+function scheduleStats() {
+  clearTimeout(statsTimer);
+  if(stats?.runtime?.running && !document.hidden) statsTimer=setTimeout(()=>loadStats(),10000);
+}
+document.addEventListener('visibilitychange',()=>{
+  clearTimeout(statsTimer);
+  if(!document.hidden && stats?.runtime?.running && !statsRequest) loadStats();
+});
 async function loadStats(open=false) {
+  clearTimeout(statsTimer);
   statsRequest?.abort();
-  const request = statsRequest=new AbortController();
-  if (open) modal('Index statistics',element('p',null,'Loading statistics…'));
+  const request=statsRequest=new AbortController();
+  if(open) {
+    const alert=element('p','stats-alert');
+    alert.id='statsAlert';
+    alert.setAttribute('role','status');
+    alert.hidden=true;
+    const panel=element('div',null,'Loading statistics…');
+    panel.id='statsData';
+    const footer=element('p','snapshot'), updated=element('span');
+    updated.id='statsTime';
+    const link=element('a',null,'View JSON');
+    link.href='/api/stats';
+    link.append(icon('exit'));
+    footer.append(updated,link);
+    modal('Index statistics',alert,panel,footer);
+    if(stats) renderStats(stats);
+  }
   try {
     const data=await get('stats',request.signal);
     if (request.signal.aborted) return;
     stats=data;
-    $('statsText').textContent=format(data.documents)+' indexed '+(data.documents===1?'page':'pages');
-    document.querySelector('.dot').classList.add('up');
-    if (open && sheet.open && $('sheetTitle').textContent==='Index statistics') {
-      const dl=element('dl');
-      metric(dl,'Indexed pages',format(data.documents));
-      for(const [k,label] of [['full','Full'],['passage','Passage'],['compact','Compact']]){
-        if(data.tiers?.[k]!=null) metric(dl,label,format(data.tiers[k]));
-      }
-      for(const [k,label] of [['queue','Queued URLs'],['blocked','Blocked'],['evictions','Evictions']]){
-        if(data[k]!=null) metric(dl,label,format(data[k]));
-      }
-      if(data.bytes!=null) metric(dl,'Storage used',size(data.bytes));
-      if(data.budget_bytes!=null) metric(dl,'Storage budget',size(data.budget_bytes));
-      const link=element('a',null,'View JSON');
-      link.href='/api/stats';
-      link.append(icon('exit'));
-      modal('Index statistics',dl,link);
-    }
+    statsHeader(data);
+    emptyMessage();
+    if(sheet.open && $('statsData')) renderStats(data);
   } catch(e) {
     if(request.signal.aborted) return;
-    $('statsText').textContent='Index unavailable';
-    document.querySelector('.dot').classList.remove('up');
-    if(open && sheet.open && $('sheetTitle').textContent==='Index statistics') {
-      modal('Index statistics',element('p',null,'Could not load index statistics. Check that the SIFT server is running.'),button('action',null,'Retry',()=>loadStats(true)));
+    statsHeader(null);
+    if(sheet.open && $('statsData')) {
+      if(stats) {
+        $('statsAlert').textContent='Could not refresh. Showing the last available statistics.';
+        $('statsAlert').hidden=false;
+      } else {
+        modal('Index statistics',element('p',null,'Could not load index statistics. Check that the SIFT server is running.'),button('action',null,'Retry',()=>loadStats(true)));
+      }
+    }
+  } finally {
+    if(statsRequest===request) {
+      statsRequest=null;
+      scheduleStats();
     }
   }
 }
@@ -770,8 +926,11 @@ async function run() {
     if(!rows.length) {
       summary.textContent='No results · '+elapsed+' ms';
       if(offset) notice('No more results','The index may have changed since your last search.',button('action',null,'First page',()=>navigate(q)));
-      else if(stats?.documents===0) notice('The index is empty','Add pages to the SIFT index, then try your search again.',button('action',null,'Retry',run));
-      else notice('No matches found','Try fewer words, remove a filter or check your spelling.',button('action',null,'Edit search',()=>{input.focus();input.select()}));
+      else {
+        notice('No matches found','Try fewer words, remove a filter or check your spelling.',button('action',null,'Edit search',()=>{input.focus();input.select()}));
+        hits.firstElementChild.id='noMatch';
+        emptyMessage();
+      }
       return;
     }
     summary.textContent=(rows.length===1?'Result '+(offset+1):'Results '+(offset+1)+'–'+(offset+rows.length))+' · '+elapsed+' ms';

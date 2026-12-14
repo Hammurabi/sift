@@ -2,7 +2,7 @@
 //! Limits apply before allocating record bodies. Import stops are incremental,
 //! so a malformed file can leave earlier, valid records already committed.
 
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -23,6 +23,12 @@ const MIB: usize = 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_BODY: usize = 512 * 1024;
 const MAX_EXPANDED: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_WET_WIRE: u64 = 512 * MIB as u64;
+const MAX_MANIFEST_WIRE: u64 = 32 * MIB as u64;
+const MAX_MANIFEST_TEXT: usize = 64 * MIB;
+const MAX_PATHS: usize = 200_000;
+const BATCH_DOCS: usize = 128;
+const BATCH_BYTES: usize = 2 * MIB;
 
 #[derive(Args, Debug)]
 pub struct Import {
@@ -80,8 +86,13 @@ struct Stats {
     non_wet_records: u64,
 }
 
+enum Destination<'a> {
+    Index(&'a mut Store),
+    Producer(&'a mut dyn FnMut(Vec<Document>) -> Result<()>),
+}
+
 struct Sink<'a> {
-    store: &'a mut Store,
+    destination: Destination<'a>,
     tier: Option<&'a str>,
     limit: u64,
     pending: Vec<Document>,
@@ -93,7 +104,7 @@ impl<'a> Sink<'a> {
     fn new(store: &'a mut Store, tier: Option<&'a str>, limit: u64) -> Result<Self> {
         ensure!(limit > 0, "--limit must be positive");
         Ok(Self {
-            store,
+            destination: Destination::Index(store),
             tier,
             limit,
             pending: Vec::new(),
@@ -102,13 +113,28 @@ impl<'a> Sink<'a> {
         })
     }
 
+    fn producer(emit: &'a mut dyn FnMut(Vec<Document>) -> Result<()>) -> Self {
+        Self {
+            destination: Destination::Producer(emit),
+            tier: None,
+            limit: u64::MAX,
+            pending: Vec::new(),
+            bytes: 0,
+            stats: Stats::default(),
+        }
+    }
+
     fn flush(&mut self) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
         let batch = std::mem::take(&mut self.pending);
         self.bytes = 0;
-        for outcome in self.store.put_batch(batch)? {
+        let outcomes = match &mut self.destination {
+            Destination::Index(store) => store.put_batch(batch)?,
+            Destination::Producer(emit) => return emit(batch),
+        };
+        for outcome in outcomes {
             match outcome {
                 Outcome::Indexed => self.stats.indexed += 1,
                 Outcome::Updated => self.stats.updated += 1,
@@ -180,14 +206,25 @@ impl<'a> Sink<'a> {
             true
         });
         doc.links.shrink_to_fit();
-        self.bytes += doc.text.len() + doc.title.len() + doc.description.len()
-            + doc.url.len() + link_bytes + doc.links.len() * std::mem::size_of::<String>();
+        let bytes = doc.text.len() + doc.title.len() + doc.description.len()
+            + doc.lang.len() + doc.tier.len() + doc.url.len() + link_bytes
+            + doc.links.len() * std::mem::size_of::<String>()
+            + doc.embedding.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<f32>());
+        // Never queue an oversized batch, even when the next record is a
+        // half-megabyte page. A blocked callback applies backpressure here.
+        if self.bytes + bytes > BATCH_BYTES {
+            self.flush()?;
+            if !self.stats.stop.is_empty() {
+                return Ok(());
+            }
+        }
+        self.bytes += bytes;
         self.pending.push(doc);
         self.stats.submitted += 1;
         if self.stats.submitted >= self.limit {
             self.stats.stop = "limit";
         }
-        if self.pending.len() >= 128 || self.bytes >= 2 * MIB || !self.stats.stop.is_empty() {
+        if self.pending.len() >= BATCH_DOCS || self.bytes >= BATCH_BYTES || !self.stats.stop.is_empty() {
             self.flush()?;
         }
         Ok(())
@@ -371,7 +408,7 @@ fn json_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
     Ok(())
 }
 
-fn process<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result<()> {
+fn decode<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result<()> {
     let source: Box<dyn Read + '_> = if gzip {
         Box::new(MultiGzDecoder::new(raw))
     } else {
@@ -389,6 +426,11 @@ fn process<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result
         input.get_ref().limit() > 0,
         "source exceeds 4 GiB expanded limit"
     );
+    Ok(())
+}
+
+fn process<R: Read>(raw: R, gzip: bool, wet: bool, out: &mut Sink<'_>) -> Result<()> {
+    decode(raw, gzip, wet, out)?;
     out.flush()
 }
 
@@ -480,22 +522,34 @@ fn valid_path(path: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+fn paths<R: BufRead>(mut manifest: R, mut accept: impl FnMut(&str)) -> Result<()> {
+    let mut buf = Vec::new();
+    let mut rows = 0usize;
+    let mut bytes = 0usize;
+    loop {
+        let n = line(&mut manifest, &mut buf, 1024)?;
+        if n == 0 { break; }
+        bytes += n;
+        rows += 1;
+        let path = std::str::from_utf8(&buf)?;
+        ensure!(
+            rows <= MAX_PATHS && bytes <= MAX_MANIFEST_TEXT && valid_path(path),
+            "unexpected WET manifest entry"
+        );
+        accept(path);
+    }
+    ensure!(rows > 0, "empty WET manifest");
+    Ok(())
+}
+
 // Bottom-k hashing gives reproducible file sampling without keeping a path
 // table. Prefix limits inside the selected files can still bias page coverage.
-fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<String>> {
+fn sample<R: BufRead>(manifest: R, count: usize, seed: &str) -> Result<Vec<String>> {
     ensure!((1..=32).contains(&count), "--files must be in 1..=32");
     let mut heap: BinaryHeap<([u8; 32], String)> = BinaryHeap::with_capacity(count + 1);
     let mut base = blake3::Hasher::new();
     base.update(seed.as_bytes()).update(&[0]);
-    let mut buf = Vec::new();
-    let mut rows = 0usize;
-    while line(&mut manifest, &mut buf, 1024)? != 0 {
-        rows += 1;
-        let path = std::str::from_utf8(&buf)?;
-        ensure!(
-            rows <= 200_000 && valid_path(path),
-            "unexpected WET manifest entry"
-        );
+    paths(manifest, |path| {
         let hash = *base.clone().update(path.as_bytes()).finalize().as_bytes();
         if heap.len() < count || heap.peek().is_some_and(|(h, _)| hash < *h) {
             heap.push((hash, path.to_owned()));
@@ -503,7 +557,7 @@ fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<S
                 heap.pop();
             }
         }
-    }
+    })?;
     let mut paths: Vec<_> = heap.into_sorted_vec().into_iter().map(|(_, p)| p).collect();
     paths.dedup();
     ensure!(paths.len() == count, "not enough distinct archive paths");
@@ -512,7 +566,7 @@ fn sample<R: BufRead>(mut manifest: R, count: usize, seed: &str) -> Result<Vec<S
 
 // Never shorten a server-requested delay. If it exceeds the wait budget,
 // return the error and let a later invocation resume.
-fn retry_delay(status: u16, attempt: u32, header: Option<&str>, clock: i64) -> Result<Duration> {
+pub(crate) fn retry_delay(status: u16, attempt: u32, header: Option<&str>, clock: i64) -> Result<Duration> {
     ensure!(matches!(status, 429 | 503) && attempt < 3,
         "archive HTTP {status} after {} request(s)", attempt + 1);
     let wait = match header.map(str::trim) {
@@ -574,15 +628,10 @@ fn fetch(client: &Client, path: &str, budget: u64, stats: &mut Stats)
     }
 }
 
-pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
-    ensure!(
-        (1..=4096).contains(&opts.input_mib),
-        "input budget must be 1..=4096 MiB"
-    );
-    ensure!((1..=32).contains(&opts.files), "expected 1..=32 files");
-    let budget = opts.input_mib * MIB as u64;
-    let mut out = Sink::new(store, Some(&opts.tier), opts.limit)?;
-    let client = Client::builder()
+/// Clone this client for archive workers to share the HTTP connection pool.
+/// The parser owns gzip decoding, including concatenated WET members.
+pub fn archive_client() -> Result<Client> {
+    Ok(Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -592,7 +641,73 @@ pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
         .user_agent("Sift-WET/1.0")
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600))
-        .build()?;
+        .build()?)
+}
+
+fn manifest_object<R: Read>(mut raw: io::Take<R>) -> Result<Vec<String>> {
+    let mut list = Vec::new();
+    paths(BufReader::new(MultiGzDecoder::new(&mut raw)), |path| {
+        list.push(path.to_owned());
+    })?;
+    // A missing tail can coincide exactly with a valid gzip boundary.
+    ensure!(raw.limit() == 0, "truncated WET manifest");
+    let mut seen = HashSet::with_capacity(list.len());
+    ensure!(
+        list.iter().all(|path| seen.insert(path.as_str())),
+        "duplicate WET manifest entry"
+    );
+    drop(seen);
+    Ok(list)
+}
+
+/// Return the complete, validated list in manifest order. The scheduler
+/// records object paths for checkpointing only after this call succeeds.
+pub fn wet_manifest(client: &Client) -> Result<Vec<String>> {
+    let raw = fetch(client, MANIFEST, MAX_MANIFEST_WIRE, &mut Stats::default())?
+        .context("WET manifest exceeds 32 MiB input budget")?;
+    manifest_object(raw)
+}
+
+fn wet_object<R: Read>(
+    mut raw: io::Take<R>,
+    emit: &mut dyn FnMut(Vec<Document>) -> Result<()>,
+) -> Result<u64> {
+    let mut out = Sink::producer(emit);
+    decode(&mut raw, true, true, &mut out)?;
+    ensure!(raw.limit() == 0, "truncated WET response");
+    ensure!(
+        out.stats.records > 0 && out.stats.non_wet_records == 0,
+        "expected a WET conversion stream"
+    );
+    out.flush()?;
+    Ok(out.stats.submitted)
+}
+
+/// Stream one object without writing an archive file. Each successful call to
+/// the callback transfers at most 128 documents and 2 MiB of field data.
+/// The return count includes duplicates; only the writer knows admissions.
+/// On failure the caller may have received earlier batches and must replay
+/// the object before marking it complete. A callback error stops immediately.
+pub fn stream_wet<F: FnMut(Vec<Document>) -> Result<()>>(
+    client: &Client,
+    path: &str,
+    mut emit: F,
+) -> Result<u64> {
+    ensure!(valid_path(path), "expected a WET object from the pinned archive");
+    let raw = fetch(client, path, MAX_WET_WIRE, &mut Stats::default())?
+        .context("WET object exceeds 512 MiB input budget")?;
+    wet_object(raw, &mut emit).with_context(|| format!("decode {path}"))
+}
+
+pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
+    ensure!(
+        (1..=4096).contains(&opts.input_mib),
+        "input budget must be 1..=4096 MiB"
+    );
+    ensure!((1..=32).contains(&opts.files), "expected 1..=32 files");
+    let budget = opts.input_mib * MIB as u64;
+    let mut out = Sink::new(store, Some(&opts.tier), opts.limit)?;
+    let client = archive_client()?;
     let raw = fetch(&client, MANIFEST, budget, &mut out.stats)?
         .context("manifest exceeds input budget")?;
     let paths = sample(
@@ -648,6 +763,92 @@ mod tests {
             limit: 100,
             discard_wet: false,
         }
+    }
+
+    fn wire(bytes: &[u8]) -> io::Take<&[u8]> {
+        bytes.take(bytes.len() as u64)
+    }
+
+    #[test]
+    fn producer_batches_are_bounded_and_flush_at_eof() -> Result<()> {
+        let mut bytes = member("warcinfo", "info", b"metadata")?;
+        let body = vec![b'x'; MAX_BODY];
+        for i in 0..5 {
+            bytes.extend(member("conversion", &format!("{i}"), &body)?);
+        }
+        let mut sizes = Vec::new();
+        let mut urls = Vec::new();
+        let count = wet_object(wire(&bytes), &mut |batch| {
+            let n: usize = batch.iter().map(|d| d.text.len() + d.title.len() + d.url.len()).sum();
+            assert!(n <= BATCH_BYTES && batch.len() <= BATCH_DOCS);
+            sizes.push(batch.len());
+            urls.extend(batch.into_iter().map(|d| d.url));
+            Ok(())
+        })?;
+        assert_eq!(count, 5);
+        assert_eq!(sizes, [3, 2]);
+        assert_eq!(urls[0], "https://example.org/0");
+        assert_eq!(urls[4], "https://example.org/4");
+        Ok(())
+    }
+
+    #[test]
+    fn producer_stops_at_the_first_rejected_batch() -> Result<()> {
+        let page = member("conversion", "sample", b"A small archived document")?;
+        let mut input = page.repeat(BATCH_DOCS + 1);
+        // A malformed tail would produce a different error if decoding continued.
+        input.extend_from_slice(b"not another member");
+        let mut calls = 0;
+        let error = wet_object(wire(&input), &mut |batch| {
+            calls += 1;
+            assert_eq!(batch.len(), BATCH_DOCS);
+            anyhow::bail!("writer stopped")
+        }).unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "writer stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn producer_requires_complete_members_and_declared_length() -> Result<()> {
+        let member = member("conversion", "one", b"Single WET page")?;
+        let mut emitted = 0;
+        let mut emit = |batch: Vec<Document>| -> Result<()> {
+            emitted += batch.len();
+            Ok(())
+        };
+        // Valid gzip EOF at an object boundary still violates a larger declared length.
+        assert!(wet_object(member.as_slice().take(member.len() as u64 + 1), &mut emit).is_err());
+        assert!(wet_object(wire(&member[..member.len()-1]), &mut emit).is_err());
+        assert_eq!(emitted, 0);
+        let mut data = member.repeat(BATCH_DOCS + 1);
+        data.truncate(data.len()-1);
+        let mut prior = 0;
+        assert!(wet_object(wire(&data), &mut |batch| {
+            prior += batch.len();
+            Ok(())
+        }).is_err());
+        assert_eq!(prior, BATCH_DOCS);
+        Ok(())
+    }
+
+    #[test]
+    fn producer_manifest_validates_before_scheduling() -> Result<()> {
+        fn compress(data: &str) -> Result<Vec<u8>> {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(data.as_bytes())?;
+            Ok(gzip.finish()?)
+        }
+        let a = format!("{CRAWL}segments/123.4/wet/CC-MAIN-20261114-2.warc.wet.gz");
+        let b = format!("{CRAWL}segments/123.4/wet/CC-MAIN-20261114-1.warc.wet.gz");
+        let valid = compress(&format!("{a}\n{b}\n"))?;
+        assert_eq!(manifest_object(wire(&valid))?, [a.clone(), b]);
+        for text in [String::new(), format!("{a}\n{a}\n"), format!("{a}\n../outside\n")] {
+            assert!(manifest_object(wire(&compress(&text)?)).is_err());
+        }
+        assert!(manifest_object(wire(&valid[..valid.len()-1])).is_err());
+        assert!(manifest_object(valid.as_slice().take(valid.len() as u64+1)).is_err());
+        Ok(())
     }
 
     #[test]

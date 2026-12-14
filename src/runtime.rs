@@ -1,0 +1,329 @@
+//! Supervises an automatic service. HTTP is bound before collection starts.
+//! Archive transfers, crawling and maintenance use separate WAL connections.
+use crate::{bootstrap, crawl, ranking, server, store::{now,Store}};
+use anyhow::{bail, ensure, Context, Result};
+use clap::{Args, ValueEnum};
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{json,Value};
+use std::{
+    fs::{self,File,OpenOptions}, net::SocketAddr, path::Path,
+    sync::{atomic::{AtomicBool,Ordering},Arc,Mutex},
+    thread, time::{Duration,Instant},
+};
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
+pub enum Source { Both, Cci, Wet }
+
+#[derive(Args, Debug, Clone)]
+pub struct Config {
+    /// Loopback HTTP address for automatic mode.
+    #[arg(long,default_value="127.0.0.1:8787")]
+    pub bind:SocketAddr,
+    /// HTTP query workers.
+    #[arg(long,default_value_t=4)]
+    pub search_workers:usize,
+    /// Maximum simultaneous Common Crawl transfers across both sources (1..16).
+    #[arg(long,default_value_t=4)]
+    pub seed_workers:usize,
+    /// Maximum simultaneous live origins (1..256).
+    #[arg(long,default_value_t=16)]
+    pub crawl_workers:usize,
+    /// Initial November plan. CCI discovers URLs and WET indexes extracted text.
+    #[arg(long,value_enum,default_value="both")]
+    pub seed_source:Source,
+    /// New plan only. WET object count, zero for one pass over all files.
+    #[arg(long,default_value_t=0)]
+    pub seed_files:u32,
+    /// New plan only. CCI shard count, zero to sample every shard.
+    #[arg(long,default_value_t=0)]
+    pub cci_files:u32,
+    /// New plan only. Maximum HTML URLs sampled per CCI shard.
+    #[arg(long,default_value_t=128,value_parser=clap::value_parser!(u32).range(1..=65536))]
+    pub cci_urls:u32,
+    /// Skip initialization and pause any existing bootstrap during this run.
+    #[arg(long)]
+    pub no_seed:bool,
+    /// Keep live fetching off during this run. Preserve the frontier.
+    #[arg(long)]
+    pub no_crawl:bool,
+    /// Explicit public URL to add to the live frontier. Repeatable.
+    #[arg(long="start-url")]
+    pub start_urls:Vec<String>,
+    /// Capacity including scheduled revisits.
+    #[arg(long,default_value_t=100_000)]
+    pub max_queue:usize,
+    #[arg(long,default_value_t=6)]
+    pub max_depth:u16,
+    /// Minimum gap between fetches from one origin in milliseconds.
+    #[arg(long,default_value_t=2000)]
+    pub delay_ms:u64,
+    /// Base revisit interval before adaptive scheduling.
+    #[arg(long,default_value_t=168)]
+    pub refresh_hours:u32,
+    /// Crawler product token, version and public contact information.
+    #[arg(long,default_value="SkimBot/0.3")]
+    pub user_agent:String,
+    /// Minimum seconds between graph refreshes. Zero disables this timer.
+    #[arg(long,default_value_t=21600)]
+    pub rank_interval_secs:u32,
+    /// Minimum seconds between bounded merges. Zero disables this timer.
+    #[arg(long,default_value_t=900)]
+    pub maintenance_interval_secs:u32,
+}
+
+pub fn storage_bytes(s:&str)->std::result::Result<u64,String> {
+    let s=s.trim();
+    let i=s.find(|c:char|!c.is_ascii_digit()).unwrap_or(s.len());
+    let n=s[..i].parse::<u64>().map_err(|_|"expected a whole number with optional storage unit")?;
+    let scale=match s[i..].trim().to_ascii_lowercase().as_str() {
+        ""|"b"=>1, "kb"=>1000, "mb"=>1_000_000, "gb"=>1_000_000_000, "tb"=>1_000_000_000_000,
+        "kib"=>1<<10, "mib"=>1<<20, "gib"=>1<<30, "tib"=>1<<40,
+        _=>return Err("use bytes, MB, GB, TB, MiB, GiB or TiB".to_owned()),
+    };
+    n.checked_mul(scale).ok_or_else(||"storage budget overflow".to_owned())
+}
+
+// The OS releases this lock after a crash. Never remove or replace the file
+// while another instance could still be holding the original inode.
+pub fn acquire(dir:&Path)->Result<File> {
+    ensure!(!dir.as_os_str().is_empty(),"directory cannot be empty");
+    fs::create_dir_all(dir)?;
+    let path=dir.join("engine.sift.lock");
+    if let Ok(s)=path.symlink_metadata(){ensure!(s.is_file(),"expected a regular lock file");}
+    let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    lock.try_lock().context("another SIFT collector already owns this directory")?;
+    Ok(lock)
+}
+
+pub fn status(db:&Connection)->Result<Value>{
+    if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='service'")?.exists([])? {
+        return Ok(Value::Null);
+    }
+    let s:Option<String>=db.query_row("SELECT snapshot FROM service WHERE id=1",[],|r|r.get(0)).optional()?;
+    let Some(s)=s else{return Ok(Value::Null)};
+    let mut info:Value=serde_json::from_str(&s)?;
+    if now().saturating_sub(info["updated_at"].as_i64().unwrap_or(0))>30 {
+        info["running"]=json!(false);
+    }
+    Ok(info)
+}
+
+pub fn stop(dir:&Path)->Result<Value>{
+    ensure!(dir.join("sift.sqlite3").is_file(),"no SIFT database in this directory");
+    let s=Store::open(dir,None)?;
+    ensure!(status(&s.db)?["running"]==true,"no active automatic service");
+    s.db.execute("UPDATE service SET stop=1 WHERE id=1",[])?;
+    Ok(json!({"stop_requested":true}))
+}
+
+fn tick(halt:&AtomicBool,ms:u64) {
+    let end=Instant::now()+Duration::from_millis(ms);
+    while !halt.load(Ordering::Relaxed) && Instant::now()<end {
+        thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(250)));
+    }
+}
+
+#[derive(Default,Clone,serde::Serialize)]
+struct Live {
+    state:&'static str, workers:usize,jobs:u64,indexed:u64,updated:u64,failed:u64,unchanged:u64,
+    refused:u64,retired:u64,next_due:Option<i64>,
+}
+
+fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
+        view:Arc<Mutex<Live>>,halt:Arc<AtomicBool>) {
+    while !halt.load(Ordering::Relaxed) {
+        if store.pressured().unwrap_or(true) {
+            view.lock().unwrap().state="paused";
+            if let Err(e)=store.relieve_pressure(){ eprintln!("Skim pressure recovery: {e:#}"); }
+            tick(&halt,5_000);
+            continue;
+        }
+        view.lock().unwrap().state="running";
+        let delay=match session.step(&mut store,&cfg) {
+            Ok(out)=>{
+                let mut v=view.lock().unwrap();
+                let n=|k:&str|out[k].as_u64().unwrap_or(0);
+                v.jobs+=n("jobs");
+                v.indexed+=n("indexed");
+                v.updated+=n("updated");
+                v.failed+=n("failed");
+                v.unchanged+=n("unchanged");
+                v.refused+=n("refused");
+                v.retired+=n("retired");
+                v.next_due=store.db.query_row("SELECT min(due) FROM skim_queue",[],|r|r.get(0)).ok().flatten();
+                if n("jobs")==0 {
+                    v.state="idle";
+                    // Periodic wakeup also catches newly admitted archive URLs.
+                    if v.next_due.is_some_and(|t|t<=now()) {500} else {2_000}
+                }else{0}
+            }
+            Err(e)=>{
+                eprintln!("Skim will retry: {e:#}");
+                view.lock().unwrap().state="retrying";
+                let _=store.relieve_pressure();
+                5_000
+            }
+        };
+        tick(&halt,delay);
+    }
+}
+
+fn due(last:Option<i64>,started:i64,interval:u32)->bool{
+    interval!=0 && now().saturating_sub(last.unwrap_or(started))>=i64::from(interval)
+}
+
+fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<()> {
+    let (mut ranked,mut maintained):(Option<i64>,Option<i64>)=s.db.query_row(
+        "SELECT ranked,maintained FROM service WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let mut rank_retry=0;
+    let mut maintain_retry=0;
+    while !halt.load(Ordering::Relaxed) {
+        if due(maintained,started,cfg.maintenance_interval_secs) && now()>=maintain_retry {
+            match s.maintain().and_then(|_|{
+                s.db.execute("UPDATE service SET maintained=? WHERE id=1",[now()])?;
+                Ok(())
+            }){
+                Ok(())=>maintained=Some(now()),
+                Err(e)=>{eprintln!("Maintenance deferred: {e:#}");maintain_retry=now()+60;}
+            }
+        }
+        if due(ranked,started,cfg.rank_interval_secs) && now()>=rank_retry {
+            match ranking::rebuild(&mut s.db,20).and_then(|_|{
+                s.db.execute("UPDATE service SET ranked=? WHERE id=1",[now()])?;
+                Ok(())
+            }){
+                Ok(())=>ranked=Some(now()),
+                Err(e)=>{eprintln!("PageRank deferred: {e:#}");rank_retry=now()+60;}
+            }
+        }
+        tick(&halt,1000);
+    }
+    Ok(())
+}
+
+
+fn heartbeat(db:&Connection,started:i64,running:bool,
+             boot:&Mutex<bootstrap::Progress>,view:&Mutex<Live>,workers:usize)->Result<()> {
+    let (ranked,maintained):(Option<i64>,Option<i64>)=db.query_row(
+        "SELECT ranked,maintained FROM service WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let info=json!({
+        "running":running, "updated_at":now(), "started_at":started,
+        "bootstrap":bootstrap::summary(db,&boot.lock().unwrap(),workers)?,
+        "crawl":view.lock().unwrap().clone(),
+        "last_rank":ranked,"last_maintain":maintained
+    });
+    db.execute("UPDATE service SET snapshot=? WHERE id=1",[info.to_string()])?;
+    Ok(())
+}
+
+pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
+    ensure!((1..=16).contains(&cfg.seed_workers),"use 1 to 16 seed workers");
+    ensure!(cfg.bind.ip().is_loopback() && cfg.bind.port()!=0,"use a loopback address and nonzero port");
+    ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
+    let _owner=acquire(dir)?;
+    let s=Store::open(dir,budget)?;
+    let root=s.dir.clone();
+    let crawl_cfg=crawl::Crawl {
+        urls:cfg.start_urls.clone(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,
+        delay_ms:cfg.delay_ms,user_agent:cfg.user_agent.clone(),max_queue:cfg.max_queue,
+        refresh_hours:cfg.refresh_hours,max_depth:cfg.max_depth,
+    };
+    let mut writer=Store::open(&root,None)?;
+    let session=crawl::Session::new(&mut writer,&crawl_cfg)?;
+    let maintenance=Store::open(&root,None)?;
+    let http=server::listen(&root,cfg.bind,cfg.search_workers)?;
+    s.db.execute_batch("CREATE TABLE IF NOT EXISTS service(
+        id INTEGER PRIMARY KEY CHECK(id=1), stop INTEGER NOT NULL DEFAULT 0,
+        snapshot TEXT NOT NULL DEFAULT '{}', ranked INTEGER, maintained INTEGER);
+        INSERT INTO service(id) VALUES(1) ON CONFLICT(id) DO UPDATE SET stop=0;")?;
+    bootstrap::init(&s.db,&cfg)?;
+    let halt=Arc::new(AtomicBool::new(false));
+    let boot=Arc::new(Mutex::new(bootstrap::Progress{
+        state:if cfg.no_seed {"disabled"} else {"pending"},active:0,
+    }));
+    let view=Arc::new(Mutex::new(Live{
+        state:if cfg.no_crawl {"paused"} else {"idle"},workers:cfg.crawl_workers,
+        ..Live::default()
+    }));
+    let started=now();
+    let publish=|running|heartbeat(&s.db,started,running,&boot,&view,cfg.seed_workers);
+    publish(true)?;
+    let mut tasks=Vec::new();
+    if !cfg.no_seed {
+        let (state,stop,dir)=(boot.clone(),halt.clone(),root.clone());
+        let (workers,cap)=(cfg.seed_workers,cfg.max_queue);
+        tasks.push(thread::spawn(move || {
+            if let Err(e)=bootstrap::run(dir,workers,cap,state.clone(),stop) {
+                eprintln!("Archive coordinator stopped: {e:#}");
+                let mut p=state.lock().unwrap();
+                p.active=0;
+                p.state="error";
+            }
+        }));
+    }
+    if !cfg.no_crawl {
+        let (stats,stop)=(view.clone(),halt.clone());
+        tasks.push(thread::spawn(move ||live(writer,session,crawl_cfg,stats,stop)));
+    }
+    {
+        let (settings,stop)=(cfg.clone(),halt.clone());
+        tasks.push(thread::spawn(move || {
+            if let Err(e)=periodic(maintenance,settings,stop,started) {
+                eprintln!("Periodic maintenance stopped: {e:#}");
+            }
+        }));
+    }
+    let mut last=Instant::now();
+    loop {
+        tick(&halt,500);
+        if http.iter().any(thread::JoinHandle::is_finished) {
+            halt.store(true,Ordering::Relaxed);
+            let _=publish(false);
+            bail!("HTTP worker exited");
+        }
+        match s.db.query_row("SELECT stop FROM service WHERE id=1",[],|r|r.get::<_,bool>(0)) {
+            Ok(true)=>break,
+            Ok(false)=>{},
+            Err(e)=>eprintln!("Could not read stop flag: {e}"),
+        }
+        if last.elapsed()>=Duration::from_secs(3) {
+            if let Err(e)=publish(true) { eprintln!("Heartbeat deferred: {e:#}"); }
+            last=Instant::now();
+        }
+    }
+    halt.store(true,Ordering::Relaxed);
+    // Keep shutdown bounded even for slow network reads. Any interrupted
+    // transaction rolls back, and only a finished object has a completion bit.
+    let grace=Instant::now()+Duration::from_secs(3);
+    while Instant::now()<grace && tasks.iter().any(|h|!h.is_finished()) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    publish(false)?;
+    Ok(json!({"stopped":true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_units_are_explicit_and_checked() {
+        assert_eq!(storage_bytes("2TB").unwrap(),2_000_000_000_000);
+        assert_eq!(storage_bytes("128MiB").unwrap(),134_217_728);
+        assert_eq!(storage_bytes("160000000").unwrap(),160_000_000);
+        assert!(storage_bytes("1.5TB").is_err());
+        assert!(storage_bytes("18446744073709551615TiB").is_err());
+        assert!(storage_bytes("100watts").is_err());
+    }
+
+    #[test]
+    fn heartbeat_goes_stale_after_abrupt_exit()->Result<()> {
+        let db=Connection::open_in_memory()?;
+        assert!(status(&db)?.is_null());
+        db.execute_batch("CREATE TABLE service(id INTEGER,snapshot TEXT);")?;
+        db.execute("INSERT INTO service VALUES(1,?)",
+            [json!({"running":true,"updated_at":now()-40}).to_string()])?;
+        assert_eq!(status(&db)?["running"],false);
+        Ok(())
+    }
+}

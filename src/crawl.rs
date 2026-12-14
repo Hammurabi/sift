@@ -46,7 +46,7 @@ pub struct Crawl {
     /// URL jobs this invocation, including redirects and errors. Robots are extra.
     #[arg(long, default_value_t = 100)]
     pub limit: usize,
-    /// Up to 32 distinct origins per batch.
+    /// Up to 256 distinct origins per batch.
     #[arg(long, default_value_t = 8)]
     pub workers: usize,
     /// Minimum gap between request starts per origin, 1000 to 30000 ms.
@@ -195,7 +195,9 @@ impl Network {
                 .timeout(Duration::from_secs(18)).connect_timeout(Duration::from_secs(6))
                 .build()?;
             let mut pool = self.clients.lock().unwrap();
-            if pool.len() >= cfg.workers * 2 {
+            // Every blocking client owns a runtime thread. Bound idle reuse
+            // even when the user allocates hundreds of crawl workers.
+            if pool.len() >= (cfg.workers * 2).clamp(4, 96) {
                 if let Some(old) = pool.keys().next().cloned() { pool.remove(&old); }
             }
             pool.insert(key, client.clone());
@@ -463,7 +465,12 @@ impl Network {
             self.defer(&origin, millis().saturating_add(policy.delay_ms.min(i64::MAX as u64) as i64));
             let rules = Arc::new(policy);
             let mut cache = self.robots.lock().unwrap();
-            if cache.len() >= 128 { cache.clear(); }
+            if cache.len() >= 256 {
+                cache.retain(|_, (expiry, _)| *expiry > now());
+                if cache.len() >= 256 {
+                    if let Some(old) = cache.keys().next().cloned() { cache.remove(&old); }
+                }
+            }
             cache.insert(origin, (now() + 3600, Arc::clone(&rules)));
             return Ok(rules);
         }
@@ -611,23 +618,70 @@ fn next_refresh(hours: u32, step: i64, changed: Option<bool>) -> (i64, i64) {
     (next, (base / 4) << (next + 2))
 }
 
-fn enqueue(db: &Connection, raw: &str, depth: u16, hops: u8, room: &mut usize) -> Result<()> {
-    if *room == 0 { return Ok(()); }
-    let Ok(url) = canonical_url(raw) else { return Ok(()) };
-    let Ok(u) = checked(Url::parse(&url)?) else { return Ok(()) };
-    let score = if depth == 0 || hops > 0 { 60 } else { priority(&u) };
-    insert_url(db, &u, depth, hops, room, score)
+fn queue_len(db: &Connection) -> Result<usize> {
+    Ok(db.prepare_cached("SELECT n_queue FROM live_counts WHERE id=1")?
+        .query_row([], |r| r.get::<_, i64>(0))?.try_into()?)
 }
 
 fn insert_url(db: &Connection, u: &Url, depth: u16, hops: u8,
-    room: &mut usize, score: i64) -> Result<()> {
-    if *room == 0 { return Ok(()); }
-    let added = db.prepare_cached(
+    max_queue: usize, score: i64) -> Result<usize> {
+    // The trigger-maintained count is tested in the same write that claims
+    // the slot. Cached capacity alone races concurrent archive writers.
+    Ok(db.prepare_cached(
         "INSERT OR IGNORE INTO skim_queue(url,origin,depth,hops,due)
-         SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)"
-    )?.execute(params![u.as_str(), u.origin().ascii_serialization(), depth, hops, now() - 30 * score])?;
-    *room -= added;
-    Ok(())
+         SELECT ?1,?2,?3,?4,?5 FROM live_counts WHERE id=1 AND n_queue < ?6
+            AND NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)"
+    )?.execute(params![u.as_str(), u.origin().ascii_serialization(), depth, hops,
+                      now() - 30 * score, i64::try_from(max_queue)?])?)
+}
+
+/// Add bootstrap candidates without resetting existing retries or revisits.
+/// The caller may include this in its own checkpoint transaction.
+pub fn seed_urls(db: &Connection, urls: &[String], max_queue: usize) -> Result<usize> {
+    let room = max_queue.saturating_sub(queue_len(db)?);
+    let mut added = 0;
+    for raw in urls {
+        if added >= room { break; }
+        let Ok(url) = canonical_url(raw) else { continue };
+        let Ok(u) = checked(Url::parse(&url)?) else { continue };
+        added += insert_url(db, &u, 0, 0, max_queue, 60)?;
+    }
+    Ok(added)
+}
+
+// On a full frontier, rotate an unproductive schedule only when its
+// replacement is both unseen and eligible. Keep the indexed page and all
+// unrelated deadlines. The caller already holds the SQLite write lock.
+fn rotate_schedule(db: &Connection, source: &str, depth: u16, max_queue: usize,
+                   choices: &[(Url, i64)]) -> Result<usize> {
+    let mut eligible = db.prepare_cached(
+        "SELECT NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)
+            AND NOT EXISTS (SELECT 1 FROM skim_queue WHERE url=?1)
+            AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?1)"
+    )?;
+    for (u, score) in choices.iter().take(32) {
+        if *score < 25 || !eligible.query_row([u.as_str()], |r| r.get::<_, bool>(0))? {
+            continue;
+        }
+        if db.execute("DELETE FROM skim_queue WHERE url=?1", [source])? == 0 {
+            break;
+        }
+        ensure!(insert_url(db, u, depth, 0, max_queue, *score)? == 1,
+            "unable to replace a stale crawl schedule");
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+// Leave explicit starting URLs and known fast-changing pages in rotation.
+// A small sample of first visits trades its slot for the next unseen page.
+// This keeps discovery moving when a bootstrap fills every available slot.
+fn may_rotate(source: &str, depth: u16, step: i64, cfg: &Crawl) -> bool {
+    if step < 0 || cfg.urls.iter().any(|s| canonical_url(s).ok().as_deref() == Some(source)) {
+        return false;
+    }
+    if depth > 0 && step >= 2 { return true; }
+    step == 0 && (blake3::hash(source.as_bytes()).as_bytes()[0] & 15) == 0
 }
 
 fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
@@ -675,43 +729,81 @@ fn save_gates(net: &mut Network, db: &Connection) -> Result<()> {
     tx.execute("DELETE FROM skim_gate WHERE until_ms<=?1", [t])?;
     let gates = net.gates.get_mut().unwrap();
     gates.retain(|_, until| *until > t);
-    for (k, until) in gates.iter() {
-        tx.execute("INSERT OR REPLACE INTO skim_gate VALUES (?1,?2)", params![k, until])?;
+    {
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO skim_gate VALUES (?1,?2) ON CONFLICT(k) DO UPDATE
+             SET until_ms=excluded.until_ms WHERE excluded.until_ms > skim_gate.until_ms"
+        )?;
+        for (k, until) in gates.iter() {
+            upsert.execute(params![k, until])?;
+        }
     }
     tx.commit()?;
     Ok(())
 }
 
-/// Run one bounded crawl. Network failures stay scheduled for later calls.
-pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
-    let cfg = options;
-    ensure!((1..=32).contains(&cfg.workers), "workers must be 1..=32");
+fn validate(cfg: &Crawl) -> Result<()> {
+    ensure!((1..=256).contains(&cfg.workers), "workers must be 1..=256");
     ensure!((1000..=30000).contains(&cfg.delay_ms), "delay-ms must be 1000..=30000");
     ensure!(cfg.refresh_hours > 0 && cfg.max_queue > 0, "refresh-hours and max-queue must be positive");
+    ensure!(i64::try_from(cfg.max_queue).is_ok(), "max-queue too large");
     ensure!(!bot_name(cfg).is_empty() && bot_name(cfg).bytes()
         .all(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'-')
         && header::HeaderValue::from_str(&cfg.user_agent).is_ok(), "invalid crawler identity");
-    let mut net = restore_gates(&store.db)?;
-    store.db.execute(
-        "DELETE FROM skim_queue WHERE url IN (SELECT url FROM blocked)", [],
-    )?;
-    let count: usize = store.db.query_row("SELECT n_queue FROM live_counts WHERE id=1", [], |r| r.get::<_, i64>(0))?.try_into()?;
-    let mut room = cfg.max_queue.saturating_sub(count);
-    ensure!(count <= cfg.max_queue, "existing frontier exceeds max-queue");
-    {
-        let tx = store.db.unchecked_transaction()?;
+    Ok(())
+}
+
+/// A persistent session owns its robots policies, address-pinned connection
+/// cache and host/IP gates. A crawler identity change requires a fresh session.
+pub struct Session {
+    net: Network,
+    user_agent: String,
+    dir: std::path::PathBuf,
+}
+
+impl Session {
+    pub fn new(store: &mut Store, cfg: &Crawl) -> Result<Self> {
+        validate(cfg)?;
         for seed in &cfg.urls {
-            let u = checked(Url::parse(seed)?)?;
-            enqueue(&tx, u.as_str(), 0, 0, &mut room)?;
+            checked(Url::parse(seed)?)?;
         }
+        let net = restore_gates(&store.db)?;
+        let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM skim_queue WHERE url IN (SELECT url FROM blocked)", [])?;
+        ensure!(queue_len(&tx)? <= cfg.max_queue, "existing frontier exceeds max-queue");
+        seed_urls(&tx, &cfg.urls, cfg.max_queue)?;
         tx.commit()?;
+        Ok(Self { net, user_agent: cfg.user_agent.clone(), dir: store.dir.clone() })
     }
+
+    /// Process ready work up to the current limit. The caller handles idle
+    /// waiting, status reporting and scheduling the next iteration.
+    pub fn step(&mut self, store: &mut Store, cfg: &Crawl) -> Result<serde_json::Value> {
+        validate(cfg)?;
+        ensure!(self.user_agent == cfg.user_agent && self.dir == store.dir,
+            "crawler session changed identity or data directory");
+        process(&mut self.net, store, cfg, true)
+    }
+}
+
+/// Run one bounded foreground crawl. Brief gaps between origins are allowed
+/// here so a single-domain invocation can follow multiple pages.
+pub fn run(store: &mut Store, cfg: &Crawl) -> Result<serde_json::Value> {
+    let mut session = Session::new(store, cfg)?;
+    process(&mut session.net, store, cfg, false)
+}
+
+fn process(net: &mut Network, store: &mut Store, cfg: &Crawl, continuous: bool)
+    -> Result<serde_json::Value>
+{
     let (mut jobs, mut indexed, mut updated, mut duplicates, mut unchanged, mut removed, mut failed)
         = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut retired, mut refused) = (0usize, 0usize);
     let mut full = false;
     while jobs < cfg.limit && !full {
         let batch = ready(&store.db, cfg.workers.min(cfg.limit - jobs))?;
         if batch.is_empty() {
+            if continuous { break; }
             let next: Option<i64> = store.db.query_row(
                 "SELECT min(h.until_ms) FROM skim_queue q JOIN skim_gate h ON h.k=q.origin
                  WHERE q.due<=?1", [now()], |r| r.get(0),
@@ -722,14 +814,17 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
             thread::sleep(Duration::from_millis(wait as u64));
             continue;
         }
-        let network = &net;
+        let network: &Network = net;
         let results = thread::scope(|scope| {
             let handles: Vec<_> = batch.iter()
-                .map(|j| scope.spawn(move || fetch(network, j, cfg))).collect();
-            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("fetch panic"))))
-                .collect::<Vec<_>>()
+                .map(|j| thread::Builder::new().spawn_scoped(scope, move || fetch(network, j, cfg)))
+                .collect();
+            handles.into_iter().map(|h| match h {
+                Ok(h) => h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("fetch panic"))),
+                Err(e) => Err(anyhow::anyhow!("worker unavailable: {e}")),
+            }).collect::<Vec<_>>()
         });
-        save_gates(&mut net, &store.db)?;
+        save_gates(net, &store.db)?;
         jobs += batch.len();
         for (j, result) in batch.into_iter().zip(results) {
             let (change, maps) = match result {
@@ -737,6 +832,19 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                 Err(e) => {
                     failed += 1;
                     eprintln!("Skim fetch deferred: {e}");
+                    // Do not hold capacity forever for never-indexed URLs
+                    // which have already exhausted several backoff intervals.
+                    if continuous && j.failures >= 3 && j.digest.is_none()
+                        && store.db.execute(
+                            "DELETE FROM skim_queue WHERE url=?1
+                             AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?1)
+                             AND (SELECT n_queue FROM live_counts WHERE id=1)>=?2",
+                            params![j.url, (cfg.max_queue - cfg.max_queue / 10) as i64],
+                        )? > 0
+                    {
+                        retired += 1;
+                        continue;
+                    }
                     let delay = 60_i64 << j.failures.min(10);
                     store.db.execute(
                         "UPDATE skim_queue SET due=?1,failures=min(10,failures+1) WHERE url=?2",
@@ -750,6 +858,7 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
             let mut target = None;
             let mut purge = false;
             let mut changed = None;
+            let mut expendable = matches!(&change, Change::Remove | Change::Redirect(_));
             let revalidate = matches!(&change, Change::Revalidate);
             match change {
                 Change::Same => {
@@ -763,7 +872,12 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                 Change::Page(page, tag, date) => {
                     links = page.links;
                     if let Some(doc) = page.doc {
-                        match store.put(doc)? {
+                        let outcome = if continuous {
+                            store.admit_batch(vec![doc])?[0]
+                        } else {
+                            store.put(doc)?
+                        };
+                        match outcome {
                             Outcome::Indexed => indexed += 1,
                             Outcome::Updated => {
                                 updated += 1;
@@ -774,39 +888,64 @@ pub fn run(store: &mut Store, options: &Crawl) -> Result<serde_json::Value> {
                                     )?);
                                 }
                             }
-                            Outcome::Duplicate => duplicates += 1,
+                            Outcome::Duplicate => { duplicates += 1; expendable = true; }
                             Outcome::Blocked => purge = true,
+                            Outcome::Full if continuous => { refused += 1; expendable = true; }
                             Outcome::Full => { full = true; break; }
                         }
-                        etag = tag;
-                        modified = date;
+                        // Only send validators for a representation actually
+                        // committed. A rejected update may leave its old body.
+                        if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                            etag = tag;
+                            modified = date;
+                        }
                     } else { purge = true; }
                 }
             }
             if purge && store.remove(&j.url)? { removed += 1; }
             let (step, delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
             let due = if revalidate { now() } else { now() + delay };
-            let tx = store.db.unchecked_transaction()?;
-            tx.execute(
+            // Parse outside the transaction. New seeds may arrive while
+            // fetching, so calculate remaining space under the write lock.
+            let choices = if j.depth < cfg.max_depth {
+                discoveries(maps.into_iter().chain(links))
+            } else { Vec::new() };
+            let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let scheduled = tx.execute(
                 "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5",
                 params![due, etag, modified, step, j.url],
             )?;
-            if let Some(url) = target {
-                enqueue(&tx, &url, j.depth, j.hops + 1, &mut room)?;
+            if scheduled == 0 { tx.commit()?; continue; }
+            let count = queue_len(&tx)?;
+            let mut room = cfg.max_queue.saturating_sub(count);
+            if continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10 {
+                retired += tx.execute("DELETE FROM skim_queue WHERE url=?1", [&j.url])?;
+                room = cfg.max_queue.saturating_sub(queue_len(&tx)?);
             }
-            if j.depth < cfg.max_depth && room > 0 {
-                for (u, score) in discoveries(maps.into_iter().chain(links)) {
-                    if room == 0 { break; }
-                    insert_url(&tx, &u, j.depth + 1, 0, &mut room, score)?;
-                }
+            if let Some(url) = target {
+                let u = checked(Url::parse(&url)?)?;
+                room -= insert_url(&tx, &u, j.depth, j.hops + 1, cfg.max_queue, 60)?;
+            }
+            // A selected schedule may yield its slot to new content without
+            // losing the indexed document or changing another URL's retry.
+            if continuous && count == cfg.max_queue && room == 0 && !expendable
+                && !choices.is_empty() && !revalidate && may_rotate(&j.url, j.depth, step, cfg)
+            {
+                retired += rotate_schedule(&tx, &j.url, j.depth + 1, cfg.max_queue, &choices)?;
+            }
+            for (u, score) in choices {
+                if room == 0 { break; }
+                room -= insert_url(&tx, &u, j.depth + 1, 0, cfg.max_queue, score)?;
             }
             tx.commit()?;
         }
     }
+    let scheduled = queue_len(&store.db)?;
     Ok(serde_json::json!({
         "jobs": jobs, "indexed": indexed, "updated": updated, "duplicates": duplicates,
         "unchanged": unchanged, "removed": removed, "failed": failed, "full": full,
-        "scheduled": cfg.max_queue - room, "queue_full": room == 0,
+        "scheduled": scheduled, "queue_full": scheduled >= cfg.max_queue,
+        "retired": retired, "refused": refused,
     }))
 }
 
@@ -963,14 +1102,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         {
             let mut s = Store::open(dir.path(), None)?;
-            let mut room = 3;
             s.block("https://example.org/banned")?;
-            for raw in ["https://example.org/one#frag", "https://example.org/one",
+            let urls = ["https://example.org/one#frag", "https://example.org/one",
                         "https://example.org/banned", "https://example.org/two",
-                        "https://example.net/", "https://example.com/"] {
-                enqueue(&s.db, raw, 0, 0, &mut room)?;
-            }
-            assert_eq!(room, 0);
+                        "https://example.net/", "https://example.com/"].map(str::to_owned);
+            assert_eq!(seed_urls(&s.db, &urls, 3)?, 3);
+            assert_eq!(seed_urls(&s.db, &urls, 3)?, 0);
+            assert_eq!(queue_len(&s.db)?, 3);
             assert_eq!(ready(&s.db, 10)?.len(), 2);
             let mut net = Network::default();
             net.defer("https://example.org", millis() + 60_000);
@@ -980,6 +1118,95 @@ mod tests {
         let jobs = ready(&s.db, 10)?;
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].url, "https://example.net/");
+        Ok(())
+    }
+
+    fn session_options() -> Crawl {
+        Crawl {
+            urls: vec![], limit: 8, workers: 256, delay_ms: 2000,
+            user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
+        }
+    }
+
+    #[test]
+    fn idle_steps_preserve_session_and_future_deadlines() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.urls.push("https://example.org/".to_owned());
+        let mut session = Session::new(&mut s, &cfg)?;
+        let deadline = now() + 86400;
+        s.db.execute("UPDATE skim_queue SET due=?,failures=2", [deadline])?;
+        session.net.robots.lock().unwrap().insert("https://example.org".to_owned(),
+            (deadline, Arc::new(robots::Rules::default())));
+        let changes = |db: &Connection| db.query_row(
+            "SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+        let before = changes(&s.db)?;
+        for _ in 0..3 {
+            let status = session.step(&mut s, &cfg)?;
+            assert_eq!(status["jobs"], 0);
+            assert_eq!(status["scheduled"], 1);
+            assert_eq!(status["queue_full"], false);
+        }
+        assert_eq!(before, changes(&s.db)?);
+        assert_eq!(session.net.robots.lock().unwrap().len(), 1);
+        assert_eq!(seed_urls(&s.db, &cfg.urls, cfg.max_queue)?, 0);
+        let persisted: (i64, i64) = s.db.query_row(
+            "SELECT due,failures FROM skim_queue", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!(persisted, (deadline, 2));
+        cfg.workers = 257;
+        assert!(session.step(&mut s, &cfg).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bootstrap_slots_are_atomic_and_respect_filters() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let other = Store::open(dir.path(), None)?;
+        let input = [
+            "file:///secret", "http://127.0.0.1/", "https://user:pass@example.org/",
+            "https://example.org/path#part", "https://example.org/path", "https://blocked.example.org/",
+        ].map(str::to_owned);
+        s.block(&input[5])?;
+        {
+            let tx = s.db.transaction()?;
+            assert_eq!(seed_urls(&tx, &input, 1)?, 1);
+            assert_eq!(queue_len(&tx)?, 1);
+            tx.rollback()?;
+        }
+        assert_eq!(queue_len(&s.db)?, 0);
+        assert_eq!(seed_urls(&other.db, &input, 10)?, 1);
+        // A worker prepared this candidate before the concurrent write.
+        let candidate = checked(Url::parse("https://example.net/")?)?;
+        assert_eq!(insert_url(&s.db, &candidate, 1, 0, 1, 60)?, 0);
+        assert_eq!(queue_len(&s.db)?, 1);
+        assert_eq!(ready(&s.db, 1)?[0].url, "https://example.org/path");
+        Ok(())
+    }
+
+    #[test]
+    fn stale_schedule_yields_to_unseen_candidate_at_capacity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let source = "https://news.example.org/docs/old";
+        let blocked = "https://news.example.org/docs/withdrawn";
+        let next = "https://news.example.org/docs/new";
+        let cfg = session_options();
+        assert!(may_rotate(source, 1, 2, &cfg));
+        assert!(!may_rotate(source, 1, -1, &cfg));
+        s.block(blocked)?;
+        s.put(Document { url: source.into(), text: "Existing article.".into(), ..Default::default() })?;
+        assert_eq!(seed_urls(&s.db, &[source.to_owned()], 1)?, 1);
+        let tx = s.db.transaction()?;
+        let skip = discoveries([blocked, source].into_iter().map(str::to_owned));
+        assert_eq!(rotate_schedule(&tx, source, 2, 1, &skip)?, 0);
+        let choices = discoveries([next].into_iter().map(str::to_owned));
+        assert_eq!(rotate_schedule(&tx, source, 2, 1, &choices)?, 1);
+        tx.commit()?;
+        assert_eq!(queue_len(&s.db)?, 1);
+        assert_eq!(ready(&s.db, 1)?[0].url, next);
+        assert_eq!(s.stats()?["documents"], 1);
         Ok(())
     }
 }

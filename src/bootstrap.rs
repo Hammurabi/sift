@@ -1,0 +1,318 @@
+//! One immutable November 2026 plan per store. The DB keeps the manifest
+//! fingerprint plus one completion bit per selected object, never archive data.
+use crate::{cci, crawl, ingest, runtime::{Config, Source}, store::{Document, Store}};
+use anyhow::{anyhow, ensure, Context, Result};
+use reqwest::blocking::Client;
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde_json::{json, Value};
+use std::{
+    cmp::Reverse, collections::BinaryHeap, path::PathBuf,
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
+    thread, time::{Duration, Instant},
+};
+
+const CCI: usize = 0;
+
+
+#[derive(Default)]
+pub(crate) struct Progress {
+    pub state: &'static str,
+    pub active: usize,
+}
+
+pub(crate) fn init(db: &Connection, cfg: &Config) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS seed_plan(
+          source INTEGER PRIMARY KEY CHECK(source IN (0,1)),
+          cap INTEGER NOT NULL, sample INTEGER NOT NULL,
+          total INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0,
+          accepted INTEGER NOT NULL DEFAULT 0, fingerprint BLOB, bits BLOB,
+          CHECK(completed>=0 AND completed<=total));"
+    )?;
+    if cfg.no_seed { return Ok(()); }
+    let tx = db.unchecked_transaction()?;
+    if !tx.prepare("SELECT 1 FROM seed_plan")?.exists([])? {
+        if cfg.seed_source != Source::Wet {
+            tx.execute("INSERT INTO seed_plan(source,cap,sample) VALUES(0,?,?)",
+                       params![cfg.cci_files,cfg.cci_urls])?;
+        }
+        if cfg.seed_source != Source::Cci {
+            tx.execute("INSERT INTO seed_plan(source,cap,sample) VALUES(1,?,0)",
+                       [cfg.seed_files])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn summary(db: &Connection, p: &Progress, workers: usize) -> Result<Value> {
+    let mut summary = json!({"state":p.state,"active":p.active,"workers":workers,
+        "completed":0,"total":0,"documents":0,"urls":0});
+    let mut stmt = db.prepare("SELECT source,cap,total,completed,accepted,sample FROM seed_plan")?;
+    let mut rows = stmt.query([])?;
+    let (mut total,mut completed) = (0_i64,0_i64);
+    while let Some(r)=rows.next()? {
+        let k=r.get::<_,i64>(0)?;
+        let count=r.get::<_,i64>(2)?;
+        let done=r.get::<_,i64>(3)?;
+        total+=count;
+        completed+=done;
+        summary[if k==0 {"urls"} else {"documents"}] = json!(r.get::<_,i64>(4)?);
+        summary[if k==0 {"cci"} else {"wet"}] = json!({
+            "limit":r.get::<_,i64>(1)?, "total":count, "completed":done,
+            "urls_per_shard":r.get::<_,i64>(5)?
+        });
+    }
+    summary["completed"]=json!(completed);
+    summary["total"]=json!(total);
+    Ok(summary)
+}
+
+fn pending(db: &Connection) -> Result<Vec<(usize,usize)>> {
+    let mut s=db.prepare("SELECT source,sample FROM seed_plan WHERE total=0 OR completed<total ORDER BY source")?;
+    let jobs=s.query_map([],|r|Ok((r.get::<_,u32>(0)? as usize,r.get::<_,u32>(1)? as usize)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(jobs)
+}
+
+// Hash order keeps small samples spread across the archive. Never reuse a
+// completed bit for a different path after a manifest change.
+fn plan(db: &Connection, source: usize, mut paths: Vec<String>) -> Result<Vec<(usize,String)>> {
+    ensure!(!paths.is_empty() && paths.len()<=200_000,"missing or oversized archive manifest");
+    paths.sort_by_cached_key(|s| *blake3::hash(s.as_bytes()).as_bytes());
+    paths.dedup();
+    let (cap,stamp,bits):(usize,Option<Vec<u8>>,Option<Vec<u8>>)=db.query_row(
+        "SELECT cap,fingerprint,bits FROM seed_plan WHERE source=?", [source as i64],
+        |r|Ok((r.get::<_,u32>(0)? as usize,r.get(1)?,r.get(2)?)))?;
+    if cap>0 { paths.truncate(cap); }
+    let mut hash=blake3::Hasher::new();
+    for s in &paths { hash.update(s.as_bytes()).update(&[0]); }
+    let hash=hash.finalize();
+    let n=paths.len().div_ceil(8);
+    let done=if let Some(before)=stamp {
+        ensure!(before.as_slice()==hash.as_bytes(),"archive manifest changed, refusing to mix completion maps");
+        let done=bits.context("missing completion map")?;
+        ensure!(done.len()==n,"invalid completion map");
+        done
+    } else {
+        let done=vec![0u8;n];
+        db.execute("UPDATE seed_plan SET total=?,fingerprint=?,bits=? WHERE source=?",
+            params![paths.len() as i64,hash.as_bytes().as_slice(),&done,source as i64])?;
+        done
+    };
+    Ok(paths.into_iter().enumerate().filter(|(i,_)| done[*i/8]&(1<<(*i%8))==0).collect())
+}
+
+fn finish(db:&mut Connection,source:usize,i:usize,count:u64)->Result<()> {
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (mut bits,total):(Vec<u8>,i64)=tx.query_row(
+        "SELECT bits,total FROM seed_plan WHERE source=?",[source as i64],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    ensure!(i<total as usize && i/8<bits.len(),"invalid archive checkpoint index");
+    let mask=1u8<<(i%8);
+    if bits[i/8]&mask==0 {
+        bits[i/8]|=mask;
+        tx.execute("UPDATE seed_plan SET bits=?,completed=completed+1,accepted=accepted+? WHERE source=?",
+            params![&bits,i64::try_from(count)?,source as i64])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Job {
+    source:usize, sample:usize, object:Option<(usize,String)>,
+}
+type Manifest=Option<Vec<String>>;
+
+fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
+           stop:&AtomicBool)->Result<Manifest> {
+    let Some((i,path))=&job.object else {
+        return Ok(Some(if job.source==CCI {cci::manifest(client)?}
+                       else {ingest::wet_manifest(client)?}));
+    };
+    let mut store=Store::open(dir,None)?;
+    let guard=||ensure_running(stop);
+    guard()?;
+    ensure!(!store.pressured()?,"storage pressure");
+    let accepted=if job.source==CCI {
+        cci::stream(client,path,job.sample,|urls| {
+            guard()?;
+            let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crawl::seed_urls(&tx,&urls,max_queue)?;
+            tx.commit()?;
+            Ok(())
+        })?
+    } else {
+        let mut sampled=0;
+        ingest::stream_wet(client,path,|batch:Vec<Document>| {
+            guard()?;
+            // Give WET-only plans and sparse URL-index samples a small path
+            // into the live frontier. Reserve most space for discovery.
+            let urls:Vec<_>=batch.iter().take(8_usize.saturating_sub(sampled))
+                .map(|d|d.url.clone()).collect();
+            sampled+=urls.len();
+            store.admit_batch(batch)?;
+            if !urls.is_empty() {
+                let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                crawl::seed_urls(&tx,&urls,(max_queue/4).max(1))?;
+                tx.commit()?;
+            }
+            Ok(())
+        })?
+    };
+    // Failure, cancellation or partial output leaves this bit unset. A later
+    // replay is safe because admission checks URL, capture time and content.
+    finish(&mut store.db,job.source,*i,accepted)?;
+    Ok(None)
+}
+
+fn ensure_running(stop:&AtomicBool)->Result<()> {
+    ensure!(!stop.load(Ordering::Relaxed),"stopping");
+    Ok(())
+}
+
+pub(crate) fn run(
+    dir: PathBuf, workers: usize, max_queue:usize, state:Arc<Mutex<Progress>>,stop:Arc<AtomicBool>,
+) -> Result<()> {
+    let store=Store::open(&dir,None)?;
+    let mut jobs=BinaryHeap::new();
+    let start=Instant::now();
+    for (source,sample) in pending(&store.db)? {
+        jobs.push(Reverse((start,0u32,Job{source,sample,object:None})));
+    }
+    if jobs.is_empty() {
+        state.lock().unwrap().state="complete";
+        return Ok(());
+    }
+    let client=ingest::archive_client()?;
+    let (tx,rx)=mpsc::channel::<(Job,u32,Result<Manifest>)>();
+    let mut active=0usize;
+    let mut retrying=0usize;
+    let mut release=start;
+    let mut paused=false;
+    let mut pressure_check=start;
+    let mut groups=[0usize,0usize];
+    let mut delayed: BinaryHeap<Reverse<(Instant,u32,Job)>>=BinaryHeap::new();
+    while !jobs.is_empty() || !delayed.is_empty() || active!=0 {
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        let clock=Instant::now();
+        while delayed.peek().is_some_and(|Reverse((when,_,_))| *when<=clock) {
+            let Reverse((_,attempt,job))=delayed.pop().unwrap();
+            jobs.push(Reverse((start,attempt,job)));
+        }
+        if clock>=pressure_check {
+            paused=store.pressured()?;
+            pressure_check=clock+Duration::from_secs(3);
+        }
+        if !paused && active<workers && clock>=release &&
+            jobs.peek().is_some_and(|Reverse((when,_,_))|*when<=clock) {
+            let Reverse((_,attempt,job))=jobs.pop().unwrap();
+            if attempt>0 { retrying-=1; }
+            let (out,client,root,halt)=(tx.clone(),client.clone(),dir.clone(),stop.clone());
+            let name=format!("sift-seed-{}",active+1);
+            thread::Builder::new().name(name).spawn(move || {
+                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                    perform(&job,&client,&root,max_queue,&halt)))
+                    .unwrap_or_else(|_|Err(anyhow!("archive worker panic")));
+                let _=out.send((job,attempt,result));
+            })?;
+            active+=1;
+            // Only transfer starts are spaced. Decompression, transfer and
+            // ingestion of different objects can proceed concurrently.
+            release=clock+Duration::from_secs(1);
+        }
+        {
+            let mut p=state.lock().unwrap();
+            p.active=active;
+            p.state=if paused {"paused"} else if retrying>0 && active==0 {"retrying"} else {"running"};
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok((job,attempt,result))=>{
+                active-=1;
+                let result=result.and_then(|files|{
+                    if let Some(paths)=files {
+                        let kind=job.source;
+                        for (idx,path) in plan(&store.db,kind,paths)? {
+                            // Interleave WET and URL shards even when one
+                            // manifest loads much earlier than the other.
+                            let ticket=start+Duration::from_nanos(groups[kind] as u64);
+                            groups[kind]+=1;
+                            jobs.push(Reverse((ticket,0,Job{source:kind,sample:job.sample,object:Some((idx,path))})));
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(e)=result {
+                    let delay=30u64<<attempt.min(6);
+                    eprintln!("SIFT bootstrap source {} deferred {delay}s: {e:#}",job.source);
+                    retrying+=1;
+                    delayed.push(Reverse((Instant::now()+Duration::from_secs(delay),attempt.saturating_add(1),job)));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout)=>{}
+            Err(e)=>return Err(e.into()),
+        }
+    }
+    let mut p=state.lock().unwrap();
+    p.active=0;
+    p.state="complete";
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Options {
+        #[command(flatten)]
+        cfg: Config,
+    }
+    fn opts(args:&[&str])->Config { Options::parse_from(args).cfg }
+
+    #[test]
+    fn restart_keeps_completed_objects_and_plan_across_worker_changes()->Result<()> {
+        let root=tempfile::tempdir()?;
+        let paths:Vec<_>=(0..13).map(|i|format!("shard-{i}")).collect();
+        let cfg=opts(&["sift","--seed-source","wet","--seed-files","11"]);
+        {
+            let mut db=Store::open(root.path(),None)?;
+            init(&db.db,&cfg)?;
+            let files=plan(&db.db,1,paths.clone())?;
+            assert_eq!(files.len(),11);
+            for index in [0,3,8,10,10] {finish(&mut db.db,1,index,5)?;}
+        }
+        let mut db=Store::open(root.path(),None)?;
+        init(&db.db,&opts(&["sift","--seed-workers","7"]))?;
+        assert_eq!(pending(&db.db)?,vec![(1,0)]);
+        let todo=plan(&db.db,1,paths.into_iter().rev().collect())?;
+        assert_eq!(todo.iter().map(|r|r.0).collect::<Vec<_>>(),vec![1,2,4,5,6,7,9]);
+        assert!(plan(&db.db,1,vec!["different".into()]).is_err());
+        for (i,_) in todo {finish(&mut db.db,1,i,5)?;}
+        assert!(pending(&db.db)?.is_empty());
+        assert_eq!(summary(&db.db,&Progress::default(),7)?["documents"],55);
+        drop(db);
+        let state=Arc::new(Mutex::new(Progress::default()));
+        run(root.path().to_owned(),7,10,state.clone(),Arc::new(AtomicBool::new(false)))?;
+        assert_eq!(state.lock().unwrap().state,"complete");
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_or_incomplete_does_not_consume_another_source()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db,&opts(&["sift","--no-seed"]))?;
+        assert!(pending(&db)?.is_empty());
+        init(&db,&opts(&["sift","--cci-urls","12"]))?;
+        let paths=vec!["a".to_string(),"b".to_string()];
+        plan(&db,0,paths.clone())?;
+        plan(&db,1,paths.clone())?;
+        finish(&mut db,0,0,5)?;
+        finish(&mut db,0,1,4)?;
+        assert_eq!(pending(&db)?,vec![(1,0)]);
+        assert!(plan(&db,0,paths.clone())?.is_empty());
+        assert_eq!(plan(&db,1,paths)?.len(),2);
+        assert_eq!(summary(&db,&Progress::default(),2)?["urls"],9);
+        Ok(())
+    }
+}

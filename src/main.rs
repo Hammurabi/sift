@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use sift::{
     crawl, ingest,
     query::{self, Search},
-    ranking, server,
+    ranking, runtime, server,
     store::{canonical_url, Store},
 };
 use std::{net::SocketAddr, path::PathBuf, time::Instant};
@@ -14,16 +14,18 @@ use std::{net::SocketAddr, path::PathBuf, time::Instant};
     name = "sift",
     version,
     about = "Local web search with a persistent crawler and archive importer",
-    override_usage = "sift --dir <PATH> [--budget-bytes <BYTES>] [COMMAND] [OPTIONS]",
-    after_help = "Omit COMMAND to serve the web interface on http://127.0.0.1:8787"
+    override_usage = "sift --dir <PATH> [OPTIONS] [COMMAND]",
+    after_help = "With no COMMAND, serve search, bootstrap once and keep crawling. Use serve for search only."
 )]
 struct Cli {
     /// Required. All engine state is stored in this directory.
     #[arg(long, global = true, value_name = "PATH")]
     dir: Option<PathBuf>,
     /// Persist the operating budget. Default 1 TB, maximum 2 TB (decimal).
-    #[arg(long, global = true)]
+    #[arg(long, visible_alias = "max-storage", global = true, value_parser=runtime::storage_bytes)]
     budget_bytes: Option<u64>,
+    #[command(flatten)]
+    auto: runtime::Config,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -79,6 +81,8 @@ enum Action {
         #[arg(long, default_value_t = 4)]
         workers: usize,
     },
+    /// Ask the automatic service for this directory to stop.
+    Stop,
     /// Remove a URL and block re-entry until explicitly restored.
     Remove { url: String },
     /// Allow a removed URL to be indexed again. Does not fetch it.
@@ -147,10 +151,19 @@ fn run() -> Result<Value> {
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
-    let action = args.action.unwrap_or_else(|| Action::Serve {
-        bind: SocketAddr::from(([127, 0, 0, 1], 8787)),
-        workers: 4,
-    });
+    let Some(action) = args.action else {
+        return runtime::run(&dir, args.budget_bytes, args.auto);
+    };
+    if matches!(action, Action::Stop) {
+        return runtime::stop(&dir);
+    }
+    // A separate manual crawler would bypass in-memory host gates. Resizing
+    // while an automatic writer is active would leave its page limit stale.
+    let _owner = if matches!(action, Action::Crawl(_)) || args.budget_bytes.is_some() {
+        Some(runtime::acquire(&dir)?)
+    } else {
+        None
+    };
     let read = matches!(
         &action,
         Action::Search { .. } | Action::Suggest { .. } | Action::Bench { .. } | Action::Stats

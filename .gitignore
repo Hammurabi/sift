@@ -2,6 +2,7 @@
 /sift-data/
 *.db
 *.sqlite*
+*.sift.lock
 *.db-*
 *.wet.gz
 *.wet
