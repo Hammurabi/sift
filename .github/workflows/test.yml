@@ -1,0 +1,26 @@
+name: SIFT
+on:
+  push:
+    paths: ['src/**', 'Cargo.toml', 'tests/**', 'examples/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup default stable
+      - name: Compile and test
+        run: cargo test --all-targets --no-fail-fast
+      - name: Build and smoke test
+        run: |
+          cargo build --release
+          ./target/release/sift --dir "$RUNNER_TEMP/sift" import examples/pages.jsonl
+          ./target/release/sift --dir "$RUNNER_TEMP/sift" search "solar"
+          ./target/release/sift --dir "$RUNNER_TEMP/sift" check
+          ./target/release/sift --dir "$RUNNER_TEMP/sift" bench --iterations 500
