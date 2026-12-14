@@ -40,7 +40,7 @@ def main():
                 for doc in documents(120000):
                     print(json.dumps(doc), file=fp)
             cmd = ["import", fixture]
-            # The final OR exercises replay above the scoring buffer limit.
+            # Retain the 0.6 query mix. Exercise the larger replay limit separately.
             queries = ["solar", '"radio field"', "w313", "w999 OR w177", "ecology -w107",
                        "observation 42", "w25 site:journal5.example", "intitle:robotics",
                        "field", "field OR radio"]
@@ -68,13 +68,33 @@ def main():
             results = [call("search", q, "--lexical", "--limit", "10") for q in queries]
             return out, [[r["url"] for r in page["results"]] for page in results]
 
+        def order(q):
+            response = call("search", q, "--lexical", "--limit", "100")
+            return [(h["url"], h["title"]) for h in response["results"]]
+
+        # More than 393,216 postings. Before consolidation this runs the
+        # general mixed-index scorer. Afterwards it uses block-max replay.
+        replay = "field OR notes OR observation OR notebook"
+        extra = ['"radio field"', "solar w10", "radio OR w32", "w635 OR w38", replay]
         _, baseline = measure("automatic")
+        before = [] if args.wet else [order(q) for q in extra]
         print("PACK", json.dumps(call("pack")), flush=True)
         new, comparison = measure("packed")
         assert new["pending_documents"] == 0
         assert new["documents"] == source["indexed"]
         assert baseline == comparison, "result order changed after consolidation"
         print("PARITY", len(queries), "ordered result lists matched", flush=True)
+        if not args.wet:
+            after = [order(q) for q in extra]
+            assert before == after and len(after[-1]) == 100, "block-max replay diverged"
+            print("REPLAY top-100 matches mixed-index oracle", flush=True)
+            # Only mutate this temporary fixture after all size and speed
+            # measurements. Invalid optional hints must fail open to exact reads.
+            with closing(sqlite3.connect(store / "sift.sqlite3")) as con:
+                n = con.execute("UPDATE packed_routes SET data=zeroblob(length(data))").rowcount
+                con.commit()
+            assert n > 0 and after == [order(q) for q in extra]
+            print("ROUTE_FALLBACK", n, "damaged hints safely ignored", flush=True)
 
 
 if __name__ == "__main__":
