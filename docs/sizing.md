@@ -1,0 +1,57 @@
+# How many pages will fit?
+
+SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes. A MiB is 1,048,576 bytes. The budget persists in the directory. It does not allocate the whole disk up front.
+
+| Operating budget | Main file cap, before page rounding | Admission begins comparing replacements near | Bytes per page at that threshold for 1.5 billion pages |
+| ---: | ---: | ---: | ---: |
+| 1 TB | 700 GB | 658 GB | 439 |
+| 2 TB | 1,400 GB | 1,316 GB | 877 |
+
+The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
+
+## A measured reference point
+
+The [bounded archive check](https://github.com/Hammurabi/sift/actions/runs/49239740582) used seed `pilot-a` and a fresh store. SIFT submitted the first 1,000 eligible records of one WET object and retained 988 after deduplication. The object was `CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz`.
+
+| Measurement | Result |
+| --- | ---: |
+| Full / passage / compact | 206 / 782 / 0 |
+| Vectors / queued URLs | 0 / 0 |
+| Live database bytes | 5,472,256 |
+| Files including SQLite sidecars | 5,505,024 |
+| Total bytes per retained document | 5,572 |
+
+This is a small, order-dependent sample with fixed schema overhead and a young vocabulary. The observed average was over six times the 877-byte target. Before pursuing a billion-page deployment, repeat on multiple segments and test any proposed compression change against query recall and retained evidence.
+
+## Measure your corpus
+
+1. Choose a fresh directory on the intended drive. Set a filesystem quota or use a dedicated volume if the physical ceiling is mandatory. Put the input archive, source code, logs and backups outside the store. Account for those files separately if they share a disk.
+2. Set the operating budget at or below the available capacity. Account for existing files and filesystem overhead. Run `init`, then collect `stats` for the empty store.
+3. Populate the expected crawl queue and suppression list. Record the new `database_used_bytes` as fixed overhead. Include the actual queue size you expect to maintain.
+4. Import a sample that covers languages, domains, page lengths and duplicate rates. Use the same model settings and tier mix as the planned service. Start with 10,000 records, then repeat at 100,000 and a million if practical.
+5. Stop writers, run `maintain` and `check`, then collect `stats`. Repeat after several rounds of normal replacements, deletes and refreshes. Keep the worst observed byte cost when planning.
+6. Separately measure peak total directory size and remaining disk space under concurrent reads and writes. A stalled reader may keep old WAL frames alive. Retain additional headroom if peak usage grows during churn.
+
+```sh
+sift --dir ./pilot init --budget-bytes 1000000000000
+sift --dir ./pilot stats
+sift --dir ./pilot import representative.jsonl.gz --limit 100000
+sift --dir ./pilot maintain
+sift --dir ./pilot check
+sift --dir ./pilot stats
+```
+
+Use the retained `documents` count after deduplication. Let `B` be the budget, `F` the measured fixed overhead and `C` the observed incremental bytes per retained document.
+
+```text
+C = (database_used_bytes - F) / documents
+approximate pages before replacement pressure = floor((0.70 × 0.94 × B - F) / C)
+```
+
+This estimate changes with corpus composition, free pages, growth of the dictionary and the number of vector keys. `database_used_bytes` omits unused database pages. `bytes` counts allocated file lengths including SQLite sidecars. A filesystem quota applies to the actual allocated storage. Watch all three measurements.
+
+## Throughput and quality
+
+The built-in benchmark measures warm serial top-ten retrieval. To qualify a deployment, test cold queries, several simultaneous clients and concurrent ingestion. Track p50, p95 and p99 latency together with hit quality. Compare exact phrases, operator-heavy queries, rare terms, frequent terms, multilingual terms and empty results. Evaluate hybrid recall against a lexical baseline with judged queries. A 32-byte binary code alone says nothing about ranking quality.
+
+For the crawler track pages actually indexed per second, changes per transferred byte, jobs deferred by robots or rate limits, and unique origins covered. A 1 Gbit/s link carries at most 125,000,000 bytes per second before overhead. At 2,500 fetches per second that leaves 50,000 bytes per fetch including headers, robots, retries and other traffic. Slower origins and politeness gates further reduce useful throughput.
