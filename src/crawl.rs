@@ -7,6 +7,8 @@
 //! New URLs receive a bounded priority head start of 0–30 minutes on the
 //! existing due-time index. Older work eventually outranks any new discovery.
 //! This never advances a retry, an existing recrawl deadline or an origin gate.
+//! In continuous mode, a bounded session model adjusts new priorities using
+//! observed useful pages and body changes per decoded response cost.
 //! A parent contributes at most four low-priority trap candidates per fetch.
 //! Stored pages start at the configured refresh interval. Each 304 or identical
 //! indexed body doubles the next interval, a changed body halves it. The
@@ -24,6 +26,8 @@ mod feed;
 mod structured;
 #[path = "render.rs"]
 mod render;
+#[path = "predict.rs"]
+mod predict;
 
 use crate::store::{canonical_url, now, Document, Outcome, Store};
 use anyhow::{bail, ensure, Context, Result};
@@ -325,6 +329,7 @@ impl Restrictions {
 #[derive(Default)]
 struct Page {
     rules: Restrictions,
+    response_bytes: usize,
     structured: bool,
     candidate: bool,
     render: Option<Box<render::Input>>,
@@ -530,12 +535,13 @@ fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: 
     let text = String::from_utf8_lossy(&body);
     ensure!(text.len() as u64 <= MAX_HTML, "converted body too large");
     if mime == "text/plain" {
-        return Ok(Page { doc: (!rules.exclude && !text.trim().is_empty()).then(|| Document {
+        return Ok(Page { response_bytes: body.len(), doc: (!rules.exclude && !text.trim().is_empty()).then(|| Document {
             url: u.to_string(), title: u.to_string(), text: text.into_owned(),
             timestamp: now(), ..Default::default()
         }), ..Page::default() });
     }
     let mut page = html_page(u, &text, bot_name(cfg), rules)?;
+    page.response_bytes = body.len();
     if page.candidate && body.len() <= render::MAX_DOM {
         if let (Some(csp), std::borrow::Cow::Borrowed(html)) = (csp, text) {
             page.render = Some(Box::new(render::Input { html: html.to_owned(), csp, policy }));
@@ -697,10 +703,11 @@ fn priority(u: &Url) -> i64 {
     points.clamp(0, 60)
 }
 
-fn discoveries(links: impl Iterator<Item = String>) -> Vec<(Url, i64)> {
+fn discoveries(links: impl Iterator<Item = String>, model: Option<&predict::Predictor>) -> Vec<(Url, i64)> {
     let mut ranked: Vec<_> = links.filter_map(|raw| {
         let u = checked(Url::parse(&raw).ok()?).ok()?;
-        let score = priority(&u);
+        let base = priority(&u);
+        let score = model.map_or(base, |m| m.score(&u, base));
         // Stable sampling prevents the first calendar links monopolizing the
         // exploration slots and is reproducible across restarts.
         let sample = if score < 20 { *blake3::hash(raw.as_bytes()).as_bytes() } else { [0; 32] };
@@ -962,6 +969,7 @@ type Fetcher = dyn Fn(&Network, &Job, &Crawl) -> Fetched + Send + Sync;
 // queued + fetching + completed but undrained jobs never exceed the limit.
 struct Pool {
     settings: Arc<Crawl>,
+    model: predict::Predictor,
     fetcher: Arc<Fetcher>,
     workers: usize,
     submit: mpsc::SyncSender<Job>,
@@ -981,6 +989,7 @@ impl Pool {
         let (report, results) = mpsc::sync_channel(cfg.workers);
         Self {
             settings: Arc::new(cfg.clone()), fetcher: Arc::new(fetch), workers: 0,
+            model: predict::Predictor::default(),
             submit, inbox: Arc::new(Mutex::new(inbox)), report, results,
             browser: render::Queue::default(), pending: HashSet::new(), cursor: None, advanced: 0, probe: Instant::now(),
         }
@@ -1188,11 +1197,13 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let mut purge = false;
             let mut retry_render = false;
             let mut changed = None;
+            let mut observation = None;
             let mut expendable = matches!(&change, Change::Remove | Change::Redirect(_));
             let revalidate = matches!(&change, Change::Revalidate);
             match change {
                 Change::Same => {
                     changed = Some(false);
+                    observation = Some((false, 0));
                     unchanged += 1;
                     etag = j.etag;
                     modified = j.modified;
@@ -1226,6 +1237,17 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                             Outcome::Full if continuous => { refused += 1; expendable = true; }
                             Outcome::Full => { full = true; break; }
                         }
+                        // Learn from definitive content outcomes only. Storage
+                        // pressure, policy exclusions and render delays are
+                        // unrelated to a URL family's usefulness.
+                        if !retry_render {
+                            observation = match outcome {
+                                Outcome::Indexed => Some((true, page.response_bytes)),
+                                Outcome::Updated => changed.map(|yes| (yes, page.response_bytes)),
+                                Outcome::Duplicate => Some((false, page.response_bytes)),
+                                Outcome::Full | Outcome::Blocked => None,
+                            };
+                        }
                         // Only send validators for a representation actually
                         // committed. A rejected update may leave its old body.
                         if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
@@ -1241,10 +1263,13 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                 else if retry_render {
                     now() + delay.min(900 + i64::from(blake3::hash(j.url.as_bytes()).as_bytes()[0]))
                 } else { now() + delay };
+            if let (Some(live), Some((useful, bytes))) = (pool.as_deref_mut(), observation) {
+                live.model.observe(&j.url, j.digest.is_some(), useful, bytes);
+            }
             // Parse outside the transaction. New seeds may arrive while
             // fetching, so calculate remaining space under the write lock.
             let choices = if j.depth < cfg.max_depth {
-                discoveries(maps.into_iter().chain(links))
+                discoveries(maps.into_iter().chain(links), pool.as_deref().map(|p| &p.model))
             } else { Vec::new() };
             let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let scheduled = tx.execute(
@@ -1352,7 +1377,7 @@ mod tests {
         let input = (0..25).map(|i| format!("https://example.org/calendar?day={i}"))
             .chain(["https://example.org/docs/install", "https://example.org/view?id=4&id=9",
                 "https://127.0.0.1/private"].into_iter().map(str::to_owned));
-        let ranked = discoveries(input);
+        let ranked = discoveries(input, None);
         assert_eq!(ranked.len(), 6);
         assert_eq!(ranked[0].0.path(), "/docs/install");
         assert_eq!(ranked[1].0.query(), Some("id=4&id=9"));
@@ -1469,6 +1494,46 @@ mod tests {
             user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
             render_socket: None, render_workers: 1,
         }
+    }
+
+    #[test]
+    fn learning_breaks_discovery_ties_without_moving_retries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.workers = 1;
+        cfg.limit = 1;
+        cfg.urls = (1..=4).map(|i| format!("https://blog.example/story/{i}")).collect();
+        let retry = "https://blog.example/story/retry";
+        cfg.urls.push(retry.into());
+        let mut session = Session::new(&mut s, &cfg)?;
+        s.db.execute("UPDATE skim_queue SET due=rowid", [])?;
+        let deadline = now() + 86400;
+        s.db.execute("UPDATE skim_queue SET due=?1,failures=2 WHERE url=?2", params![deadline, retry])?;
+        let wanted = "https://blog.example/story/next";
+        let neutral = "https://blog.example/other/next";
+        session.pool.fetcher = Arc::new(move |_, job, _| {
+            let doc = Document {
+                url: job.url.clone(), text: format!("Story at {}", job.url), ..Default::default()
+            };
+            let links = if job.url.ends_with("/4") {
+                vec![neutral.into(), retry.into(), wanted.into()]
+            } else { vec![] };
+            let page = Page { doc: Some(doc), links, response_bytes: 1024, ..Page::default() };
+            Ok((Change::Page(page, None, None), vec![]))
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut indexed = 0;
+        while indexed < 4 && Instant::now() < end {
+            indexed += session.step(&mut s, &cfg)?["indexed"].as_u64().unwrap();
+        }
+        assert_eq!(indexed, 4);
+        assert_eq!(priority(&Url::parse(wanted)?), priority(&Url::parse(neutral)?));
+        assert_eq!(ready(&s.db, 1)?[0].url, wanted);
+        let stayed: (i64, i64) = s.db.query_row("SELECT due,failures FROM skim_queue WHERE url=?",
+            [retry], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!(stayed, (deadline, 2));
+        Ok(())
     }
 
     #[test]
@@ -1625,9 +1690,9 @@ mod tests {
         s.put(Document { url: source.into(), text: "Existing article.".into(), ..Default::default() })?;
         assert_eq!(seed_urls(&s.db, &[source.to_owned()], 1)?, 1);
         let tx = s.db.transaction()?;
-        let skip = discoveries([blocked, source].into_iter().map(str::to_owned));
+        let skip = discoveries([blocked, source].into_iter().map(str::to_owned), None);
         assert_eq!(rotate_schedule(&tx, source, 2, 1, &skip)?, 0);
-        let choices = discoveries([next].into_iter().map(str::to_owned));
+        let choices = discoveries([next].into_iter().map(str::to_owned), None);
         assert_eq!(rotate_schedule(&tx, source, 2, 1, &choices)?, 1);
         tx.commit()?;
         assert_eq!(queue_len(&s.db)?, 1);

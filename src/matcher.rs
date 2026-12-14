@@ -181,9 +181,7 @@ pub(crate) fn evaluate_with(atoms: &[Atom], expr: &Expr, lengths: &[u32],
                        mut loader: impl FnMut(&str, bool) -> Result<Vec<Posting>>,
                        mut fast: impl FnMut(&Atom) -> Result<Option<Frequencies>>) -> Result<Evaluation> {
     let mut load = |atom: &Atom| -> Result<Frequencies> {
-        if atom.terms.len() == 1 && !atom.prefix {
-            if let Some(rows) = fast(atom)? { return Ok(rows); }
-        }
+        if let Some(rows) = fast(atom)? { return Ok(rows); }
         frequencies(atom, lengths, &mut loader)
     };
     ensure!(atoms.len() <= 64, "too many search atoms");

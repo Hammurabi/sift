@@ -28,6 +28,13 @@ jobs:
         run: cargo test --locked --release --all-targets --no-fail-fast
       - name: Check positional segments with and without a mutable tail
         run: python -I tests/packed.py ${{ matrix.binary }}
+      - name: Verify shared passages across edits and boundaries
+        run: python -I tests/sharing.py ${{ matrix.binary }}
+      - name: Measure routing and text codecs
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --release --lib measure_routing -- --ignored --nocapture
+          cargo test --locked --release --lib measure_text_codec -- --ignored --nocapture
       - name: Measure integer compression
         if: runner.os == 'Linux'
         run: cargo test --locked --release --lib measure_posting_codec -- --ignored --nocapture

@@ -2,7 +2,7 @@
 //! No content is reconstructed from snippets. The authoritative input for a
 //! rollover is FTS5's term/column/token-offset stream. All readers see either
 //! that stream or its compact replacement, never a half-published generation.
-use crate::{lexicon, matcher::{self, Atom, Expr}, posting::{self, Posting}};
+use crate::{lexicon, routing, sharing, matcher::{self, Atom, Expr}, posting::{self, Posting}};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -31,9 +31,24 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
     let (segments,slots,blocks,bytes):(i64,i64,i64,i64) = db.prepare_cached(
         "SELECT count(*),coalesce(sum(slots),0),coalesce(sum(blocks),0),coalesce(sum(bytes),0)
          FROM packed_segments")?.query_row([],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    Ok(json!({"format":"positional-v1","segments":segments,"packed_documents":slots-stale,
+    let mut out=json!({"format":"positional-v1","segments":segments,"packed_documents":slots-stale,
         "pending_documents":pending,"stale_documents":stale,"blocks":blocks,
-        "packed_payload_bytes":bytes}))
+        "packed_payload_bytes":bytes});
+    if db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='packed_cost' AND type='table'")?.exists([])? {
+        let [built,filters,shared,chunks,placements,reused]:[i64;6]=db.prepare_cached(
+            "SELECT count(*),coalesce(sum(filters),0),coalesce(sum(shared),0),coalesce(sum(chunks),0),
+             coalesce(sum(placements),0),coalesce(sum(reused),0) FROM packed_cost")?
+            .query_row([], |r|Ok([r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?]))?;
+        out["format"]=json!("positional-v2");
+        out["legacy_segments"]=json!(segments-built);
+        out["routing_bytes"]=json!(filters);
+        out["shared_bytes"]=json!(shared);
+        out["shared_chunks"]=json!(chunks);
+        out["placements"]=json!(placements);
+        out["reused_tokens"]=json!(reused);
+        out["packed_payload_bytes"]=json!(bytes+filters+shared);
+    }
+    Ok(out)
 }
 
 // Cache only immutable data, keyed by the hash of the actual stored bytes.
@@ -208,13 +223,13 @@ fn coordinate(r: &rusqlite::Row<'_>) -> Result<u32> {
     Ok((field<<30)|offset)
 }
 
-fn emit(builder:&mut lexicon::Builder<'_>, term:&str, posts:&mut Vec<Posting>) -> Result<()> {
+fn emit(builder:&mut sharing::Builder<'_>, term:&str, posts:&mut Vec<Posting>) -> Result<()> {
     if posts.is_empty() { return Ok(()); }
     for p in posts.iter_mut() {
         if !p.positions.is_sorted() { p.positions.sort_unstable(); }
     }
     let bytes=posting::encode(posts)?;
-    builder.push(term,posts.len() as u32,&bytes)?;
+    builder.push(term,posts,&bytes)?;
     posts.clear();
     Ok(())
 }
@@ -228,12 +243,17 @@ fn create(db:&Connection, map:&Map) -> Result<i64> {
     Ok(seg)
 }
 
-fn publish(db:&Connection, seg:i64) -> Result<()> {
+fn publish(db:&Connection, seg:i64, routes:routing::Builder) -> Result<()> {
     let n=db.execute(
         "UPDATE packed_segments SET blocks=(SELECT count(*) FROM packed_blocks WHERE seg=?1),
          bytes=(SELECT sum(length(data)) FROM packed_blocks WHERE seg=?1)+
                (SELECT length(data) FROM packed_maps WHERE seg=?1) WHERE seg=?1",[seg])?;
     ensure!(n==1,"missing packed segment");
+    routes.finish(db,seg)?;
+    db.execute("INSERT INTO packed_cost(seg,filters,shared,chunks,placements,reused)
+        SELECT s.seg,coalesce((SELECT sum(length(data)) FROM packed_routes WHERE seg=s.seg),0),
+        coalesce(length(h.data),0),coalesce(h.chunks,0),coalesce(h.placements,0),coalesce(h.reused,0)
+        FROM packed_segments s LEFT JOIN packed_shared h USING(seg) WHERE s.seg=?1",[seg])?;
     Ok(())
 }
 
@@ -247,7 +267,7 @@ fn seal(db:&Connection, through:i64) -> Result<usize> {
     let map=tail(db,0,through,Some(cap))?;
     let Some(&hi)=map.ids.last() else { return Ok(0); };
     let seg=create(db,&map)?;
-    let mut builder=lexicon::Builder::new(db,seg)?;
+    let mut builder=sharing::Builder::new(db,seg,&map.lengths)?;
     let mut counts=vec![0u32;map.ids.len()];
     let mut previous=String::new();
     let mut list:Vec<Posting>=Vec::new();
@@ -273,8 +293,7 @@ fn seal(db:&Connection, through:i64) -> Result<usize> {
     }
     emit(&mut builder,&previous,&mut list)?;
     ensure!(counts==map.lengths,"token count mismatch before publication");
-    builder.finish()?;
-    publish(db,seg)?;
+    publish(db,seg,builder.finish()?)?;
     // Remove authoritative old postings only after successful encoding.
     let (pending,estimate):(i64,i64)=db.query_row(
         "SELECT pending,estimate FROM packed_state WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -295,6 +314,7 @@ fn seal(db:&Connection, through:i64) -> Result<usize> {
 // page, one term and a dense ordinal remapping. Never rebuild text from docs.
 struct Source {
     seg:i64,
+    reader:sharing::Reader,
     fence:String,
     entries:std::vec::IntoIter<(String,u32,Vec<u8>)>,
     head:Option<(String,u32,Vec<u8>)>,
@@ -336,20 +356,20 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
                 Some(n as u32)
             });
         }
-        let mut cursor=Source {seg,fence:String::new(),entries:Vec::new().into_iter(),
+        let mut cursor=Source {seg,reader:sharing::Reader::new(seg,map.ids.len()),fence:String::new(),entries:Vec::new().into_iter(),
             head:None,remap,counts:vec![0;map.ids.len()],expected:map.lengths};
         cursor.advance(db)?;
         sources.push(cursor);
     }
     if !output.ids.is_empty() {
         let seg=create(db,&output)?;
-        let mut builder=lexicon::Builder::new(db,seg)?;
+        let mut builder=sharing::Builder::new(db,seg,&output.lengths)?;
         let mut list=Vec::new();
         while let Some(term)=sources.iter().filter_map(|s|s.head.as_ref().map(|e|&e.0)).min().cloned() {
             for s in &mut sources {
                 if !s.head.as_ref().is_some_and(|v| v.0==term) { continue; }
                 let (_,df,bytes)=s.head.take().unwrap();
-                let posts=posting::decode(&bytes,s.remap.len())?;
+                let posts=s.reader.positions(db,&bytes)?;
                 ensure!(posts.len()==df as usize,"corrupt posting count");
                 for mut p in posts {
                     let i=p.doc as usize;
@@ -364,8 +384,7 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
             emit(&mut builder,&term,&mut list)?;
         }
         ensure!(sources.iter().all(|s|s.counts==s.expected),"repack lost token positions");
-        builder.finish()?;
-        publish(db,seg)?;
+        publish(db,seg,builder.finish()?)?;
     }
     for &seg in inputs {
         db.execute("UPDATE packed_state SET stale=stale-(SELECT count(*) FROM packed_dead WHERE seg=?) WHERE id=1",[seg])?;
@@ -406,6 +425,14 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
                 }
             }
             prev=Some((seg,n,t,bytes));
+        }
+    }
+    if force && selected.is_empty() {
+        // A schema-3 reader can have sealed runs without the v2 cost row.
+        // Upgrade each once. A committed replacement is its own checkpoint.
+        if let Some(seg)=tx.query_row("SELECT s.seg FROM packed_segments s LEFT JOIN packed_cost c
+            USING(seg) WHERE c.seg IS NULL LIMIT 1",[],|r|r.get::<_,i64>(0)).optional()? {
+            selected.push(seg);
         }
     }
     if selected.is_empty() { return Ok(false); }
@@ -512,13 +539,13 @@ fn delta(db:&Connection, map:&Map, term:&str, prefix:bool)->Result<Vec<Posting>>
     }).collect())
 }
 
-fn read_list(db:&Connection, seg:i64, map:Option<&Map>, slots:usize, term:&str, prefix:bool) -> Result<Vec<Posting>> {
+fn read_list(db:&Connection, seg:i64, map:Option<&Map>, reader:&sharing::Reader, term:&str, prefix:bool) -> Result<Vec<Posting>> {
     if seg==0 { return delta(db,map.context("missing tail")?,term,prefix); }
     let mut exact=Vec::new();
     let mut by_doc=BTreeMap::<u32,Vec<u32>>::new();
     let mut positions=0usize;
     lexicon::lookup(db,seg,term,prefix,|_,df,data|{
-        let list=posting::decode(data,slots)?;
+        let list=reader.positions(db,data)?;
         ensure!(list.len()==df as usize,"posting count mismatch");
         if !prefix { exact=list; return Ok(false); }
         for p in list {
@@ -578,7 +605,7 @@ impl PartialOrd for Ranked {
 // A clean segment contributes to global IDF and the mean length even if
 // it has no hits. Probe its dictionary using only the small directory row.
 // Decompress its ID/length map only if a document must be scored.
-fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr,
+fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Routes<'_>,
                  mut visit:impl FnMut(Evidence)->Result<()>) -> Result<(u64,u64,Vec<u64>)> {
     static LIVE:[u32;MAX_DOCS]=[1;MAX_DOCS];
     let (mut total,mut tokens)=(0u64,0u64);
@@ -592,13 +619,16 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr,
             total+=slots as u64;
         }
         tokens+=count;
+        let reader=sharing::Reader::new(seg,slots);
         let evaluated=matcher::evaluate_with(atoms,expr,lengths,
-            |term,prefix|read_list(db,seg,map,slots,term,prefix),
+            |term,prefix|read_list(db,seg,map,&reader,term,prefix),
             |atom| {
                 if seg==0 { return Ok(None); }
+                if !routes.may_match(seg,atom) { return Ok(Some(Vec::new())); }
+                if atom.prefix || atom.terms.len()!=1 { return Ok(None); }
                 let mut rows=Vec::new();
                 lexicon::lookup(db,seg,&atom.terms[0],false,|_,df,data| {
-                    rows=posting::frequencies(data,slots,atom.field)?;
+                    rows=reader.frequencies(db,data,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==df as usize, "posting count mismatch");
                     if map.is_some() { rows.retain(|&(d,_)| lengths[d as usize]!=0); }
                     Ok(false)
@@ -656,6 +686,7 @@ fn saturation(weight:u32,penalty:f64)->f64 {
 pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                      args:&[Sql], limit:usize)->Result<Vec<(i64,f64)>> {
     if limit==0 {return Ok(vec![]);}
+    let routes=routing::Routes::new(db,atoms)?;
     let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
     let mut filter=if filters.is_empty() {None} else {
         Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
@@ -692,9 +723,11 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
             let mut segments=q.query([])?;
             while let Some(row)=segments.next()? {
                 let seg:i64=row.get(0)?;
+                if !routes.may_contain(seg,&atom.terms[0]) { continue; }
                 let slots=row.get::<_,u32>(1)? as usize;
+                let reader=sharing::Reader::new(seg,slots);
                 lexicon::lookup(db,seg,&atom.terms[0],false,|_,expected,data| {
-                    let rows=posting::frequencies(data,slots,atom.field)?;
+                    let rows=reader.frequencies(db,data,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==expected as usize,"posting count mismatch");
                     if !rows.is_empty() {
                         let m=Map::immutable(db,seg,true)?;
@@ -716,7 +749,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut keep=Vec::<Evidence>::new();
     let mut cost=0usize;
     let mut replay=false;
-    let (total,tokens,df)=visit_matches(db,atoms,expr,|hit| {
+    let (total,tokens,df)=visit_matches(db,atoms,expr,&routes,|hit| {
         if !replay {
             cost+=4+hit.freq.len();
             if cost>524_288 {
@@ -737,7 +770,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
         offer(Ranked(e.id,score))
     };
     if replay {
-        visit_matches(db,atoms,expr,&mut accept)?;
+        visit_matches(db,atoms,expr,&routes,&mut accept)?;
     } else {
         for e in keep {accept(e)?;}
     }
@@ -761,12 +794,13 @@ pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(
     while let Some(row)=rows.next()? {
         let seg:i64=row.get(0)?;
         let map=if row.get::<_,bool>(1)? {Some(Map::read(db,seg)?)}else{None};
+        let reader=sharing::Reader::new(seg,map.as_ref().map_or(0,|m|m.ids.len()));
         lexicon::lookup(db,seg,prefix,true,|term,df,data|{
             if terms.len()==cap && terms.last_key_value().is_some_and(|(k,_)|k.as_str()<term) {
                 return Ok(false);
             }
             let n=if let Some(m)=&map {
-                posting::frequencies(data,m.ids.len(),None)?.iter()
+                reader.frequencies(db,data,None)?.iter()
                     .filter(|(d,_)|m.lengths[*d as usize]!=0).count() as u64
             } else {u64::from(df)};
             if n>0 {
@@ -798,10 +832,11 @@ pub(crate) fn check(db:&Connection)->Result<()> {
         if seg!=0 {
             let mut counts=vec![0u32;m.ids.len()];
             let mut last=String::new();
+            let reader=sharing::Reader::new(seg,m.ids.len());
             lexicon::lookup(db,seg,"",true,|term,df,data|{
                 ensure!(term>last.as_str(),"unordered dictionary");
                 last.clear();last.push_str(term);
-                let posts=posting::decode(data,m.ids.len())?;
+                let posts=reader.positions(db,data)?;
                 ensure!(posts.len()==df as usize,"invalid document frequency");
                 for p in posts {
                     let i=p.doc as usize;

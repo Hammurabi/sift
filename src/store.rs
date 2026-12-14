@@ -124,7 +124,7 @@ thread_local! {
     static DECODER: Cell<Option<zstd::bulk::Decompressor<'static>>> = const { Cell::new(None) };
 }
 
-fn pack(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn pack(text: &str) -> Result<Vec<u8>> {
     ENCODER.with(|slot| {
         let mut encoder = match slot.take() {
             Some(codec) => codec,
@@ -236,7 +236,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 3, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 4, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -268,6 +268,7 @@ impl Store {
         crate::crawl::init(&tx)?;
         tx.execute_batch(include_str!("counts.sql"))?;
         tx.execute_batch(include_str!("packed.sql"))?;
+        crate::routing::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
             .optional()?.map(u64::try_from).transpose()?;
@@ -319,7 +320,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1 | 2 | 3),
+                && matches!(pragma(&db, "user_version")?, 1 | 2 | 3 | 4),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -770,7 +771,7 @@ fn write_doc(db: &Connection, d: Document, pool: u64) -> Result<Outcome> {
             }
         }
     };
-    let packed = pack(kept)?;
+    let packed = crate::text_codec::pack(kept,&d.title,&d.url,pack(kept)?)?;
     let parsed = Url::parse(&d.url)?;
     let host = parsed.host_str().context("invalid host")?;
     let size = packed.len()

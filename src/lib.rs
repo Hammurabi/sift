@@ -17,3 +17,6 @@ mod matcher;
 mod lexicon;
 mod posting;
 mod tokenize;
+mod routing;
+mod sharing;
+mod text_codec;

@@ -1,0 +1,422 @@
+//! Factor repeated spans of body tokens into virtual postings. Virtual IDs start
+//! immediately above real segment ordinals. The lexicon always stores real DF.
+//! Offsets are relative only inside the virtual posting. Placements are shared
+//! across all terms of the chunk and expanded before matching or compaction.
+use crate::{lexicon, posting::{self, Posting}, routing};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection};
+use std::cell::OnceCell;
+
+const DOCS: usize = 65_536;
+const TOKENS: usize = 4 * 1024 * 1024;
+const MIN: usize = 32;
+const MAX: usize = 256;
+const MAX_REFS: usize = TOKENS / MIN;
+const STAGING: usize = 32 * 1024 * 1024;
+const TAG: usize = 16;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Chunk {
+    len: u32,
+    placements: Vec<(u32,u32)>,
+}
+
+#[derive(Default)]
+struct Corpus {
+    base: Vec<usize>,
+    tokens: Vec<u32>,
+    term: u32,
+}
+
+impl Corpus {
+    fn new(lengths: &[u32]) -> Self {
+        let mut base = vec![0];
+        for &n in lengths { base.push(base.last().unwrap() + n as usize); }
+        Self { tokens: vec![0; *base.last().unwrap()], base, term: 0 }
+    }
+
+    fn record(&mut self, posts: &[Posting]) -> Result<()> {
+        self.term += 1;
+        for p in posts {
+            let d = p.doc as usize;
+            let body = &mut self.tokens[self.base[d]..self.base[d+1]];
+            for &pos in &p.positions {
+                if pos >> 30 != 0 { break; }
+                let slot = body.get_mut(pos as usize).context("body offset outside document")?;
+                ensure!(*slot == 0, "two terms at a body position");
+                *slot = self.term;
+            }
+        }
+        Ok(())
+    }
+
+    fn slice(&self, doc: u32, offset: u32, n: u32) -> &[u32] {
+        let start = self.base[doc as usize] + offset as usize;
+        &self.tokens[start..start+n as usize]
+    }
+
+    fn groups(&self) -> Vec<Chunk> {
+        // Shifting by two forgets the prefix after 16 tokens. A small edit
+        // can move the next boundary but distant equal text realigns.
+        let mut spans = Vec::with_capacity(self.tokens.len()/80);
+        for (doc,pair) in self.base.windows(2).enumerate() {
+            let row = &self.tokens[pair[0]..pair[1]];
+            let (mut start,mut roll) = (0,0u32);
+            for (i,&term) in row.iter().enumerate() {
+                if term == 0 { break; }
+                let hash = term.wrapping_mul(0x9e37_79b9);
+                roll = (roll << 2).wrapping_add(hash ^ (hash >> 16));
+                let n = i+1-start;
+                if n>=MIN && (roll>>26==0 || n==MAX || row.get(i+1).copied().unwrap_or(0)==0) {
+                    // Hash is only a partition key. The token sequence is
+                    // always compared in full before any positions are shared.
+                    let key = row[start..=i].iter().fold(0u64, |h,&v|
+                        h.wrapping_mul(0x9e37_79b1_85eb_ca87).wrapping_add(u64::from(v)));
+                    spans.push((key,n as u32,doc as u32,start as u32));
+                    start = i+1;
+                }
+            }
+        }
+        spans.sort_unstable();
+        let mut groups = Vec::new();
+        let mut i=0;
+        while i<spans.len() {
+            let (key,len,d,p) = spans[i];
+            let mut end = i+1;
+            while end<spans.len() && spans[end].0==key && spans[end].1==len { end+=1; }
+            if end-i>=3 && spans[end-1].2!=d {
+                let original = self.slice(d,p,len);
+                let placements:Vec<_> = spans[i..end].iter()
+                    .filter(|&&(_,_,doc,pos)| self.slice(doc,pos,len)==original)
+                    .map(|&(_,_,doc,pos)| (doc,pos)).collect();
+                if placements.len()>=3 && placements.last().unwrap().0!=d {
+                    groups.push(Chunk {len,placements});
+                }
+            }
+            i=end;
+        }
+        groups.sort_unstable_by_key(|g| std::cmp::Reverse((g.placements.len()-1)*g.len as usize));
+        groups.truncate(DOCS-(self.base.len()-1));
+        groups.sort_unstable_by_key(|g| g.placements[0]);
+        groups
+    }
+}
+
+fn put(raw: &mut Vec<u8>, n:u32) { raw.extend_from_slice(&n.to_le_bytes()); }
+
+fn encode(groups:&[Chunk]) -> Result<Vec<u8>> {
+    let mut raw=Vec::new();
+    for g in groups {
+        put(&mut raw,g.len);
+        put(&mut raw,g.placements.len() as u32);
+        for &(doc,pos) in &g.placements { put(&mut raw,doc); put(&mut raw,pos); }
+    }
+    let mut data=zstd::bulk::compress(&raw,5)?;
+    let tag=blake3::hash(&data);
+    data.extend_from_slice(&tag.as_bytes()[..TAG]);
+    Ok(data)
+}
+
+fn decode(bytes:&[u8], docs:usize) -> Result<Vec<Chunk>> {
+    ensure!(bytes.len()>TAG && docs<=DOCS,"bad sharing header");
+    let (frame,tag)=bytes.split_at(bytes.len()-TAG);
+    ensure!(&blake3::hash(frame).as_bytes()[..TAG]==tag,"bad sharing checksum");
+    let raw=zstd::bulk::decompress(frame,16*MAX_REFS)?;
+    ensure!(raw.len()%8==0 && !raw.is_empty(),"bad sharing table");
+    let mut words=raw.chunks_exact(4).map(|w|u32::from_le_bytes(w.try_into().unwrap()));
+    let mut result=Vec::new();
+    let mut used=0usize;
+    while let Some(len)=words.next() {
+        let n=words.next().context("truncated placement list")? as usize;
+        ensure!((MIN..=MAX).contains(&(len as usize)) && n>=3 && n<=MAX_REFS &&
+                words.len()>=2*n && result.len()<DOCS-docs,"invalid sharing bounds");
+        used+=n*len as usize;
+        ensure!(used<=TOKENS,"excessive sharing expansion");
+        let mut placements=Vec::with_capacity(n);
+        for _ in 0..n {
+            let pair=(words.next().unwrap(),words.next().unwrap());
+            ensure!((pair.0 as usize)<docs && pair.1 as usize+len as usize<=TOKENS &&
+                    placements.last().is_none_or(|&prev|prev<pair),"invalid placement");
+            placements.push(pair);
+        }
+        result.push(Chunk{len,placements});
+    }
+    Ok(result)
+}
+
+// A document can contain the same chunk more than once. Retain only the
+// first copy, moving it to a virtual ordinal after the real documents.
+struct Plan {
+    terms: Vec<bool>,
+    spans: Vec<Vec<(u32,u32,u32,bool)>>,
+}
+
+impl Plan {
+    fn new(corpus:&Corpus, groups:&[Chunk]) -> Self {
+        let mut terms=vec![false;corpus.term as usize+1];
+        let docs=corpus.base.len()-1;
+        let mut spans=vec![Vec::new();docs];
+        for (i,g) in groups.iter().enumerate() {
+            let (d,p)=g.placements[0];
+            for &id in corpus.slice(d,p,g.len) { terms[id as usize]=true; }
+            for (j,&(doc,offset)) in g.placements.iter().enumerate() {
+                spans[doc as usize].push((offset,offset+g.len,(docs+i) as u32,j==0));
+            }
+        }
+        for row in &mut spans { row.sort_unstable(); }
+        Self {terms,spans}
+    }
+
+    fn factor(&self, data:&[u8])->Result<Vec<u8>> {
+        let mut posts=posting::decode(data,self.spans.len())?;
+        let mut shared:Vec<Posting>=Vec::new();
+        for post in &mut posts {
+            let spans=&self.spans[post.doc as usize];
+            if spans.is_empty() { continue; }
+            post.positions.retain(|&pos| {
+                let i=spans.partition_point(|s|s.1<=pos);
+                let Some(&(start,_,doc,first))=spans.get(i) else {return true;};
+                if pos<start {return true;}
+                if first {
+                    if shared.last().is_none_or(|p|p.doc!=doc) {
+                        shared.push(Posting{doc,positions:Vec::new()});
+                    }
+                    shared.last_mut().unwrap().positions.push(pos-start);
+                }
+                false
+            });
+        }
+        posts.retain(|p|!p.positions.is_empty());
+        posts.append(&mut shared);
+        posting::encode(&posts)
+    }
+}
+
+// Private in-memory tape of the already encoded lists. No WET bytes, input
+// strings or scratch files survive publication. Oversize runs stream directly.
+#[derive(Default)]
+struct Tape(Vec<u8>);
+
+impl Tape {
+    fn push(&mut self, term:&str, df:u32, bytes:&[u8]) {
+        put(&mut self.0,term.len() as u32);
+        put(&mut self.0,df);
+        put(&mut self.0,bytes.len() as u32);
+        self.0.extend_from_slice(term.as_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn visit(&self, mut visitor:impl FnMut(usize,&str,u32,&[u8])->Result<()>) -> Result<()> {
+        let mut tape=self.0.as_slice();
+        let mut id=0;
+        while !tape.is_empty() {
+            let n=u32::from_le_bytes(tape[..4].try_into()?) as usize;
+            let df=u32::from_le_bytes(tape[4..8].try_into()?);
+            let k=u32::from_le_bytes(tape[8..12].try_into()?) as usize;
+            tape=&tape[12..];
+            id+=1;
+            visitor(id,std::str::from_utf8(&tape[..n])?,df,&tape[n..n+k])?;
+            tape=&tape[n+k..];
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Builder<'a> {
+    db:&'a Connection,
+    seg:i64,
+    index:lexicon::Builder<'a>,
+    routes:routing::Builder,
+    staging:Option<(Corpus,Tape)>,
+}
+
+impl<'a> Builder<'a> {
+    pub(crate) fn new(db:&'a Connection,seg:i64,lengths:&[u32])->Result<Self> {
+        let eligible=lengths.len()>=3 && lengths.len()<DOCS &&
+            lengths.iter().map(|&n|n as usize).sum::<usize>()>=2048;
+        Ok(Self{db,seg,index:lexicon::Builder::new(db,seg)?,routes:routing::Builder::new(),
+            staging:eligible.then(||(Corpus::new(lengths),Tape::default()))})
+    }
+    pub(crate) fn push(&mut self,term:&str,posts:&[Posting],bytes:&[u8])->Result<()> {
+        let df=posts.len() as u32;
+        self.routes.add(term);
+        if let Some((corpus,tape))=&mut self.staging {
+            if tape.0.len()+term.len()+bytes.len()+12<=STAGING {
+                corpus.record(posts)?;
+                tape.push(term,df,bytes);
+                return Ok(());
+            }
+            tape.visit(|_,t,d,b|self.index.push(t,d,b))?;
+            self.staging=None;
+        }
+        self.index.push(term,df,bytes)
+    }
+
+    pub(crate) fn finish(mut self)->Result<routing::Builder> {
+        if let Some((corpus,tape))=self.staging.take() {
+            let groups=corpus.groups();
+            let reused:usize=groups.iter().map(|g|(g.placements.len()-1)*g.len as usize).sum();
+            let mut edits=Vec::new();
+            if reused>=512 && reused*128>=corpus.tokens.len() {
+                let plan=Plan::new(&corpus,&groups);
+                let meta=encode(&groups)?;
+                let mut saving=0i64;
+                let mut replacement_bytes=0usize;
+                tape.visit(|id,_,_,bytes| {
+                    if plan.terms[id] && replacement_bytes<STAGING {
+                        let alt=plan.factor(bytes)?;
+                        replacement_bytes+=alt.len();
+                        saving+=bytes.len() as i64-alt.len() as i64;
+                        edits.push((id,alt));
+                    }
+                    Ok(())
+                })?;
+                // Pay for the compressed placement map, row and a safety
+                // margin for page compression before accepting the change.
+                if replacement_bytes<STAGING && saving>meta.len() as i64+256+(tape.0.len()/256) as i64 {
+                    let n:usize=groups.iter().map(|g|g.placements.len()).sum();
+                    self.db.execute("INSERT INTO packed_shared(seg,chunks,placements,reused,data) VALUES(?,?,?,?,?)",
+                        params![self.seg,groups.len() as i64,n as i64,reused as i64,meta])?;
+                } else { edits.clear(); }
+            }
+            let mut changes=edits.into_iter().peekable();
+            tape.visit(|id,t,df,bytes| {
+                if changes.peek().is_some_and(|v|v.0==id) {
+                    let (_,alt)=changes.next().unwrap();
+                    self.index.push(t,df,&alt)
+                } else {self.index.push(t,df,bytes)}
+            })?;
+        }
+        self.index.finish()?;
+        Ok(self.routes)
+    }
+}
+
+// Lazy per-segment expansion. A listing of ordinary documents never needs
+// a placement-table lookup, even when its segment also shares other terms.
+pub(crate) struct Reader {
+    seg:i64,
+    docs:usize,
+    chunks:OnceCell<Vec<Chunk>>,
+}
+
+impl Reader {
+    pub(crate) fn new(seg:i64,docs:usize)->Self {
+        Self {seg,docs,chunks:OnceCell::new()}
+    }
+
+    fn chunk(&self,db:&Connection,doc:u32)->Result<&Chunk> {
+        if self.chunks.get().is_none() {
+            let mut stmt=db.prepare_cached("SELECT data,chunks,placements,reused FROM packed_shared WHERE seg=?")?;
+            let mut rows=stmt.query([self.seg])?;
+            let r=rows.next()?.context("missing shared passage directory")?;
+            let groups=decode(r.get_ref(0)?.as_blob()?,self.docs)?;
+            let n:usize=groups.iter().map(|g|g.placements.len()).sum();
+            let reused:usize=groups.iter().map(|g|(g.placements.len()-1)*g.len as usize).sum();
+            ensure!(groups.len() as i64==r.get::<_,i64>(1)? && n as i64==r.get::<_,i64>(2)?
+                && reused as i64==r.get::<_,i64>(3)?,"shared directory counts disagree");
+            let _=self.chunks.set(groups);
+        }
+        self.chunks.get().unwrap().get(doc as usize-self.docs).context("unknown shared passage")
+    }
+
+    pub(crate) fn positions(&self,db:&Connection,data:&[u8])->Result<Vec<Posting>> {
+        let mut rows=posting::decode(data,DOCS)?;
+        if rows.last().is_none_or(|p|(p.doc as usize)<self.docs) {return Ok(rows);}
+        let virtuals=rows.split_off(rows.partition_point(|p|(p.doc as usize)<self.docs));
+        let mut expanded:usize=rows.iter().map(|p|p.positions.len()).sum();
+        for p in virtuals {
+            let chunk=self.chunk(db,p.doc)?;
+            ensure!(p.positions.last().is_some_and(|&n|n<chunk.len),"invalid shared offset");
+            expanded+=chunk.placements.len()*p.positions.len();
+            ensure!(expanded<=TOKENS,"impossible passage expansion");
+            for &(doc,start) in &chunk.placements {
+                rows.push(Posting{doc,positions:p.positions.iter().map(|n|start+n).collect()});
+            }
+        }
+        if rows.windows(2).all(|w|w[0].doc<w[1].doc) {return Ok(rows);}
+        rows.sort_unstable_by_key(|p|p.doc);
+        let mut merged:Vec<Posting>=Vec::with_capacity(rows.len().min(self.docs));
+        for mut p in rows {
+            if let Some(prev)=merged.last_mut().filter(|r|r.doc==p.doc) {
+                prev.positions.append(&mut p.positions);
+            } else { merged.push(p); }
+        }
+        for p in &mut merged {
+            p.positions.sort_unstable();
+            ensure!(p.positions.windows(2).all(|w|w[0]<w[1]),"overlapping shared terms");
+        }
+        Ok(merged)
+    }
+
+    pub(crate) fn frequencies(&self,db:&Connection,data:&[u8],field:Option<u32>)->Result<Vec<(u32,u32)>> {
+        let mut rows=posting::frequencies(data,DOCS,field)?;
+        if rows.last().is_none_or(|p|(p.0 as usize)<self.docs) {return Ok(rows);}
+        let virtuals=rows.split_off(rows.partition_point(|p|(p.0 as usize)<self.docs));
+        for (id,weight) in virtuals {
+            let chunk=self.chunk(db,id)?;
+            ensure!(weight<=5*chunk.len,"invalid shared term weight");
+            rows.extend(chunk.placements.iter().map(|&(d,_)|(d,weight)));
+        }
+        if rows.windows(2).all(|w|w[0].0<w[1].0) {return Ok(rows);}
+        rows.sort_unstable_by_key(|p|p.0);
+        let mut size=0;
+        for i in 0..rows.len() {
+            let (d,n)=rows[i];
+            if size>0 && rows[size-1].0==d {
+                rows[size-1].1=rows[size-1].1.checked_add(n).context("frequency overflow")?;
+            } else {
+                rows[size]=(d,n);
+                size+=1;
+            }
+        }
+        rows.truncate(size);
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplicates_only_equal_sequences_and_keeps_shifted_offsets()->Result<()> {
+        let mut corpus=Corpus::new(&[1200;12]);
+        for d in 0..12 {
+            let start=corpus.base[d];
+            corpus.tokens[start..start+d].fill(500);
+            for i in 0..1100 {
+                corpus.tokens[start+d+i]=1+(i%157) as u32;
+            }
+            if d==7 { corpus.tokens[start+d+510]=777; }
+        }
+        let groups=corpus.groups();
+        assert!(!groups.is_empty());
+        for g in &groups {
+            let (a,b)=g.placements[0];
+            for &(d,p) in &g.placements {
+                assert_eq!(corpus.slice(a,b,g.len),corpus.slice(d,p,g.len));
+            }
+        }
+        let mut packed=encode(&groups)?;
+        assert_eq!(decode(&packed,12)?,groups);
+        packed[0]^=1;
+        assert!(decode(&packed,12).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn frequencies_expand_repetitions_and_field_hits()->Result<()> {
+        let db=Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE packed_shared(seg INTEGER,data BLOB,chunks INTEGER,placements INTEGER,reused INTEGER)")?;
+        let groups=[Chunk{len:64,placements:vec![(0,1),(0,80),(1,3),(2,0)]}];
+        db.execute("INSERT INTO packed_shared VALUES(7,?,1,4,192)",[encode(&groups)?])?;
+        let data=posting::encode(&[Posting{doc:0,positions:vec![0,1<<30]},Posting{doc:3,positions:vec![0,9]}])?;
+        let reader=Reader::new(7,3);
+        assert_eq!(reader.positions(&db,&data)?[0].positions,[0,1,10,80,89,1<<30]);
+        assert_eq!(reader.frequencies(&db,&data,None)?,[(0,50),(1,10),(2,10)]);
+        assert_eq!(reader.frequencies(&db,&data,Some(1))?,[(0,25)]);
+        assert_eq!(reader.frequencies(&db,&data,Some(0))?,[(0,25),(1,10),(2,10)]);
+        Ok(())
+    }
+}

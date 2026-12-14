@@ -585,7 +585,7 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<H
         let text: String = if packed.is_empty() {
             r.get(5)?
         } else {
-            store::unpack(packed)?
+            crate::text_codec::unpack(packed,r.get_ref(1)?.as_str()?,r.get_ref(0)?.as_str()?)?
         };
         output.push(Hit {
             id: item.id,

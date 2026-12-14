@@ -1,4 +1,4 @@
--- v3. All three stages of a rollover share one SQLite transaction.
+-- v4. All three stages of a rollover share one SQLite transaction.
 -- Only the writable tail is stored in FTS5. Segment IDs are never reused.
 CREATE VIRTUAL TABLE IF NOT EXISTS occurrences USING fts5vocab(fts,'instance');
 CREATE TABLE IF NOT EXISTS packed_segments(
@@ -34,3 +34,14 @@ CREATE TRIGGER IF NOT EXISTS packed_removed AFTER DELETE ON docs BEGIN
     UPDATE packed_state SET pending=pending-(1-changes()),
       estimate=MAX(0,estimate-old.size*(1-changes())), stale=stale+changes() WHERE id=1;
 END;
+
+CREATE TABLE IF NOT EXISTS packed_shared(
+    seg INTEGER PRIMARY KEY REFERENCES packed_segments(seg) ON DELETE CASCADE,
+    chunks INTEGER NOT NULL, placements INTEGER NOT NULL, reused INTEGER NOT NULL,
+    data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS packed_cost(
+    seg INTEGER PRIMARY KEY REFERENCES packed_segments(seg) ON DELETE CASCADE,
+    filters INTEGER NOT NULL, shared INTEGER NOT NULL, chunks INTEGER NOT NULL,
+    placements INTEGER NOT NULL, reused INTEGER NOT NULL
+);
