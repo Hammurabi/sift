@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="498" viewBox="0 0 1000 498" role="img" aria-labelledby="name detail">
+  <title id="name">SIFT Balanced on 20,955 Common Crawl pages</title>
+  <desc id="detail">0.18a reduced warm search p95 by 28.5 percent, directory size by 9 percent and one-edit publication time by 64.1 percent. Initial publication took 5.1 percent longer.</desc>
+  <rect width="1000" height="498" rx="14" fill="#101D2D"/>
+  <g font-family="system-ui, sans-serif" fill="#F4F7FA">
+    <text x="32" y="46" font-weight="650" font-size="26">Balanced on 20,955 web pages</text>
+    <text x="32" y="76" font-size="17" fill="#C5D4E2">One CPU · 106 queries · 1,045 matching top-ten hits in both versions</text>
+    <rect x="751" y="32" width="14" height="14" rx="3" fill="#91A9C6"/>
+    <text x="774" y="45" font-size="17">0.17a</text>
+    <rect x="870" y="32" width="14" height="14" rx="3" fill="#56DFBB"/>
+    <text x="893" y="45" font-size="17">0.18a</text>
+    <path d="M32 106H968" stroke="#30455B"/>
+    <text x="32" y="156" font-size="18" font-weight="550">Warm search p95</text>
+    <rect x="277" y="124" width="404.00" height="19" rx="3" fill="#91A9C6"/>
+    <rect x="277" y="152" width="288.72" height="19" rx="3" fill="#56DFBB"/>
+    <text x="826" y="140" font-size="17" text-anchor="end" fill="#D1DEEB">153.35 µs</text>
+    <text x="826" y="168" font-size="17" text-anchor="end" fill="#7BECCE">109.59 µs</text>
+    <text x="963" y="156" font-size="21" font-weight="600" text-anchor="end" fill="#7BECCE">−28.5%</text>
+    <path d="M32 193H968" stroke="#30455B"/>
+    <text x="32" y="243" font-size="18" font-weight="550">Directory per page</text>
+    <rect x="277" y="211" width="404.00" height="19" rx="3" fill="#91A9C6"/>
+    <rect x="277" y="239" width="367.55" height="19" rx="3" fill="#56DFBB"/>
+    <text x="826" y="227" font-size="17" text-anchor="end" fill="#D1DEEB">6,274 bytes</text>
+    <text x="826" y="255" font-size="17" text-anchor="end" fill="#7BECCE">5,708 bytes</text>
+    <text x="963" y="243" font-size="21" font-weight="600" text-anchor="end" fill="#7BECCE">−9.0%</text>
+    <path d="M32 280H968" stroke="#30455B"/>
+    <text x="32" y="330" font-size="18" font-weight="550">First publication</text>
+    <rect x="277" y="298" width="384.23" height="19" rx="3" fill="#91A9C6"/>
+    <rect x="277" y="326" width="404.00" height="19" rx="3" fill="#56DFBB"/>
+    <text x="826" y="314" font-size="17" text-anchor="end" fill="#D1DEEB">17.08 s</text>
+    <text x="826" y="342" font-size="17" text-anchor="end" fill="#7BECCE">17.96 s</text>
+    <text x="963" y="330" font-size="21" font-weight="600" text-anchor="end" fill="#F3C681">+5.1%</text>
+    <path d="M32 367H968" stroke="#30455B"/>
+    <text x="32" y="417" font-size="18" font-weight="550">One edit, publish only</text>
+    <rect x="277" y="385" width="404.00" height="19" rx="3" fill="#91A9C6"/>
+    <rect x="277" y="413" width="144.88" height="19" rx="3" fill="#56DFBB"/>
+    <text x="826" y="401" font-size="17" text-anchor="end" fill="#D1DEEB">32.86 ms</text>
+    <text x="826" y="429" font-size="17" text-anchor="end" fill="#7BECCE">11.78 ms</text>
+    <text x="963" y="417" font-size="21" font-weight="600" text-anchor="end" fill="#7BECCE">−64.1%</text>
+    <text x="32" y="477" font-size="15" fill="#C5D4E2">Lower is better in each pair. Each pair starts at zero and uses its own scale.</text>
+  </g>
+</svg>

@@ -1,0 +1,1778 @@
+{
+  "cpu": 0,
+  "revision": "c4c64abb6341a7bd372d0d6d53b40cca6366a100",
+  "ram_mib": 4096,
+  "baseline_revision": "51f1944a98d25061357734e17f1bb7d8d4c095bf",
+  "versions": {
+    "full": "350bc81dcdb65e2f10a3afbb8aad4216c034721c0b6ca264d296b0f15a83e822",
+    "prior": "350bc81dcdb65e2f10a3afbb8aad4216c034721c0b6ca264d296b0f15a83e822",
+    "current": "adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104"
+  },
+  "multilingual": {
+    "kind": "synthetic author-assigned grades",
+    "documents": 48,
+    "corpus_sha256": "b8643234ce18b61e40202b1ae4b2325cef4a169c4b155b34856627798622c14c",
+    "intents": [
+      "Find public library hours",
+      "Plant date palms in spring",
+      "Repair a flat bicycle tube",
+      "Find the last ferry departure",
+      "Reserve an overnight train ticket",
+      "Opening dates for the rose garden",
+      "Make bread with sourdough starter",
+      "Find the airport bus route",
+      "Reset an account password",
+      "Rent a bicycle at the station",
+      "Find museum opening hours",
+      "Where to buy a train ticket"
+    ],
+    "queries": [
+      {
+        "intent": 0,
+        "lang": "ar",
+        "q": "ساعات المكتبة",
+        "phrase": false
+      },
+      {
+        "intent": 0,
+        "lang": "ar",
+        "q": "\"المكتبة العامة\"",
+        "phrase": true
+      },
+      {
+        "intent": 1,
+        "lang": "ar",
+        "q": "زراعة النخيل",
+        "phrase": false
+      },
+      {
+        "intent": 1,
+        "lang": "ar",
+        "q": "\"زراعة النخيل\"",
+        "phrase": true
+      },
+      {
+        "intent": 2,
+        "lang": "en",
+        "q": "bicycle puncture",
+        "phrase": false
+      },
+      {
+        "intent": 2,
+        "lang": "en",
+        "q": "\"flat tire\"",
+        "phrase": true
+      },
+      {
+        "intent": 3,
+        "lang": "en",
+        "q": "ferry departure",
+        "phrase": false
+      },
+      {
+        "intent": 3,
+        "lang": "en",
+        "q": "\"last ferry\"",
+        "phrase": true
+      },
+      {
+        "intent": 4,
+        "lang": "fr",
+        "q": "train billet",
+        "phrase": false
+      },
+      {
+        "intent": 4,
+        "lang": "fr",
+        "q": "\"train de nuit\"",
+        "phrase": true
+      },
+      {
+        "intent": 5,
+        "lang": "fr",
+        "q": "jardin ouverture",
+        "phrase": false
+      },
+      {
+        "intent": 5,
+        "lang": "fr",
+        "q": "\"jardin des roses\"",
+        "phrase": true
+      },
+      {
+        "intent": 6,
+        "lang": "es",
+        "q": "pan masa",
+        "phrase": false
+      },
+      {
+        "intent": 6,
+        "lang": "es",
+        "q": "\"masa madre\"",
+        "phrase": true
+      },
+      {
+        "intent": 7,
+        "lang": "es",
+        "q": "autobús aeropuerto",
+        "phrase": false
+      },
+      {
+        "intent": 7,
+        "lang": "es",
+        "q": "\"al aeropuerto\"",
+        "phrase": true
+      },
+      {
+        "intent": 8,
+        "lang": "de",
+        "q": "passwort konto",
+        "phrase": false
+      },
+      {
+        "intent": 8,
+        "lang": "de",
+        "q": "\"passwort ändern\"",
+        "phrase": true
+      },
+      {
+        "intent": 9,
+        "lang": "de",
+        "q": "fahrrad bahnhof",
+        "phrase": false
+      },
+      {
+        "intent": 9,
+        "lang": "de",
+        "q": "\"am bahnhof\"",
+        "phrase": true
+      },
+      {
+        "intent": 10,
+        "lang": "ru",
+        "q": "музей часы",
+        "phrase": false
+      },
+      {
+        "intent": 10,
+        "lang": "ru",
+        "q": "\"часы работы\"",
+        "phrase": true
+      },
+      {
+        "intent": 11,
+        "lang": "ru",
+        "q": "билет поезд",
+        "phrase": false
+      },
+      {
+        "intent": 11,
+        "lang": "ru",
+        "q": "\"на поезд\"",
+        "phrase": true
+      }
+    ],
+    "engines": {
+      "full": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 0,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ]
+      },
+      "prior": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 24,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ],
+        "recrawl": {
+          "seconds": 0.03541739199999938,
+          "report": {
+            "bytes": 4969,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 48,
+            "files": 2,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 757
+          }
+        }
+      },
+      "current": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 24,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ],
+        "recrawl": {
+          "seconds": 0.011027863000009575,
+          "report": {
+            "bytes": 4969,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 48,
+            "files": 2,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 757,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        }
+      }
+    }
+  },
+  "web": {
+    "archive": "crawl-data/CC-MAIN-2026-47/segments/1793958855894.80/wet/CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz",
+    "documents": 20955,
+    "fanout_s": 37.551238778,
+    "queries": [
+      "news",
+      "information",
+      "travel",
+      "computer",
+      "contact",
+      "design",
+      "\"new york\"",
+      "science OR research",
+      "intitle:home",
+      "data -policy",
+      "water",
+      "book",
+      "government",
+      "law",
+      "election",
+      "language",
+      "music",
+      "services",
+      "bank",
+      "software",
+      "hotel",
+      "health",
+      "world",
+      "weather",
+      "sport",
+      "schools",
+      "policy",
+      "market",
+      "library",
+      "support",
+      "money",
+      "server",
+      "university",
+      "science",
+      "energy",
+      "prices",
+      "books",
+      "technology",
+      "family",
+      "mobile",
+      "download",
+      "network",
+      "privacy",
+      "english",
+      "photo",
+      "city",
+      "history",
+      "hotels",
+      "internet",
+      "school",
+      "water OR river",
+      "green OR energy",
+      "phone OR email",
+      "law OR justice",
+      "hotel OR airport",
+      "mars OR moon",
+      "science OR technology",
+      "data OR analysis",
+      "\"climate change\"",
+      "\"united states\"",
+      "\"terms of use\"",
+      "bank -loan",
+      "school district",
+      "intitle:about",
+      "inurl:blog",
+      "intitle:research",
+      "الطاقة",
+      "أخبار",
+      "العراق",
+      "جامعة",
+      "المدرسة",
+      "volkswagen",
+      "noticias",
+      "énergie",
+      "información",
+      "história",
+      "新闻",
+      "новости",
+      "art OR design",
+      "election OR government",
+      "work OR education",
+      "weather OR climate",
+      "car OR truck",
+      "software OR hardware",
+      "business OR finance",
+      "bank OR money",
+      "sports OR games",
+      "buy OR sell",
+      "new world",
+      "language school",
+      "free software",
+      "public health",
+      "home page",
+      "web site",
+      "hotel room",
+      "power supply",
+      "high school",
+      "social media",
+      "water -energy",
+      "food -health",
+      "online -store",
+      "news -sports",
+      "business -money",
+      "school -education",
+      "home -page",
+      "city -travel"
+    ],
+    "ingest": {
+      "full": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 172976,
+        "oublock_bytes": 738340864
+      },
+      "prior": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 146984,
+        "oublock_bytes": 331632640
+      },
+      "current": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 109032,
+        "oublock_bytes": 236552192
+      }
+    },
+    "builds": {
+      "prior": {
+        "seconds": 17.08019734199999,
+        "report": {
+          "bytes": 41331292,
+          "compacted_buckets": 0,
+          "compiled_documents": 20955,
+          "documents": 20955,
+          "files": 23,
+          "parallel_workers": 1,
+          "rebuilt_buckets": 6,
+          "tokens": 21423504
+        }
+      },
+      "current": {
+        "seconds": 17.95880486599998,
+        "report": {
+          "bytes": 41200605,
+          "compacted_buckets": 0,
+          "compiled_documents": 20955,
+          "documents": 20955,
+          "files": 23,
+          "parallel_workers": 1,
+          "rebuilt_buckets": 6,
+          "tokens": 21423504,
+          "worker_reuses": 5,
+          "worker_starts": 1
+        }
+      }
+    },
+    "sizes": {
+      "full": {
+        "directory_bytes": 84451328,
+        "directory_bytes_per_page": 4030.127797661656,
+        "snapshot_bytes": 0,
+        "snapshot_bytes_per_page": 0.0,
+        "files": 0,
+        "db_bytes": 84418560,
+        "db_bytes_per_page": 4028.5640658554044,
+        "table_bytes": {
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 25219072,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 56619008,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 851968,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 16384,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        }
+      },
+      "prior": {
+        "directory_bytes": 131471964,
+        "directory_bytes_per_page": 6274.014030064423,
+        "snapshot_bytes": 41331292,
+        "snapshot_bytes_per_page": 1972.3832975423527,
+        "files": 23,
+        "db_bytes": 90107904,
+        "db_bytes_per_page": 4300.06700071582,
+        "table_bytes": {
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 69832704,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 126976,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 10510336,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 7516160,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 28672,
+          "packed_offsets": 380928,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        }
+      },
+      "current": {
+        "directory_bytes": 119610333,
+        "directory_bytes_per_page": 5707.961488904796,
+        "snapshot_bytes": 41200605,
+        "snapshot_bytes_per_page": 1966.1467430207588,
+        "files": 23,
+        "db_bytes": 78376960,
+        "db_bytes_per_page": 3740.251014077786,
+        "table_bytes": {
+          "atlas_books": 68837376,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 126976,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 7245824,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        }
+      }
+    },
+    "tests": {
+      "original": {
+        "rounds": {
+          "prior": [
+            {
+              "queries_per_second": 19093.819544464237,
+              "p50_us": 54.712,
+              "p95_us": 74.683,
+              "p99_us": 84.868,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 317244,
+              "process_wall_s": 3.25,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 19305.869806851337,
+              "p50_us": 54.542,
+              "p95_us": 76.866,
+              "p99_us": 83.06500000000001,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 317372,
+              "process_wall_s": 3.26,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 19522.14017630679,
+              "p50_us": 53.792,
+              "p95_us": 73.792,
+              "p99_us": 83.586,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 317168,
+              "process_wall_s": 3.16,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 19569.692214143157,
+              "p50_us": 53.52,
+              "p95_us": 71.848,
+              "p99_us": 87.58200000000001,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 317428,
+              "process_wall_s": 3.24,
+              "changed_top_tens": 0
+            }
+          ],
+          "current": [
+            {
+              "queries_per_second": 25135.33871779208,
+              "p50_us": 38.689,
+              "p95_us": 58.919000000000004,
+              "p99_us": 67.18100000000001,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 297604,
+              "process_wall_s": 3.67,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 25267.795678944156,
+              "p50_us": 38.358000000000004,
+              "p95_us": 59.14,
+              "p99_us": 66.39,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 297636,
+              "process_wall_s": 3.61,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 24784.977924020164,
+              "p50_us": 38.888,
+              "p95_us": 59.910000000000004,
+              "p99_us": 71.708,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 297464,
+              "process_wall_s": 3.69,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 25029.782938718785,
+              "p50_us": 38.759,
+              "p95_us": 59.24,
+              "p99_us": 67.19200000000001,
+              "results_returned": 5000,
+              "atlas_queries": 500,
+              "iterations": 500,
+              "peak_rss_kib": 297468,
+              "process_wall_s": 3.66,
+              "changed_top_tens": 0
+            }
+          ]
+        },
+        "medians": {
+          "prior": {
+            "queries_per_second": 19414.004991579066,
+            "p50_us": 54.167,
+            "p95_us": 74.23750000000001,
+            "p99_us": 84.227,
+            "results_returned": 5000.0,
+            "atlas_queries": 500.0,
+            "iterations": 500.0,
+            "peak_rss_kib": 317308.0,
+            "process_wall_s": 3.245,
+            "changed_top_tens": 0.0
+          },
+          "current": {
+            "queries_per_second": 25082.56082825543,
+            "p50_us": 38.724000000000004,
+            "p95_us": 59.19,
+            "p99_us": 67.18650000000001,
+            "results_returned": 5000.0,
+            "atlas_queries": 500.0,
+            "iterations": 500.0,
+            "peak_rss_kib": 297536.0,
+            "process_wall_s": 3.665,
+            "changed_top_tens": 0.0
+          }
+        },
+        "agreement": {
+          "prior": {
+            "queries": 10,
+            "baseline_hits": 100,
+            "common_hits": 100,
+            "fraction": 1.0,
+            "identical_lists": 10,
+            "hits": 100,
+            "queries_with_hits": 10
+          },
+          "current": {
+            "queries": 10,
+            "baseline_hits": 100,
+            "common_hits": 100,
+            "fraction": 1.0,
+            "identical_lists": 10,
+            "hits": 100,
+            "queries_with_hits": 10
+          }
+        },
+        "differences": {
+          "prior": [],
+          "current": []
+        },
+        "prior_vs_current": {
+          "queries": 10,
+          "baseline_hits": 100,
+          "common_hits": 100,
+          "fraction": 1.0,
+          "identical_lists": 10,
+          "hits": 100,
+          "queries_with_hits": 10
+        }
+      },
+      "extended": {
+        "rounds": {
+          "prior": [
+            {
+              "queries_per_second": 10012.890368353266,
+              "p50_us": 86.41,
+              "p95_us": 158.379,
+              "p99_us": 201.173,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 316796,
+              "process_wall_s": 3.35,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 10810.518414127137,
+              "p50_us": 79.16,
+              "p95_us": 148.354,
+              "p99_us": 186.742,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 316832,
+              "process_wall_s": 3.27,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 10755.23929560204,
+              "p50_us": 79.75,
+              "p95_us": 152.20000000000002,
+              "p99_us": 230.38799999999998,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 316788,
+              "process_wall_s": 3.27,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 10594.11380442912,
+              "p50_us": 79.941,
+              "p95_us": 154.49300000000002,
+              "p99_us": 204.09799999999998,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 316188,
+              "process_wall_s": 3.25,
+              "changed_top_tens": 0
+            }
+          ],
+          "current": [
+            {
+              "queries_per_second": 13908.02974192798,
+              "p50_us": 60.311,
+              "p95_us": 116.236,
+              "p99_us": 178.32899999999998,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 298672,
+              "process_wall_s": 3.78,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 13898.971288619652,
+              "p50_us": 59.95,
+              "p95_us": 112.67999999999999,
+              "p99_us": 178.54899999999998,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 298656,
+              "process_wall_s": 3.74,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 14570.91640960798,
+              "p50_us": 56.686,
+              "p95_us": 106.501,
+              "p99_us": 162.225,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 298660,
+              "process_wall_s": 3.69,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 17704.038120735728,
+              "p50_us": 44.447,
+              "p95_us": 86.03,
+              "p99_us": 141.56300000000002,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 298772,
+              "process_wall_s": 3.62,
+              "changed_top_tens": 0
+            }
+          ]
+        },
+        "medians": {
+          "prior": {
+            "queries_per_second": 10674.67655001558,
+            "p50_us": 79.8455,
+            "p95_us": 153.34650000000002,
+            "p99_us": 202.63549999999998,
+            "results_returned": 10450.0,
+            "atlas_queries": 1060.0,
+            "iterations": 1060.0,
+            "peak_rss_kib": 316792.0,
+            "process_wall_s": 3.27,
+            "changed_top_tens": 0.0
+          },
+          "current": {
+            "queries_per_second": 14239.473075767979,
+            "p50_us": 58.318,
+            "p95_us": 109.59049999999999,
+            "p99_us": 170.277,
+            "results_returned": 10450.0,
+            "atlas_queries": 1060.0,
+            "iterations": 1060.0,
+            "peak_rss_kib": 298666.0,
+            "process_wall_s": 3.715,
+            "changed_top_tens": 0.0
+          }
+        },
+        "agreement": {
+          "prior": {
+            "queries": 106,
+            "baseline_hits": 1045,
+            "common_hits": 1045,
+            "fraction": 1.0,
+            "identical_lists": 106,
+            "hits": 1045,
+            "queries_with_hits": 106
+          },
+          "current": {
+            "queries": 106,
+            "baseline_hits": 1045,
+            "common_hits": 1045,
+            "fraction": 1.0,
+            "identical_lists": 106,
+            "hits": 1045,
+            "queries_with_hits": 106
+          }
+        },
+        "differences": {
+          "prior": [],
+          "current": []
+        },
+        "prior_vs_current": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1045,
+          "fraction": 1.0,
+          "identical_lists": 106,
+          "hits": 1045,
+          "queries_with_hits": 106
+        }
+      }
+    },
+    "updates": {
+      "prior": {
+        "noop_s": 0.0062471759999880305,
+        "edit_s": 0.032855922000010196,
+        "reused_files": 23,
+        "prior_files": 23,
+        "new_files": 1,
+        "compiled_documents": 1
+      },
+      "current": {
+        "noop_s": 0.006353556000021854,
+        "edit_s": 0.011782856999957403,
+        "reused_files": 23,
+        "prior_files": 23,
+        "new_files": 1,
+        "compiled_documents": 1
+      }
+    },
+    "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+    "expanded_sha256": "8c2d6846222b698b65d1dd68909ecd160ba5a339f11ae7db0e37c8b3a8c0e8db"
+  }
+}

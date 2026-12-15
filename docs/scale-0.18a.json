@@ -1,0 +1,694 @@
+{
+  "revision": "c4c64abb6341a7bd372d0d6d53b40cca6366a100",
+  "binary_sha256": "adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104",
+  "corpus": "generated-scale-18",
+  "pages": 10000000,
+  "workers": 3,
+  "ram_mib": 4096,
+  "input": [
+    {
+      "records": 1048576,
+      "bytes": 191453758,
+      "sha256": "50ec959e73c06828841e9b22c9209e2abf44eb68902153bcdfd0596885616c8f",
+      "generation_s": 1.146181184999989,
+      "import_s": 48.851102035000025,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 184974800,
+      "sha256": "f4ae26a33f58b5a0a886e169684d589e3830dcb9e74752299cc07b6f65b77ae7",
+      "generation_s": 1.0978041609999991,
+      "import_s": 54.24874368799999,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185463363,
+      "sha256": "c64571bc6164b1eddfcafb49045b0b79fd988350038118b4b025cf0d35d4cb49",
+      "generation_s": 1.1042184039999938,
+      "import_s": 58.163588834999985,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185974724,
+      "sha256": "340ab17c8053c209f82ad72bf842a1b03d6c6da36948d63a3eeb070531001599",
+      "generation_s": 1.1093604769999956,
+      "import_s": 65.779778599,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185974688,
+      "sha256": "ef46fbd1078422733eef4d8b801b99c22d5720c5bc9728e129443df5500af7ea",
+      "generation_s": 1.1063134859999764,
+      "import_s": 75.40235129100006,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185974835,
+      "sha256": "eb29540484480d9bb86ad3a4c021e241779360f37418e092c573dcb9cc278c04",
+      "generation_s": 1.1053812430000107,
+      "import_s": 78.48095388800004,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185974729,
+      "sha256": "bc9d3508b21ba2fc6e4489f99fb7d260efcc9fce46ee2e1f1b1add73dcb9e03f",
+      "generation_s": 1.1078463530000136,
+      "import_s": 80.63762273199995,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185974767,
+      "sha256": "d3165a0dca20b2db623ab72230a195fdb800cf3e027d0a16187759ecfc1106e4",
+      "generation_s": 1.109632615999999,
+      "import_s": 82.38547209600006,
+      "direct_pack": true
+    },
+    {
+      "records": 1000000,
+      "bytes": 185030565,
+      "sha256": "14e97b830ddef245540f728ee2882339897f48e12454a6f908e1dbc7b5f415b6",
+      "generation_s": 1.106591844000036,
+      "import_s": 84.38395642400008,
+      "direct_pack": true
+    },
+    {
+      "records": 951424,
+      "bytes": 175989476,
+      "sha256": "5d27d0bd2e56e53e12dfaac62e34250201101e92120d533826f0d2122ce94cf0",
+      "generation_s": 1.054859808999936,
+      "import_s": 81.44447440299996,
+      "direct_pack": true
+    }
+  ],
+  "updates": {
+    "append_1": {
+      "records": 1,
+      "bytes": 200,
+      "sha256": "c64a593db71343d3da2fec1f72e7666c71d80f9c53e3e7177d9e4790487fdaf8",
+      "generation_s": 0.00014293699996414944,
+      "import_s": 0.004922695000004751,
+      "direct_pack": true,
+      "refresh_s": 0.17150914100000136,
+      "publication": {
+        "bytes": 148131334,
+        "compacted_buckets": 0,
+        "compiled_documents": 1,
+        "documents": 10000001,
+        "files": 2443,
+        "parallel_workers": 1,
+        "rebuilt_buckets": 1,
+        "tokens": 150157504,
+        "worker_reuses": 0,
+        "worker_starts": 1
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10000001,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2443,
+        "resident_bytes_estimate": 98384602,
+        "routing_groups": 153,
+        "segments": 2443,
+        "tokens": 150157504
+      },
+      "refresh_and_swap_s": 0.19174684400002207,
+      "http_during_refresh": {
+        "n": 6,
+        "max_ms": 4.230383,
+        "p50_ms": 3.427577,
+        "p95_ms": 4.230383,
+        "p99_ms": 4.230383
+      },
+      "fallback_requests": 0
+    },
+    "append_1000": {
+      "records": 1000,
+      "bytes": 186983,
+      "sha256": "22cb638a142a848f4302561a2e068cd37d951d03e537e9ebc1e416d1b515b8c1",
+      "generation_s": 0.001237913000068147,
+      "import_s": 0.07189746099993499,
+      "direct_pack": true,
+      "refresh_s": 0.18246342999998433,
+      "publication": {
+        "bytes": 148151109,
+        "compacted_buckets": 0,
+        "compiled_documents": 1000,
+        "documents": 10001001,
+        "files": 2444,
+        "parallel_workers": 1,
+        "rebuilt_buckets": 1,
+        "tokens": 150172521,
+        "worker_reuses": 0,
+        "worker_starts": 1
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10001001,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2444,
+        "resident_bytes_estimate": 98396346,
+        "routing_groups": 153,
+        "segments": 2444,
+        "tokens": 150172521
+      },
+      "refresh_and_swap_s": 0.20284346999994796,
+      "http_during_refresh": {
+        "n": 7,
+        "max_ms": 2.597984,
+        "p50_ms": 2.109797,
+        "p95_ms": 2.597984,
+        "p99_ms": 2.597984
+      },
+      "fallback_requests": 0
+    },
+    "append_10000": {
+      "records": 10000,
+      "bytes": 1869756,
+      "sha256": "4f5d52eaf985c52707e4a81bd7b88eebe5947164a50b485b99d817cb7d6fb5cd",
+      "generation_s": 0.011421207000012146,
+      "import_s": 0.7190140610000526,
+      "direct_pack": true,
+      "refresh_s": 0.21043447700003526,
+      "publication": {
+        "bytes": 148308542,
+        "compacted_buckets": 0,
+        "compiled_documents": 10000,
+        "documents": 10011001,
+        "files": 2448,
+        "parallel_workers": 3,
+        "rebuilt_buckets": 4,
+        "tokens": 150322678,
+        "worker_reuses": 1,
+        "worker_starts": 3
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011001,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2448,
+        "resident_bytes_estimate": 98496948,
+        "routing_groups": 153,
+        "segments": 2448,
+        "tokens": 150322678
+      },
+      "refresh_and_swap_s": 0.2305846470000006,
+      "http_during_refresh": {
+        "n": 8,
+        "max_ms": 3.150056,
+        "p50_ms": 2.202772,
+        "p95_ms": 3.150056,
+        "p99_ms": 3.150056
+      },
+      "fallback_requests": 0
+    },
+    "remove": {
+      "remove_s": 0.00431191999996372,
+      "refresh_s": 0.17284041100003833,
+      "publication": {
+        "bytes": 148308542,
+        "compacted_buckets": 0,
+        "compiled_documents": 0,
+        "documents": 10011000,
+        "files": 2448,
+        "parallel_workers": 1,
+        "rebuilt_buckets": 1,
+        "tokens": 150322662,
+        "worker_reuses": 0,
+        "worker_starts": 1
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011000,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2449,
+        "resident_bytes_estimate": 98497972,
+        "routing_groups": 153,
+        "segments": 2448,
+        "tokens": 150322662
+      },
+      "refresh_and_swap_s": 0.19277049799995893,
+      "http_during_refresh": {
+        "n": 7,
+        "max_ms": 2.437058,
+        "p50_ms": 2.040343,
+        "p95_ms": 2.437058,
+        "p99_ms": 2.437058
+      },
+      "fallback_requests": 0
+    },
+    "compact": {
+      "refresh_s": 0.1962971570000036,
+      "publication": {
+        "bytes": 148291662,
+        "compacted_buckets": 2,
+        "compiled_documents": 8191,
+        "documents": 10011000,
+        "files": 2445,
+        "parallel_workers": 2,
+        "rebuilt_buckets": 2,
+        "tokens": 150322662,
+        "worker_reuses": 0,
+        "worker_starts": 2
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011000,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2451,
+        "resident_bytes_estimate": 98522124,
+        "routing_groups": 153,
+        "segments": 2445,
+        "tokens": 150322662
+      },
+      "refresh_and_swap_s": 0.20414167199999156,
+      "http_during_refresh": {
+        "n": 8,
+        "max_ms": 1.773153,
+        "p50_ms": 1.57967,
+        "p95_ms": 1.773153,
+        "p99_ms": 1.773153
+      },
+      "fallback_requests": 0
+    },
+    "replace_1": {
+      "records": 1,
+      "bytes": 180,
+      "sha256": "f62a801659841404fae0009c96d097b2a5b267d3f4c93168b4c7ff9d0bf8bf12",
+      "generation_s": 0.00010957900008179422,
+      "import_s": 0.0054939019998982985,
+      "direct_pack": true,
+      "refresh_s": 0.17438733599999523,
+      "publication": {
+        "bytes": 148292070,
+        "compacted_buckets": 0,
+        "compiled_documents": 1,
+        "documents": 10011000,
+        "files": 2446,
+        "parallel_workers": 2,
+        "rebuilt_buckets": 2,
+        "tokens": 150322662,
+        "worker_reuses": 0,
+        "worker_starts": 2
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011000,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 2453,
+        "resident_bytes_estimate": 98522126,
+        "routing_groups": 153,
+        "segments": 2446,
+        "tokens": 150322662
+      },
+      "refresh_and_swap_s": 0.20055434000005334,
+      "http_during_refresh": {
+        "n": 7,
+        "max_ms": 2.754165,
+        "p50_ms": 2.163299,
+        "p95_ms": 2.754165,
+        "p99_ms": 2.754165
+      },
+      "fallback_requests": 0,
+      "marker_id": 1
+    },
+    "replace_1000": {
+      "records": 1000,
+      "bytes": 186268,
+      "sha256": "c828cd11fde2ee1847f12f38547237a8fc410b7456cf314fd485352f63b273c9",
+      "generation_s": 0.001271557999984907,
+      "import_s": 0.4450048359999528,
+      "direct_pack": true,
+      "refresh_s": 1.4481523789999073,
+      "publication": {
+        "bytes": 148335944,
+        "compacted_buckets": 0,
+        "compiled_documents": 1000,
+        "documents": 10011000,
+        "files": 2447,
+        "parallel_workers": 3,
+        "rebuilt_buckets": 843,
+        "tokens": 150322663,
+        "worker_reuses": 840,
+        "worker_starts": 3
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011000,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 3296,
+        "resident_bytes_estimate": 99400229,
+        "routing_groups": 153,
+        "segments": 2447,
+        "tokens": 150322663
+      },
+      "refresh_and_swap_s": 1.4697900869999785,
+      "http_during_refresh": {
+        "n": 53,
+        "max_ms": 3.37996,
+        "p50_ms": 2.107223,
+        "p95_ms": 2.824943,
+        "p99_ms": 3.37996
+      },
+      "fallback_requests": 0,
+      "marker_id": 9476975
+    },
+    "replace_10000": {
+      "records": 10000,
+      "bytes": 1862898,
+      "sha256": "50588f85b60fb9506f19eb70c0855bd81835c7f7aeb86d577168ce6fc4497cb7",
+      "generation_s": 0.011014998999939962,
+      "import_s": 5.896104744000013,
+      "direct_pack": true,
+      "refresh_s": 3.505285499000024,
+      "publication": {
+        "bytes": 148739318,
+        "compacted_buckets": 0,
+        "compiled_documents": 10000,
+        "documents": 10011000,
+        "files": 2450,
+        "parallel_workers": 3,
+        "rebuilt_buckets": 2400,
+        "tokens": 150322664,
+        "worker_reuses": 2397,
+        "worker_starts": 3
+      },
+      "reader": {
+        "disk": true,
+        "documents": 10011000,
+        "limit_bytes": 1717986918,
+        "over_limit": false,
+        "publication": 5696,
+        "resident_bytes_estimate": 101151085,
+        "routing_groups": 153,
+        "segments": 2450,
+        "tokens": 150322664
+      },
+      "refresh_and_swap_s": 3.530347011999993,
+      "http_during_refresh": {
+        "n": 127,
+        "max_ms": 3.69661,
+        "p50_ms": 2.357991,
+        "p95_ms": 3.31456,
+        "p99_ms": 3.634586
+      },
+      "fallback_requests": 0,
+      "marker_id": 6124426
+    }
+  },
+  "prefix": {
+    "refresh_s": 3.238555058999964,
+    "publication": {
+      "bytes": 15528435,
+      "compacted_buckets": 0,
+      "compiled_documents": 1048576,
+      "documents": 1048576,
+      "files": 256,
+      "parallel_workers": 3,
+      "rebuilt_buckets": 256,
+      "tokens": 15745159,
+      "worker_reuses": 253,
+      "worker_starts": 3
+    }
+  },
+  "initial_count": {
+    "rows": 10000000,
+    "unique_urls": 10000000,
+    "books": 156250,
+    "book_payload_bytes": 180136816,
+    "duplicate_postings": 0
+  },
+  "initial": {
+    "refresh_s": 27.262449834999984,
+    "publication": {
+      "bytes": 148130906,
+      "compacted_buckets": 0,
+      "compiled_documents": 8951424,
+      "documents": 10000000,
+      "files": 2442,
+      "parallel_workers": 3,
+      "rebuilt_buckets": 2186,
+      "tokens": 150157488,
+      "worker_reuses": 2183,
+      "worker_starts": 3
+    },
+    "reader": {
+      "disk": true,
+      "documents": 10000000,
+      "limit_bytes": 1717986918,
+      "over_limit": false,
+      "publication": 2442,
+      "resident_bytes_estimate": 98391761,
+      "routing_groups": 153,
+      "segments": 2442,
+      "tokens": 150157488
+    },
+    "refresh_and_swap_s": 27.26458439999999,
+    "http_during_refresh": {
+      "n": 179,
+      "max_ms": 6.595867,
+      "p50_ms": 1.965831,
+      "p95_ms": 3.30812,
+      "p99_ms": 5.312641
+    },
+    "fallback_requests": 0,
+    "files": 7331,
+    "directory_bytes": 3861032026,
+    "directory_bytes_per_page": 386.1032026,
+    "snapshot_bytes": 148130906,
+    "snapshot_bytes_per_page": 14.8130906
+  },
+  "import_s": 709.7780439910001,
+  "publication_s": 30.501004893999948,
+  "import_and_publish_s": 740.2790488850001,
+  "load_and_listen_s": 0.33321028000000297,
+  "queries": {
+    "top_tens": {
+      "steadycompass": [
+        0
+      ],
+      "fringestone": [
+        9999999
+      ],
+      "fernquartz": [
+        1,
+        2
+      ],
+      "astronomy": [
+        32,
+        64,
+        96,
+        128,
+        160,
+        192,
+        224,
+        256,
+        288,
+        320
+      ],
+      "networks -cobalt": [
+        60,
+        92,
+        124,
+        156,
+        188,
+        220,
+        284,
+        316,
+        348,
+        380
+      ],
+      "climate OR energy": [
+        30,
+        34,
+        62,
+        66,
+        94,
+        98,
+        126,
+        130,
+        158,
+        162
+      ],
+      "optics cobalt": [
+        14,
+        238,
+        462,
+        686,
+        910,
+        1134,
+        1358,
+        1582,
+        1806,
+        2030
+      ],
+      "\u0627\u0644\u0639\u0631\u0627\u0642": [
+        381,
+        762,
+        1143,
+        1524,
+        1905,
+        2286,
+        2667,
+        3048,
+        3429,
+        3810
+      ],
+      "rivi\u00e8re": [
+        127,
+        508,
+        889,
+        1270,
+        1651,
+        2032,
+        2413,
+        2794,
+        3175,
+        3556
+      ],
+      "\u4e0a\u6d77": [
+        254,
+        635,
+        1016,
+        1397,
+        1778,
+        2159,
+        2540,
+        2921,
+        3302,
+        3683
+      ]
+    },
+    "warm_http": {
+      "n": 50,
+      "max_ms": 34.222299,
+      "p50_ms": 9.895215,
+      "p95_ms": 28.865063,
+      "p99_ms": 34.222299
+    },
+    "milliseconds_by_query": {
+      "steadycompass": [
+        1.604339,
+        1.426799,
+        1.346214,
+        1.374293,
+        1.451014
+      ],
+      "fringestone": [
+        1.353807,
+        1.657841,
+        1.359953,
+        1.3161,
+        1.245957
+      ],
+      "fernquartz": [
+        1.068698,
+        1.099386,
+        1.221508,
+        1.139171,
+        1.042949
+      ],
+      "astronomy": [
+        34.222299,
+        26.571336,
+        23.973124,
+        23.289103,
+        22.865333
+      ],
+      "networks -cobalt": [
+        28.865063,
+        25.804141,
+        23.464819,
+        23.380344,
+        22.766439
+      ],
+      "climate OR energy": [
+        28.115796,
+        26.584478,
+        25.034565,
+        24.095995,
+        23.785879
+      ],
+      "optics cobalt": [
+        32.565118,
+        25.771533,
+        21.309285,
+        20.82051,
+        20.667311
+      ],
+      "\u0627\u0644\u0639\u0631\u0627\u0642": [
+        17.249868,
+        10.050696,
+        10.615799,
+        9.895215,
+        9.750943
+      ],
+      "rivi\u00e8re": [
+        16.288881,
+        9.22035,
+        9.232446,
+        9.152855,
+        8.630183
+      ],
+      "\u4e0a\u6d77": [
+        15.726751,
+        9.568956,
+        9.622944,
+        9.212584,
+        8.862816
+      ]
+    }
+  },
+  "idle": {
+    "refresh_s": 0.15907186499998716,
+    "publication": {
+      "bytes": 148130906,
+      "compacted_buckets": 0,
+      "compiled_documents": 0,
+      "documents": 10000000,
+      "files": 2442,
+      "parallel_workers": 0,
+      "rebuilt_buckets": 0,
+      "tokens": 150157488,
+      "worker_reuses": 0,
+      "worker_starts": 0
+    }
+  },
+  "reopened": {
+    "disk": true,
+    "documents": 10011000,
+    "limit_bytes": 1717986918,
+    "over_limit": false,
+    "publication": 5696,
+    "resident_bytes_estimate": 101151085,
+    "routing_groups": 153,
+    "segments": 2450,
+    "tokens": 150322664
+  },
+  "final": {
+    "rows": 10011000,
+    "unique_urls": 10011000,
+    "books": 156598,
+    "book_payload_bytes": 180456556,
+    "duplicate_postings": 0,
+    "files": 7357,
+    "directory_bytes": 3811038454,
+    "directory_bytes_per_page": 380.68509179902105,
+    "snapshot_bytes": 148739318,
+    "snapshot_bytes_per_page": 14.857588452702029
+  },
+  "ten_million_verified": true
+}

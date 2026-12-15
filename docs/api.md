@@ -148,7 +148,7 @@ Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `s
 
 The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
 
-With continuous Balanced, `/api/search` sets `engine` to `atlas-balanced` for either resident or disk-backed Atlas results. That path bypasses the response cache and reports `cached: false`. A `partial: true` response indicates that a phrase operand was missing in some segments and could not be proven absent. Freshly accepted pages may still be awaiting publication. Other searches can use the mutable index while refreshes run. The two paths can produce different ordering, coverage and snippets.
+With continuous Balanced, `/api/search` sets `engine` to `atlas-balanced` for either resident or disk-backed Atlas results. That path bypasses the response cache and reports `cached: false`. A `partial: true` response indicates that a phrase operand was missing in some segments and could not be proven absent. Freshly accepted pages may still be awaiting publication. Other searches use the live view during refresh. On fresh 0.18a Balanced collections this includes direct matching in [compressed document groups](continuous.md#searchable-compressed-documents) for pending changes, unavailable runs and missing positions. A large unpublished backlog can slow these requests. The two paths can produce different ordering, coverage and snippets.
 
 ### Site categories
 

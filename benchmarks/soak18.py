@@ -1,0 +1,121 @@
+"""Concurrent HTTP readers and repeated automatic Balanced publications, offline.
+
+python3 -I benchmarks/soak18.py ./sift --rounds 30 --output soak18.json
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import threading
+import time
+
+bench = runpy.run_path(str(Path(__file__).with_name("scale18.py")))
+require, profile, runtime = (bench[k] for k in ("require", "profile", "RUNTIME"))
+
+
+def measure(binary, root, rounds):
+    base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", "128"]
+    options = ["--no-crawl", "--no-seed", "--snapshot-interval", "1s",
+               "--snapshot-timeout", "30s", "--query-cache-mib", "0"]
+    initial = 16384
+    per_round = 64
+    report = dict(revision=os.getenv("GITHUB_SHA"), binary_sha256=sha256(binary.read_bytes()).hexdigest(),
+                  start_docs=initial, replacements_per_round=per_round, rounds=rounds,
+                  readers=2, ram_mib=128, interval_s=1, publications=[])
+
+    def put(ids, generation):
+        records = []
+        for i in ids:
+            marker = f"edition{generation}" if i == 0 else "example"
+            records.append(json.dumps(dict(url=f"https://d{i % 128}.test/{i}", title=f"Report {i}",
+                text=f"{marker} field{i % 17} stellar orbit visible item{i} issue{generation}",
+                lang="en", timestamp=1700000000+generation, quality=.8)))
+        data = ("\n".join(records)+"\n").encode()
+        row = json.loads(subprocess.check_output([*base, "import", "-"], input=data,
+                                                 env=runtime["ENV"], timeout=60))
+        require(row["updated" if generation else "indexed"] == len(ids), row)
+
+    def current(get, generation):
+        deadline = time.monotonic()+30
+        while time.monotonic() < deadline:
+            stats = get()
+            reader = stats.get("atlas_reader") or {}
+            atlas = stats["atlas"]
+            if (atlas["pending_ranges"] == 0 and reader.get("documents") == initial and
+                    reader["publication"] == atlas["publication"]):
+                page = get(f"/api/search?q=edition{generation}&lexical=true")
+                hits = [h["url"] for h in page["results"]]
+                if page.get("engine") == "atlas-balanced" and hits == ["https://d0.test/0"]:
+                    return reader
+            time.sleep(.025)
+        raise TimeoutError(f"edition {generation} failed to become searchable")
+
+    stop = threading.Event()
+
+    def reader(get, seed):
+        samples, fallback = [], 0
+        while not stop.is_set():
+            topic = (len(samples) + seed) % 17
+            t = time.monotonic_ns()
+            page = get(f"/api/search?q=field{topic}&lexical=true")
+            samples.append((time.monotonic_ns()-t)/1e6)
+            ids = {int(h["url"].rsplit("/", 1)[-1]) for h in page["results"]}
+            require(len(ids) == 10 and all(i % 17 == topic for i in ids), "wrong HTTP top ten")
+            require(page.get("cached") is False, "response cache enabled")
+            fallback += page.get("engine") != "atlas-balanced"
+            stop.wait(.01)
+        require(samples, "no concurrent requests")
+        return samples, fallback
+
+    put(range(initial), 0)
+    with runtime["server"](base, *options) as get, ThreadPoolExecutor(max_workers=2) as pool:
+        report["initial"] = current(get, 0)
+        tasks = [pool.submit(reader, get, n) for n in (0, 9)]
+        try:
+            for n in range(1, rounds+1):
+                started = time.monotonic()
+                # Spread changes across the four original ranges. Revisiting
+                # row zero every pass gives a stale-hit canary.
+                ids = [0]+[1+((n*229+step*257) % (initial-1)) for step in range(per_round-1)]
+                require(len(set(ids)) == per_round, "repeated row")
+                put(ids, n)
+                committed = time.monotonic()
+                require(not get(f"/api/search?q=edition{n-1}&lexical=true")["results"],
+                        "retired edition remained visible")
+                status = current(get, n)
+                report["publications"].append(dict(edition=n, publication=status["publication"],
+                        segments=status["segments"], import_ms=(committed-started)*1000,
+                        visible_after_import_ms=(time.monotonic()-committed)*1000))
+                for task in tasks:
+                    if task.done():
+                        task.result()
+        finally:
+            stop.set()
+        responses = [t.result() for t in tasks]
+        report["http"] = profile([x for samples, _ in responses for x in samples])
+        report["fallback"] = sum(n for _, n in responses)
+    # Force-kill and reopen the same collection with the scheduler enabled.
+    with runtime["server"](base, *options, clean_stop=True) as get:
+        report["reopened"] = current(get, rounds)
+        require(get("/health")["ok"], "unhealthy on restart")
+    require(runtime["call"](base, "check")["integrity"] == "ok", "integrity error")
+    report["visibility"] = profile([r["visible_after_import_ms"] for r in report["publications"]])
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--rounds", type=int, default=30)
+    parser.add_argument("--output", type=Path, required=True)
+    opt = parser.parse_args()
+    require(opt.rounds > 0, "positive round count required")
+    with tempfile.TemporaryDirectory() as name:
+        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds)
+    opt.output.write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n", encoding="utf-8")
+    print("SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])

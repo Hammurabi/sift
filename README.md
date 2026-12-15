@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.17a-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.18a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -25,7 +25,7 @@
 
 ## Continuous Balanced search
 
-**SIFT 0.17a** runs continuous crawling, incremental Atlas indexing and HTTP search with one command. Start a fresh collection with
+**SIFT 0.18a** runs continuous crawling, incremental Atlas indexing and HTTP search with one command. Start a fresh collection with
 
 ~~~sh
 sift --dir ./web --balanced --max-storage 3TB --snapshot-interval 1h --snapshot-timeout 2m
@@ -33,9 +33,11 @@ sift --dir ./web --balanced --max-storage 3TB --snapshot-interval 1h --snapshot-
 
 Open [127.0.0.1:8787](http://127.0.0.1:8787/). Accepted pages enter the live store in batches. The service builds new postings in the background, masks superseded documents and swaps the search view while requests continue. A growing queue can trigger work earlier than the interval. Use `--snapshot-workers` to cap parallelism or `sift --dir ./web atlas refresh` to publish manually.
 
-The [million-page test](#one-million-generated-pages) imported and published **1,000,000 short generated pages in 184.1 seconds**. Replacing 1,000 scattered URLs compiled exactly 1,000 pages. On [20,955 Common Crawl pages](#continuous-balanced-on-20955-web-pages), Atlas matched **1,045/1,045** top-ten URLs and used **6,274 bytes per page** including the source journal, live fallback and Atlas files. The two corpora have very different sizes and vocabulary.
+**New Balanced collections search their compressed documents directly.** Neighboring pages share a dictionary. Title and body codes preserve positions for phrase and prefix matching. Published Atlas files accelerate common queries, so a separate mutable posting index is no longer needed. [How the format works](docs/continuous.md#searchable-compressed-documents)
 
-**Upgrading** an earlier journaled 0.17a directory triggers a one-time rebuild. Back up before opening it with a new writer. Older stores that discarded source text require a fresh import or crawl. [Operations, upgrade and limits](docs/continuous.md)
+On [20,955 Common Crawl pages](#balanced-on-web-pages-in-018a), 0.18a cut warm p95 by **28.5%** and directory size by **9.0%** against 0.17a. Both matched all 106 reference rankings. A [separate scale test](#ten-million-generated-pages) imported and published **10,000,000 short generated pages** in **12 min 20 s**.
+
+**Upgrading** requires stopping old writers and backing up the directory. Existing 0.17a collections retain their original source layout and fallback postings. To get searchable document groups, reimport or recrawl into a fresh `--balanced` directory. [Operations, upgrade and limits](docs/continuous.md) · [All ten changes](docs/release18.md)
 
 <details>
 <summary>Previous results for standalone Atlas files in 0.16</summary>
@@ -130,7 +132,7 @@ The remaining examples assume `sift` is on your `PATH`.
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
 | Full lexical search with shorter excerpts | `--impact` with `SIFT_IMPACT_POSTINGS_BYTES=0` | All indexed positions. Some matching words can fall outside the saved quote. |
 | Select terms by estimated ranking value | `--impact` | A phrase window plus selected occurrences. Some words and phrases may disappear. |
-| Continuous Atlas search | `--balanced` | Retains a compressed source for incremental snapshots. The mutable index can answer while snapshots build. |
+| Continuous Atlas search | `--balanced` | The compressed source contains all accepted text and positions. Incremental snapshots accelerate ranked search. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
 
 ```powershell
@@ -150,7 +152,7 @@ sift --dir ./papers search storage --lexical --evidence-only
 
 On PowerShell, set `$env:SIFT_IMPACT_POSTINGS_BYTES = '0'` before the import and use `Remove-Item Env:SIFT_IMPACT_POSTINGS_BYTES` afterward. The zero setting keeps every posting. Leaving the variable unset lets [Impact](docs/impact12.md) drop occurrences to save space.
 
-**Balanced** uses an 896-byte soft target for the fallback writer. Compressed source records and snapshots require additional space. On one whole Common Crawl object in 0.11 it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
+**Balanced** on a fresh directory stores the complete accepted text. The legacy 896-byte fallback target, `--target-page-bytes`, `--premium-percent` and display tiers do not reduce that source. The [older storage experiments](docs/release11.md#choosing-a-balanced-target) used a selective writer and excluded the full source and Atlas publications. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores.
 
 Pass the flags to each writer. The optional [champion supplement](docs/release13.md#build-a-compact-store-with-reference-scores) requires `SIFT_CHAMPIONS=1` in the reader. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
@@ -259,6 +261,48 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ## Search performance
 
+### Balanced on web pages in 0.18a
+
+![SIFT 0.18a and 0.17a on 20,955 web pages](docs/balanced18.svg)
+
+The same 20,955 Common Crawl pages and 106 queries went to both releases and a full positional reference. All **1,045 reference hits** appeared in the same order. Four alternating warm rounds on one logical CPU included result construction and excluded network transport. Peak RSS covers the reader process. The directory includes the source, SQLite metadata and published files.
+
+| Metric | 0.17a | 0.18a |
+| --- | ---: | ---: |
+| Warm p50 / p95 | 79.85 / 153.35 µs | **58.32 / 109.59 µs** |
+| Warm queries per second | 10,675 | **14,239** |
+| Peak reader RSS | 309.37 MiB | **291.67 MiB** |
+| Total bytes per page | 6,274.01 | **5,707.96** |
+| Atlas files alone, bytes per page | 1,972.38 | **1,966.15** |
+| Initial publication | **17.08 s** | 17.96 s |
+| Publish one edit after import | 32.86 ms | **11.78 ms** |
+
+Most savings came from removing duplicate storage in SQLite. The standalone positional reference used 4,030 bytes/page with its retained excerpts. On a separate synthetic test with graded results in six languages, all three engines reached **0.5683 nDCG@10** and **0.4236 MRR@10**. Agreement with the reference and graded relevance measure different things.
+
+[Method and limits](docs/release18.md) · [Raw web and relevance results](docs/measurements-0.18a.json) · [Run](https://github.com/Hammurabi/sift/actions/runs/49614212547)
+
+### Ten million generated pages
+
+One database held **10,000,000 distinct URLs** before updates and **10,011,000** after a forced restart. With a 4,096 MiB target and three compiler workers, SIFT spent 709.78 seconds importing and 30.50 seconds publishing. The disk-backed reader served 50 warm HTTP probes with response caching off.
+
+| Metric | 0.18a |
+| --- | ---: |
+| Directory size | 3.86 GB, **386.10 bytes/page** |
+| Atlas files alone | 14.81 bytes/page |
+| Warm HTTP p50 / p95 | 9.90 / 28.87 ms |
+| Append 1,000, publish after import | 182 ms, 1 range |
+| Replace 1,000 scattered URLs, publish after import | 1.45 s, 843 ranges |
+| Replace 10,000 scattered URLs, publish after import | 3.51 s, 2,400 ranges |
+
+The generated input averaged 185 bytes per JSONL row and used repeated templates. Use the web test above for web capacity estimates. A billion web pages in 3 TB remains unverified.
+
+On the [same million-page input](docs/release18.md#matched-million-page-replay) as 0.17a, the new engine built **3.04× as fast** at **20.1% fewer bytes per page**. Scattered replacements took longer end to end because changing a shared group can rewrite neighboring source records. With two simultaneous readers, the [automatic refresh test](docs/release18.md#automatic-refresh-under-load) completed 120 update cycles and 20,655 validated requests.
+
+[Scale results and update costs](docs/release18.md#ten-million-pages) · [Raw data](docs/scale-0.18a.json) · [Run](https://github.com/Hammurabi/sift/actions/runs/49614212620)
+
+<details>
+<summary>Previous 0.17a measurements on one million generated pages and Common Crawl</summary>
+
 ### One million generated pages
 
 The [scale run](https://github.com/Hammurabi/sift/actions/runs/49552520915) stored 1,000,000 distinct URLs with seeded random text and 50,019,804 indexed tokens. Import took **172.39 s**. Three compilers published 245 Atlas files in **11.69 s**. The full directory used **693.01 bytes/page**, including **62.23 bytes/page** of Atlas files. These short records use a shared vocabulary. Use the web measurement below for longer pages.
@@ -299,9 +343,11 @@ One logical CPU, one client, warm lexical retrieval with snippets and no HTTP re
 
 The initial snapshot took **22.33 s** after import. A manual audit with no changes took **6.56 ms**. Replacing the final URL took **36.41 ms** to publish, retained **23/23** files and wrote **one** new delta.
 
-The [earlier 0.17a measurement](https://github.com/Hammurabi/sift/blob/f4a929bab61ac78efe1dc1d66114a5845b6d16a6/docs/measurements-0.17a.json) recorded 5,809 bytes/page, 113.54 µs p95 and 3.33 seconds to republish that edit. The current build keeps exact single-word postings, including rare terms, and spends more space on web text. Host differences affect comparisons between runs. The 0.16 and 0.17a results in the table above were measured together.
+The [earlier 0.17a measurement](https://github.com/Hammurabi/sift/blob/f4a929bab61ac78efe1dc1d66114a5845b6d16a6/docs/measurements-0.17a.json) recorded 5,809 bytes/page, 113.54 µs p95 and 3.33 seconds to republish that edit. The 0.17a build keeps exact single-word postings, including rare terms, and spends more space on web text. Host differences affect comparisons between runs. The 0.16 and 0.17a results in the table above were measured together.
 
 [Reproduce](docs/continuous.md#reproducing-the-benchmark) · [Raw web results](docs/measurements-0.17a.json) · [Search during updates](docs/continuous.md#search-during-updates) · [Comparison run](https://github.com/Hammurabi/sift/actions/runs/49552520798)
+
+</details>
 
 <details>
 <summary>Historical standalone Atlas measurements in 0.16</summary>
