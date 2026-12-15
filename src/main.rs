@@ -128,7 +128,7 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
         .collect();
     let mut first_ids = Vec::new();
     if ids {
-        for i in 0..1000 {
+        for i in 0..10_000 {
             let hits = query::retrieval_ids(&store.db, &queries[i % queries.len()], 10)?;
             if i == 0 { first_ids = hits.iter().map(|h|h.0).collect(); }
             std::hint::black_box(hits);
@@ -156,7 +156,7 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
     let percentile = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
     Ok(
         json!({"mode":if ids {"BM25 top 10 IDs"} else {"warm lexical, one client, top 10"},
-        "iterations":iterations,"first_ids":first_ids,
+        "iterations":iterations,"first_ids":first_ids,"warmup":if ids {10_000} else {qs.len()},
         "queries":queries,"results_returned":hits,"queries_per_second":iterations as f64/elapsed,
         "p50_us":percentile(50),"p95_us":percentile(95),"p99_us":percentile(99),
         "bounds":query::bound_stats(), "store":store.stats()?}),

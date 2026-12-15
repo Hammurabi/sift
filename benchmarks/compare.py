@@ -107,7 +107,7 @@ def emit(tag, **data):
     print(tag, json.dumps(data, sort_keys=True), flush=True)
 
 
-def compare(name, root, binaries, env):
+def compare(name, root, binaries, env, gate=False):
     command = input_command(name, root)
     queries = QUERIES[name]
     bench = ("bench", "--iterations", str(ITERATIONS),
@@ -204,6 +204,18 @@ def compare(name, root, binaries, env):
              index_saving_pct=100 * (1 - new["index_bytes"] / old["index_bytes"]),
              database_saving_pct=100 * (1 - new["used_bytes"] / old["used_bytes"]),
              qps_factor=new["queries_per_second"] / old["queries_per_second"])
+        if gate and name == "wet" and phase == "packed":
+            checks = {
+                "speedup_25pct": new["queries_per_second"] >= old["queries_per_second"] * 1.25,
+                "smaller_database": new["used_bytes"] < old["used_bytes"],
+                "smaller_index": new["index_bytes"] < old["index_bytes"],
+                "faster_p95": new["p95_us"] < old["p95_us"],
+                "faster_p99": new["p99_us"] < old["p99_us"],
+            }
+            emit("WEB_GATE", **checks)
+            failed = [key for key, passed in checks.items() if not passed]
+            if failed:
+                mismatches.append((name, phase, failed))
     return mismatches
 
 
@@ -212,7 +224,11 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--workload", default="offline", choices=("offline", "all", *QUERIES))
+    parser.add_argument("--web-gate", action="store_true",
+                        help="require 25%% more packed web QPS, smaller index and DB, and lower p95/p99")
     args = parser.parse_args()
+    if args.web_gate and args.workload not in ("all", "wet"):
+        parser.error("--web-gate requires --workload wet or all")
     binaries = [p.resolve(strict=True) for p in (args.baseline, args.candidate)]
     env = {k: v for k, v in os.environ.items() if not k.startswith("SIFT_")}
     cpu = None
@@ -226,9 +242,9 @@ def main():
     for name in QUERIES:
         if args.workload in ("all", name) or (args.workload == "offline" and name != "wet"):
             with tempfile.TemporaryDirectory(prefix="sift-compare-") as temp:
-                errors.extend(compare(name, Path(temp).resolve(), binaries, env))
+                errors.extend(compare(name, Path(temp).resolve(), binaries, env, args.web_gate))
     if errors:
-        raise AssertionError(f"candidate counts or ordered URL/title/snippet results changed on {errors}")
+        raise AssertionError(f"parity or performance checks failed on {errors}")
 
 
 if __name__ == "__main__":

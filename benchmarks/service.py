@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import statistics
 import subprocess
@@ -218,6 +219,16 @@ def main():
             assert stats["documents"] == N and stats["index"]["pending_documents"] == 0
         expected = stable(bases[0])
         assert expected == stable(bases[1]), "initial ranking drift"
+        # A detached 0.7 copy must work before migration, after the first
+        # 0.8 write and with both generations of segments after consolidation.
+        upgrade = [binaries[1], "--dir", root / "upgrade"]
+        shutil.copytree(bases[0][2], upgrade[2])
+        assert stable(upgrade) == expected
+        assert call(upgrade, "import", extra)["indexed"] == ADDED
+        mixed = stable(upgrade)
+        call(upgrade, "pack")
+        assert call(upgrade, "check")["integrity"] == "ok"
+        assert stable(upgrade) == mixed, "upgrade consolidation drift"
         direct(bases, expected)
         after = []
         for label, base in zip(LABELS, bases):
@@ -227,7 +238,7 @@ def main():
             assert call(base, "check")["integrity"] == "ok"
             assert call(base, "stats")["documents"] == N + ADDED
             after.append(stable(base))
-        assert after[0] == after[1], "post-import ranking drift"
+        assert after[0] == after[1] == mixed, "post-import or 0.7 migration ranking drift"
         emit("parity", ordered_top10_before=len(expected), ordered_top10_after=len(after[0]),
              fields=["candidates", "has_more", "id", "url", "title", "snippet"])
 

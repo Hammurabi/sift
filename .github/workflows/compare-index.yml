@@ -43,4 +43,4 @@ jobs:
         run: python3 -I candidate/benchmarks/compare.py "$RUNNER_TEMP/sift-baseline" "$RUNNER_TEMP/sift-candidate"
       - name: Compare the same streamed Common Crawl sample
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python3 -I candidate/benchmarks/compare.py "$RUNNER_TEMP/sift-baseline" "$RUNNER_TEMP/sift-candidate" --workload wet
+        run: python3 -I candidate/benchmarks/compare.py "$RUNNER_TEMP/sift-baseline" "$RUNNER_TEMP/sift-candidate" --workload wet --web-gate

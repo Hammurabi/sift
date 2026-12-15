@@ -150,18 +150,21 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
     let mut due_check=Instant::now();
     while !halt.load(Ordering::Relaxed) {
         crate::wear::collect(&store.db);
-        if crate::wear::paused() {
-            view.lock().unwrap().state="paused";
-            tick(&halt,500);
-            continue;
-        }
         if store.pressured().unwrap_or(true) {
             view.lock().unwrap().state="paused";
             if let Err(e)=store.relieve_pressure(){ eprintln!("Skim pressure recovery: {e:#}"); }
             tick(&halt,5_000);
             continue;
         }
-        view.lock().unwrap().state="running";
+        // The WAL budget delays new work. It must not pin completed page
+        // bodies or defer a removal while the bucket drains. Physical
+        // pressure still takes priority over all writes.
+        let paused = crate::wear::paused();
+        view.lock().unwrap().state = if paused { "paused" } else { "running" };
+        if paused && !session.has_in_flight() {
+            tick(&halt,500);
+            continue;
+        }
         let delay=match session.step(&mut store,&cfg) {
             Ok(out)=>{
                 let n=|k:&str|out[k].as_u64().unwrap_or(0);

@@ -25,8 +25,8 @@ import tempfile
 import time
 
 DOCUMENTS = 50_000
-WARM = 1_000
-TIMED = 500
+WARM = 10_000
+TIMED = 5_000
 VERSION = "9.12.3"
 METRICS = ("queries_per_second", "p50_us", "p95_us", "p99_us")
 QUERIES = (
@@ -154,7 +154,8 @@ def compare(sift, jar, root):
     for trial, order in enumerate(itertools.permutations(engines), 1):
         for slot, engine in enumerate(order, 1):
             result = engines[engine]()
-            if (result["results_returned"] != TIMED * 10 or sorted(result["first_ids"]) != expected
+            if (result.get("warmup", WARM) != WARM
+                    or result["results_returned"] != TIMED * 10 or sorted(result["first_ids"]) != expected
                     or result.get("documents", DOCUMENTS) != DOCUMENTS):
                 raise RuntimeError(f"{engine} hit count or ID mismatch {result}")
             measured = {key: result[key] for key in METRICS}

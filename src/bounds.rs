@@ -207,9 +207,16 @@ pub(super) fn select(
     read: impl FnMut(usize, i64, f64) -> Result<Candidate>,
 ) -> Result<Option<Vec<Candidate>>> {
     let budget = crate::memory::bounds_bytes();
-    if budget < COST || hits.iter().any(|&(_, b)| !b.is_finite() || b < 0.0) {
-        return Ok(None);
+    if budget < COST { return Ok(None); }
+    // A one-shot CLI query on a small index should not allocate an
+    // address table sized for the machine's entire RAM allowance. Grow
+    // geometrically with the observed ID range, retaining warm capacity.
+    let mut pages = 1u64;
+    for &(id, b) in hits {
+        if !b.is_finite() || b < 0.0 { return Ok(None); }
+        pages = pages.max(id as u64 / PAGE as u64 + 1);
     }
+    let slots = (pages.min(1 << 22) as usize).next_power_of_two().max(64);
     // A missing generation (legacy store) is always an exhaustive lookup.
     // The generation and the hits must be from the same read transaction.
     let Ok(mut epoch) = db.prepare_cached("SELECT store,score FROM sift_epoch WHERE id=1") else {
@@ -224,7 +231,8 @@ pub(super) fn select(
     let now = store::now();
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if !cache.prepare(budget, db.path().unwrap_or(""), key, score, now) {
+        let working = slots.max(cache.lines.len()).saturating_mul(COST);
+        if !cache.prepare(budget.min(working), db.path().unwrap_or(""), key, score, now) {
             return Ok(None);
         }
         Ok(Some(cache.rank(hits, k, now, read)?))

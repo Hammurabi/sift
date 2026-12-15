@@ -189,6 +189,8 @@ def main():
         emit("WEAR_DELTA", baseline_bytes=a, candidate_bytes=b,
              savings_pct=100 * (1 - b / a), identical_corpus=True,
              phase_bytes_saved={k: old[0][k] - new[0][k] for k in old[0]})
+        if b >= a:
+            raise AssertionError("candidate failed to reduce total kernel-accounted writes")
 
 
 if __name__ == "__main__":

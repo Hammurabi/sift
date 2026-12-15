@@ -1026,9 +1026,12 @@ impl Pool {
         self.cursor.is_some() && self.fetching() < self.settings.workers.min(limit)
     }
 
-    fn poll(&mut self, net: &Arc<Network>, db: &Connection, limit: usize) -> Result<Vec<Completion>> {
+    fn poll(&mut self, net: &Arc<Network>, db: &Connection, limit: usize,
+            dispatch: bool) -> Result<Vec<Completion>> {
         let slots = self.settings.workers.min(limit).saturating_sub(self.fetching());
-        if slots > 0 && Instant::now() >= self.probe {
+        // Pacing can suppress admission for a long time. Finish already
+        // dispatched fetches and browser jobs, including withdrawals.
+        if dispatch && slots > 0 && Instant::now() >= self.probe {
             let jobs = ready_page(db, slots, &self.pending, &mut self.cursor, SCAN_ROWS)?;
             // Periodically return to the head for newly inserted priorities
             // and gates that have since opened.
@@ -1047,7 +1050,7 @@ impl Pool {
                 self.pending.insert(origin);
             }
         }
-        let scanning = self.scanning(limit);
+        let scanning = dispatch && self.scanning(limit);
         let wait = Duration::from_millis(if scanning { 8 } else { 100 });
         if self.pending.is_empty() {
             if scanning { thread::sleep(wait); }
@@ -1088,6 +1091,10 @@ impl Drop for Session {
 }
 
 impl Session {
+    pub(crate) fn has_in_flight(&self) -> bool {
+        !self.pool.pending.is_empty()
+    }
+
     pub fn new(store: &mut Store, cfg: &Crawl) -> Result<Self> {
         validate(cfg)?;
         for seed in &cfg.urls {
@@ -1215,7 +1222,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
     let mut full = false;
     while jobs < cfg.limit && !full {
         let completed: Vec<Completion> = if let Some(live) = pool.as_deref_mut() {
-            let done = live.poll(net, &store.db, cfg.limit)?;
+            let done = live.poll(net, &store.db, cfg.limit, !crate::wear::paused())?;
             if done.is_empty() { break; }
             done
         } else {
@@ -1572,6 +1579,27 @@ mod tests {
             user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
             render_socket: None, render_workers: 1,
         }
+    }
+
+    #[test]
+    fn paced_poll_drains_withdrawals_without_admitting_new_origins() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.workers = 2;
+        cfg.urls = vec!["https://a.example/".into(), "https://b.example/".into()];
+        let mut session = Session::new(&mut s, &cfg)?;
+        // Leave an eligible second origin and one unused worker slot.
+        let job = ready(&s.db, 1)?.pop().unwrap();
+        session.pool.pending.insert(job.origin.clone());
+        assert!(session.pool.report.send((job, Ok((Change::Remove, vec![])))).is_ok());
+        assert!(session.has_in_flight());
+        let mut drained = session.pool.poll(&session.net, &s.db, 2, false)?;
+        assert_eq!(drained.len(), 1);
+        assert!(matches!(drained.pop().unwrap().1?, (Change::Remove, _)));
+        assert!(!session.has_in_flight());
+        assert_eq!(session.pool.workers, 0);
+        Ok(())
     }
 
     #[test]
