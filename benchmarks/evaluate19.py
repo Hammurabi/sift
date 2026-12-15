@@ -33,6 +33,10 @@ PASSAGES = {
     "ordinary": (1045, "5a1d761545e90c127f353b199c089d3ad47f6aab754f946f21b40cb67ba45a49"),
     "strict": (967, "d2ec414fdb30f606b480dfa945bb536cd2bda80b66527ed71950dc5a522284e7"),
 }
+SAMPLED = {
+    "terms": (224, "f4687472a5e988095fb26c0c89f64badce72a05a0a327c6f2164babdc775a841"),
+    "phrases": (28, "ccbf37cddc4aa1a541767dbae6f0ec598721b6423f2e599692dc2b5fe27ace51"),
+}
 
 
 def database(store):
@@ -116,7 +120,25 @@ def storage(store, count, native=None):
     total = sum(lengths)
     sqlite = {p.name: size for p, size in zip(files, lengths)
               if p.parent == store and p.name in ("sift.sqlite3", "sift.sqlite3-shm", "sift.sqlite3-wal")}
-    return dict(rows=rows, sqlite_rows=pending, sqlite_unique_keys=unique,
+    frames = []
+    if native is not None:
+        for path in sorted(p for p in files if p.name == "atlas.sft"):
+            with path.open("rb") as stream:
+                def number():
+                    value = 0
+                    for shift in range(0, 35, 7):
+                        n = stream.read(1)[0]
+                        value |= (n & 127) << shift
+                        if n < 128:
+                            return value
+                    raise ValueError("invalid Atlas varint")
+                def frame():
+                    raw, encoded = number(), number()
+                    stream.seek(encoded, 1)
+                    return dict(raw=raw, compressed=encoded)
+                require(stream.read(12) == b"SIFT-ATLAS\x02\x01", "unexpected live Atlas format")
+                frames.append(dict(rows=number(), documents=frame(), scores=frame()))
+    return dict(frames=frames, rows=rows, sqlite_rows=pending, sqlite_unique_keys=unique,
                 file_count=len(files), sqlite_files=sqlite,
                 other_bytes=total-sum(sqlite.values())-sum(atlas),
                 directory_bytes=total, directory_bytes_per_page=total/count,
@@ -145,7 +167,7 @@ def search(get, q, strict=False):
     return page
 
 
-def rankings(get, queries, source, strict=False, snippets=None):
+def rankings(get, queries, source, strict=False, snippets=None, details=None):
     rows, partial, atlas = [], [], 0
     for i, query in enumerate(queries):
         page = search(get, query, strict)
@@ -165,6 +187,8 @@ def rankings(get, queries, source, strict=False, snippets=None):
                         and proof["spans"] and proof["body_digest"] == doc[1],
                         "unsupported strict result")
         require(len(urls) == len(set(urls)) <= 10, "duplicate or excess hits")
+        if details is not None:
+            details.append((page.get("candidates"), bool(page.get("partial"))))
         rows.append(urls)
     return rows, dict(partial=partial, atlas_queries=atlas,
                       ordered_sha256=sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest())
@@ -189,18 +213,21 @@ def audit_rankings(root, engines, questions, count):
         source = {doc: (url, digest.hex()) for doc, url, digest in
                   db.execute("SELECT id,url,digest FROM docs")}
     results = {}
+    details = {group: {} for group in SAMPLED}
     groups = {"ordinary": questions, "strict": questions}
     for name, (binary, flags) in engines.items():
         with serve(binary, root/name, flags) as get:
             if flags:
                 ready(get, count)
             snippets = []
-            for group, queries in list(groups.items()):
+            for group in (*PASSAGES, *SAMPLED):
+                queries = groups[group]
                 rows, profile = rankings(get, queries, source, strict=group == "strict",
+                                        details=details[group].setdefault(name, []) if group in SAMPLED else None,
                                         snippets=snippets if name == "full" and group == "ordinary" else None)
                 results.setdefault(group, {})[name] = rows, profile
-            if name == "full":
-                groups.update(sampled_queries(snippets))
+                if name == "full" and group == "ordinary":
+                    groups.update(sampled_queries(snippets))
     audit = {}
     for group, rows in results.items():
         ref = "full" if group in PASSAGES else "prior"
@@ -213,6 +240,19 @@ def audit_rankings(root, engines, questions, count):
             audit[group].update(full_vs_prior=overlap(rows["full"][0], rows["prior"][0]),
                                 full_vs_current=overlap(rows["full"][0], observed),
                                 prior_vs_current=overlap(rows["prior"][0], observed))
+        if group in SAMPLED:
+            hits, expected = SAMPLED[group]
+            require(audit[group]["agreement"]["baseline_hits"] == hits and
+                    rows[ref][1]["ordered_sha256"] == expected, "sampled reference drift")
+            probes = audit[group]["probes"] = []
+            for i, query in enumerate(groups[group]):
+                base, got = rows[ref][0][i], observed[i]
+                info = {name: data[i] for name, data in details[group].items()}
+                probes.append(dict(index=i, lengths=[len(t) for t in query.strip('"').split()],
+                    candidates={k: v[0] for k, v in info.items()},
+                    partial={k: v[1] for k, v in info.items()},
+                    reference_hits=len(base), missing=len(set(base)-set(got)),
+                    extra=len(set(got)-set(base)), different_ordered_list=base != got))
         print("RANK19", group, audit[group]["agreement"], flush=True)
     for mode, (hits, expected) in PASSAGES.items():
         require(audit[mode]["agreement"]["baseline_hits"] == hits and
@@ -305,7 +345,9 @@ def update(root, name, engine, count):
         stats["idle"] = publish(binary, store, count)
         require(stats["idle"]["report"]["compiled_documents"] == 0, "idle recompilation")
         stats["serving"] = storage(store, count, native)
+        start = time.monotonic()
         changed = call(binary, store, *flags, "import", patch, "--tier", "auto")
+        stats["import_s"] = time.monotonic()-start
         require(changed["updated"] == 1, "failed recrawl")
         stats["pending_edit"] = storage(store, count, native)
         stats["edit"] = publish(binary, store, count)
@@ -317,7 +359,9 @@ def update(root, name, engine, count):
     with serve(binary, store, flags) as get:
         ready(get, count)
         require([h["url"] for h in search(get, marker)["results"]] == [url], "replacement lost on restart")
+        start = time.monotonic()
         require(call(binary, store, "remove", url)["removed"], "failed removal")
+        stats["withdraw_s"] = time.monotonic()-start
         require(not search(get, marker)["results"], "withdrawn URL still visible")
         stats["remove"] = publish(binary, store, count-1)
         ready(get, count-1)
@@ -389,6 +433,32 @@ def swap(root, engine, count, questions):
                 expanded_sha256=restored.hexdigest())
 
 
+def comparison(out):
+    """Keep process and single-operation costs separate from warm benchmark medians."""
+    def measures(name):
+        med = out["tests"]["extended"]["medians"][name]
+        update = out["updates"][name]
+        values = {key: med[key] for key in ("queries_per_second", "p50_us", "p95_us",
+                                            "p99_us", "peak_rss_kib", "process_wall_s")}
+        values["initial_publish_s"] = out["builds"][name]["seconds"]
+        values.update({key: update[key] for key in ("import_s", "withdraw_s")})
+        for stage in ("idle", "edit", "remove"):
+            values[stage+"_publish_s"] = update[stage]["seconds"]
+            values[stage+"_compiled_documents"] = update[stage]["report"]["compiled_documents"]
+        for stage in ("serving", "pending_edit", "serving_edit", "serving_removal"):
+            values[stage+"_bytes"] = update[stage]["directory_bytes"]
+        return values
+    prior, current = measures("prior"), measures("current")
+    report = {}
+    for key, base in prior.items():
+        delta = current[key]-base
+        benefit = delta if key == "queries_per_second" else -delta
+        report[key] = dict(prior=base, current=current[key], delta=delta,
+                           change_pct=100*delta/base if base else None,
+                           outcome="improved" if benefit > 0 else "regressed" if benefit < 0 else "same")
+    return report
+
+
 def finish(root, engines, result, save):
     from live17 import PROBES
     out = result["web"]
@@ -426,6 +496,8 @@ def finish(root, engines, result, save):
         total_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
         ordinary_matches_full=not audit["ordinary"]["differences"],
         strict_matches_full=not audit["strict"]["differences"],
+        terms_match_prior=not audit["terms"]["differences"],
+        phrases_match_prior=not audit["phrases"]["differences"],
         graded_retained=all(c[m] >= p[m] for c, p in zip(fixture["current"]["samples"],
             fixture["prior"]["samples"], strict=True) for m in ("ndcg10", "mrr10")),
         timing_matches_full=not out["tests"]["extended"]["differences"]["current"],
@@ -434,6 +506,9 @@ def finish(root, engines, result, save):
                              for k in ("terms", "phrases")}
     result["diagnostics"]["strict_match_prior"] = (
         audit["strict"]["prior_vs_current"]["identical_lists"] == len(PROBES))
+    result["comparison"] = comparison(out)
+    result["checks"]["no_measured_regression"] = all(
+        value["outcome"] != "regressed" for value in result["comparison"].values())
     result["merge_eligible"] = all(result["checks"].values())
     print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
     save()
@@ -447,12 +522,19 @@ def finish(root, engines, result, save):
             print("\n| Check | Result |\n|---|---|", file=summary)
             for key, passed in result["checks"].items():
                 print("|", key, "|", "Pass" if passed else "Fail", "|", file=summary)
-            print("\nAdditional diagnostics against 0.18a Balanced", file=summary)
+            print("\nAgreement against 0.18a Balanced. Terms and phrases are required.", file=summary)
             print("\n| Set | Shared hits | Identical lists |\n|---|---:|---:|", file=summary)
             for group in ("ordinary", "strict", "terms", "phrases"):
                 row = audit[group].get("prior_vs_current", audit[group]["agreement"])
                 print(f"| {group} | {row['common_hits']} / {row['baseline_hits']} | "
                       f"{row['identical_lists']} / {row['queries']} |", file=summary)
+            print("\nWarm reader medians include process RSS and wall time measured over the "
+                  "whole command. Build and update costs are single observations.", file=summary)
+            print("\n| Metric | Prior | Candidate | Change | Direction |\n|---|---:|---:|---:|---|", file=summary)
+            for key, row in result["comparison"].items():
+                pct = "—" if row["change_pct"] is None else f'{row["change_pct"]:+.2f}%'
+                print(f"| {key} | {row['prior']:.7g} | {row['current']:.7g} | {pct} | "
+                      f"{row['outcome']} |", file=summary)
             print("\nDirectory bytes include all collection files. Temporary staging peaks are "
                   "sampled separately from published and ordinary update sizes.", file=summary)
             print("\n| State | Bytes |\n|---|---:|", file=summary)

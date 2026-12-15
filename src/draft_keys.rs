@@ -1,12 +1,17 @@
 //! Compact identity ledger for rows retired from the draft. Linear hashing
 //! splits one bucket at a time. An append changes two small blobs, never a
-//! whole directory of pointers. Prefix bits only choose a bucket; identity
-//! comparisons always use the full 128-bit key.
+//! whole directory of pointers. Reconstruct the 128-bit identity from a
+//! bucket's implicit prefix and its stored quotient. The shorter peer hint
+//! only routes withdrawals, which must also match the exact document ID.
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 type Row = (i64, String, [u8;32], i64);
-type Key = [u8;16];
+type Key = u128;
+const KEY_BITS:u32=128;
+// The original raw-128 format used nonnegative slots below 2^33.
+// Disjoint key spaces allow incremental upgrades on the first write.
+const PACKED:i64=1<<34;
 const GROUP: u64 = 20;
 const LIMIT: u64 = GROUP << 32;
 
@@ -19,9 +24,22 @@ struct Entry {
     body: u32,
 }
 
-fn prefix(key:&Key) -> u32 {u32::from_le_bytes(key[..4].try_into().unwrap())}
-fn url_key(url:&str) -> Key {blake3::hash(url.as_bytes()).as_bytes()[..16].try_into().unwrap()}
-fn digest_key(digest:&[u8;32]) -> Key {digest[..16].try_into().unwrap()}
+fn mask(width:u32)->u128 { if width==128 {u128::MAX} else {(1u128<<width)-1} }
+fn prefix(key:&Key) -> u32 {*key as u32}
+fn url_key(url:&str) -> Key {digest_key(blake3::hash(url.as_bytes()).as_bytes())}
+fn digest_key(digest:&[u8;32]) -> Key {
+    u128::from_le_bytes(digest[..16].try_into().unwrap()) & mask(KEY_BITS)
+}
+
+// IDs grow monotonically, even after compaction. As of insertion, at most
+// ceil(id / GROUP) buckets are occupied by this prefix of the ID stream.
+// Keep five extra routing bits so the directory can grow at least 32x
+// before an old withdrawal needs to check siblings. A split never rewrites
+// unrelated URL buckets. Neither URL nor digest lookups use this hint.
+fn peer_bits(id:i64)->u32 {
+    ((id as u64 / GROUP).checked_ilog2().unwrap_or(0)+6).clamp(15,32)
+}
+fn hint(key:&Key,id:i64)->u32 {prefix(key) & mask(peer_bits(id)) as u32}
 
 pub(crate) fn init(db:&Connection) -> Result<()> {
     db.execute_batch("
@@ -66,42 +84,146 @@ fn number(data:&mut &[u8])->Result<i64> {
     anyhow::bail!("invalid identity ledger integer")
 }
 
-fn load(db:&Connection,slot:u64,urls:bool) -> Result<Vec<Entry>> {
-    let key=(slot*2+u64::from(urls)) as i64;
-    let bytes:Option<Vec<u8>>=db.prepare_cached("SELECT payload FROM draft_keys WHERE slot=?")?
-        .query_row([key],|r|r.get(0)).optional()?;
-    let Some(bytes)=bytes else {return Ok(Vec::new());};
-    let mut rest=bytes.as_slice();
-    let mut out=Vec::with_capacity(GROUP as usize);
-    while !rest.is_empty() {
-        let key=take(&mut rest)?;
-        let id=number(&mut rest)?;
-        ensure!(id>0,"invalid snapshot identity");
-        let (time,body)=if urls {
-            (number(&mut rest)?,u32::from_le_bytes(take(&mut rest)?))
-        } else {(0,0)};
-        out.push(Entry{key,id,time,body});
+// Little-endian bit streams. Every call starts with fewer than eight
+// pending bits and takes at most 64, so the accumulator cannot overflow.
+#[derive(Default)]
+struct Bits { bytes:Vec<u8>, pending:u128, bits:u32 }
+impl Bits {
+    fn push(&mut self, value:u128, width:u32) {
+        debug_assert!(width<=64 && value<=mask(width));
+        self.pending|=value<<self.bits;
+        self.bits+=width;
+        while self.bits>=8 {
+            self.bytes.push(self.pending as u8);
+            self.pending>>=8;
+            self.bits-=8;
+        }
     }
+    fn finish(mut self)->Vec<u8> {
+        if self.bits!=0 {self.bytes.push(self.pending as u8);}
+        self.bytes
+    }
+}
+struct Reader<'a> { rest:&'a [u8], pending:u128, bits:u32 }
+impl Reader<'_> {
+    fn read(&mut self,width:u32)->Result<u128> {
+        while self.bits<width {
+            self.pending|=(take::<1>(&mut self.rest)?[0] as u128)<<self.bits;
+            self.bits+=8;
+        }
+        let result=self.pending & mask(width);
+        self.pending>>=width;
+        self.bits-=width;
+        Ok(result)
+    }
+}
+
+fn encode(slot:u64,urls:bool,rows:&mut [Entry])->Result<Vec<u8>> {
+    rows.sort_unstable_by_key(|r|r.id);
+    let last=rows.last().context("empty identity bucket")?.id;
+    ensure!(last>0 && last as u64>=rows.len() as u64,"invalid identity extent");
+    // Rice-code sorted ID gaps. For this choice of k, the sum of all
+    // unary quotients is less than twice the number of entries.
+    let k=(last as u64/rows.len() as u64).ilog2();
+    let diff=rows.iter().fold(0u32,|d,r|d|(prefix(&r.key)^slot as u32));
+    let implied=diff.trailing_zeros();
+    let mut out=Bits::default();
+    put(&mut out.bytes,rows.len() as u64);
+    out.bytes.extend([k as u8,implied as u8]);
+    let (base,time_bits)=if urls {
+        let t=rows.iter().map(|r|r.time).min().unwrap();
+        ensure!(t>=0,"invalid identity timestamp");
+        let delta=rows.iter().map(|r|r.time-t).max().unwrap() as u64;
+        let width=u64::BITS-delta.leading_zeros();
+        put(&mut out.bytes,t as u64);
+        out.bytes.push(width as u8);
+        (t,width)
+    } else {(0,0)};
+    let mut prev=0;
+    for row in rows {
+        ensure!(row.id>prev,"duplicate or invalid identity ID");
+        let gap=(row.id-prev-1) as u128;
+        for _ in 0..(gap>>k) {out.push(0,1);}
+        out.push(1,1);
+        out.push(gap & mask(k),k);
+        out.push((row.key>>implied)&mask(64),64);
+        out.push(row.key>>(64+implied),KEY_BITS-64-implied);
+        if urls {
+            out.push((row.time-base) as u128,time_bits);
+            out.push(row.body as u128,peer_bits(row.id));
+        }
+        prev=row.id;
+    }
+    Ok(out.finish())
+}
+
+fn decode(slot:u64,urls:bool,mut data:&[u8])->Result<Vec<Entry>> {
+    let n=usize::try_from(number(&mut data)?)?;
+    let [k,implied]=take::<2>(&mut data)?.map(u32::from);
+    ensure!(k<=62 && implied<=32 && n>0 && n<=data.len()/8,"invalid identity bucket header");
+    let (time,time_bits)=if urls {
+        let t=number(&mut data)?;
+        let w=take::<1>(&mut data)?[0] as u32;
+        ensure!(w<=63,"invalid identity timestamp width");
+        (t,w)
+    } else {(0,0)};
+    let mut input=Reader{rest:data,pending:0,bits:0};
+    let mut out=Vec::with_capacity(n);
+    let mut prev=0u128;
+    for _ in 0..n {
+        let mut q=0u128;
+        while input.read(1)?==0 {
+            q+=1;
+            ensure!(q<2*n as u128,"invalid identity gap");
+        }
+        let gap=(q<<k)|input.read(k)?;
+        let id=i64::try_from(prev+gap+1)?;
+        let quotient=input.read(64)? | (input.read(KEY_BITS-64-implied)?<<64);
+        let key=(quotient<<implied)|(slot as u128&mask(implied));
+        let time=i64::try_from(time as u128+input.read(time_bits)?)?;
+        let body=if urls {input.read(peer_bits(id))? as u32} else {0};
+        out.push(Entry{key,id,time,body});
+        prev=id as u128;
+    }
+    ensure!(input.rest.is_empty() && input.pending==0,"trailing identity ledger data");
     Ok(out)
 }
 
-fn save(db:&Connection,slot:u64,urls:bool,rows:&[Entry])->Result<()> {
+fn load(db:&Connection,slot:u64,urls:bool) -> Result<Vec<Entry>> {
     let key=(slot*2+u64::from(urls)) as i64;
+    let mut stmt=db.prepare_cached("SELECT slot,payload FROM draft_keys WHERE slot IN (?,?)")?;
+    let mut rows=stmt.query([key,key+PACKED])?;
+    let Some(row)=rows.next()? else {return Ok(Vec::new());};
+    let mut data=row.get_ref(1)?.as_blob()?;
+    let list=if row.get::<_,i64>(0)?==key+PACKED {
+        decode(slot,urls,data)?
+    } else {
+        let mut out=Vec::with_capacity(GROUP as usize);
+        while !data.is_empty() {
+            let key=u128::from_le_bytes(take(&mut data)?)&mask(KEY_BITS);
+            let id=number(&mut data)?;
+            ensure!(id>0,"invalid snapshot identity");
+            let (time,body)=if urls {
+                (number(&mut data)?,u32::from_le_bytes(take(&mut data)?)&mask(peer_bits(id)) as u32)
+            } else {(0,0)};
+            out.push(Entry{key,id,time,body});
+        }
+        out
+    };
+    ensure!(rows.next()?.is_none(),"duplicate identity bucket");
+    Ok(list)
+}
+
+fn save(db:&Connection,slot:u64,urls:bool,rows:&mut [Entry])->Result<()> {
+    let key=(slot*2+u64::from(urls)) as i64;
+    db.prepare_cached("DELETE FROM draft_keys WHERE slot=?")?.execute([key])?;
     if rows.is_empty() {
-        db.prepare_cached("DELETE FROM draft_keys WHERE slot=?")?.execute([key])?;
+        db.prepare_cached("DELETE FROM draft_keys WHERE slot=?")?.execute([key+PACKED])?;
         return Ok(());
     }
-    let mut data=Vec::with_capacity(rows.len()*28);
-    for row in rows {
-        data.extend_from_slice(&row.key);
-        put(&mut data,row.id as u64);
-        if urls {
-            put(&mut data,row.time as u64);
-            data.extend_from_slice(&row.body.to_le_bytes());
-        }
-    }
+    let data=encode(slot,urls,rows)?;
     db.prepare_cached("INSERT INTO draft_keys VALUES(?,?)
-        ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload")?.execute(params![key,data])?;
+        ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload")?.execute(params![key+PACKED,data])?;
     Ok(())
 }
 
@@ -113,9 +235,9 @@ fn resize(db:&Connection,old:u64,new:u64) -> Result<()> {
     for urls in [false,true] {
         let mut rows=load(db,left,urls)?;
         if old>new {rows.extend(load(db,right,urls)?);}
-        let (a,b):(Vec<_>,Vec<_>)=rows.into_iter().partition(|e|index(prefix(&e.key),new)==left);
-        save(db,left,urls,&a)?;
-        save(db,right,urls,&b)?;
+        let (mut a,mut b):(Vec<_>,Vec<_>)=rows.into_iter().partition(|e|index(prefix(&e.key),new)==left);
+        save(db,left,urls,&mut a)?;
+        save(db,right,urls,&mut b)?;
     }
     Ok(())
 }
@@ -134,7 +256,7 @@ pub(crate) fn digest(db:&Connection,digest:&[u8;32])->Result<Option<i64>> {
 fn entries(row:&Row)->[Entry;2] {
     let key=digest_key(&row.2);
     [Entry{key,id:row.0,time:0,body:0},
-     Entry{key:url_key(&row.1),id:row.0,time:row.3,body:prefix(&key)}]
+     Entry{key:url_key(&row.1),id:row.0,time:row.3,body:hint(&key,row.0)}]
 }
 
 pub(crate) fn insert(db:&Connection,rows:&[Row])->Result<()> {
@@ -157,7 +279,7 @@ pub(crate) fn insert(db:&Connection,rows:&[Row])->Result<()> {
             if group.is_empty() {continue;}
             group.sort_unstable_by_key(|e|e.key);
             ensure!(group.windows(2).all(|p|p[0].key!=p[1].key),"duplicate snapshot identity");
-            save(db,(i/2) as u64,i%2==1,&group)?;
+            save(db,(i/2) as u64,i%2==1,&mut group)?;
         }
         db.execute("UPDATE draft_population SET n=? WHERE id=1",[rows.len() as i64])?;
         return Ok(());
@@ -171,7 +293,7 @@ pub(crate) fn insert(db:&Connection,rows:&[Row])->Result<()> {
             let mut list=load(db,slot,urls)?;
             ensure!(list.iter().all(|other|other.key!=e.key),"duplicate snapshot identity");
             list.push(e);
-            save(db,slot,urls,&list)?;
+            save(db,slot,urls,&mut list)?;
         }
         n+=1;
     }
@@ -189,13 +311,19 @@ pub(crate) fn retire(db:&Connection,url:&str)->Result<bool> {
     let mut urls=load(db,slot,true)?;
     let Some(i)=urls.iter().position(|e|e.key==key) else {return Ok(false);};
     let e=urls.swap_remove(i);
-    let peer=index(e.body,slots);
-    let mut bodies=load(db,peer,false)?;
-    let pos=bodies.iter().position(|b|b.id==e.id && prefix(&b.key)==e.body)
-        .context("missing snapshot digest")?;
-    bodies.swap_remove(pos);
-    save(db,slot,true,&urls)?;
-    save(db,peer,false,&bodies)?;
+    let step=1u64<<peer_bits(e.id);
+    let mut peer=index(e.body,slots);
+    loop {
+        let mut bodies=load(db,peer,false)?;
+        if let Some(pos)=bodies.iter().position(|b|b.id==e.id && hint(&b.key,b.id)==e.body) {
+            bodies.swap_remove(pos);
+            save(db,peer,false,&mut bodies)?;
+            break;
+        }
+        peer+=step;
+        ensure!(peer<slots,"missing snapshot digest");
+    }
+    save(db,slot,true,&mut urls)?;
     resize(db,slots,buckets(n-1))?;
     db.execute("UPDATE draft_population SET n=n-1 WHERE id=1",[])?;
     db.execute("INSERT INTO draft_dead(id) VALUES(?)",[e.id])?;
@@ -214,7 +342,8 @@ pub(crate) fn verify(db:&Connection,rows:&[Row])->Result<()> {
     let mut totals=[0u64;2];
     let mut q=db.prepare("SELECT slot FROM draft_keys")?;
     for slot in q.query_map([],|r|r.get::<_,i64>(0))? {
-        let key=u64::try_from(slot?)?;
+        let raw=slot?;
+        let key=u64::try_from(if raw>=PACKED {raw-PACKED} else {raw})?;
         ensure!(key/2<slots,"unknown identity bucket");
         totals[(key%2) as usize]+=load(db,key/2,key%2==1)?.len() as u64;
     }
@@ -227,15 +356,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extreme_values_and_truncated_buckets()->Result<()> {
+        for slot in [0,u32::MAX as u64] {
+            let mut rows=[
+                Entry{key:slot as u128,id:1,time:0,body:0},
+                Entry{key:(mask(96)<<32)|slot as u128,id:i64::MAX,time:i64::MAX,body:u32::MAX},
+            ];
+            let bytes=encode(slot,true,&mut rows)?;
+            assert_eq!(decode(slot,true,&bytes)?,rows.to_vec());
+            for n in 0..bytes.len() {assert!(decode(slot,true,&bytes[..n]).is_err());}
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn withdraw_after_directory_outgrows_original_hint()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE draft_dead(id INTEGER PRIMARY KEY)")?;
+        init(&db)?;
+        let tx=db.transaction()?;
+        // Simulate just the touched leaves of a much larger directory.
+        let step=1u64<<peer_bits(1);
+        let slots=step*2;
+        tx.execute("UPDATE draft_population SET n=?",[(slots*GROUP) as i64])?;
+        let url="https://test.example/grown";
+        let key=url_key(url);
+        let make=|id,key|Entry{key,id,time:0,body:0};
+        save(&tx,index(prefix(&key),slots),true,&mut [make(1,key)])?;
+        save(&tx,0,false,&mut [make(2,0)])?;
+        save(&tx,step,false,&mut [make(1,step as u128)])?;
+        assert!(retire(&tx,url)?);
+        assert!(load(&tx,step,false)?.is_empty());
+        assert_eq!(load(&tx,0,false)?,vec![make(2,0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn raw_and_packed_buckets_coexist()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db)?;
+        let tx=db.transaction()?;
+        let row=(1,"https://test.example/legacy".to_owned(),[3u8;32],900);
+        for (lane,e) in entries(&row).into_iter().enumerate() {
+            let mut raw=e.key.to_le_bytes().to_vec();
+            put(&mut raw,1);
+            if lane!=0 {
+                put(&mut raw,900);
+                raw.extend_from_slice(&row.2[..4]);
+            }
+            tx.execute("INSERT INTO draft_keys VALUES(?,?)",params![lane as i64,raw])?;
+        }
+        tx.execute("UPDATE draft_population SET n=1",[])?;
+        verify(&tx,std::slice::from_ref(&row))?;
+        let mut list=load(&tx,0,true)?;
+        save(&tx,0,true,&mut list)?;
+        verify(&tx,std::slice::from_ref(&row))?;
+        Ok(())
+    }
+
+    #[test]
+    fn packed_payload_budget_on_a_single_capture()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db)?;
+        let tx=db.transaction()?;
+        let rows=(1..=20_955i64).map(|id|(id,format!("https://test.example/{id}"),
+            *blake3::hash(&id.to_le_bytes()).as_bytes(),1_700_000_000+id/3)).collect::<Vec<_>>();
+        insert(&tx,&rows)?;
+        let bytes:i64=tx.query_row("SELECT sum(length(payload)) FROM draft_keys",[],|r|r.get(0))?;
+        assert!(bytes<=38*rows.len() as i64,"ledger payload was {bytes} bytes");
+        verify(&tx,&rows)?;
+        Ok(())
+    }
+
+    #[test]
     fn splits_merges_equal_prefixes_and_rollback() -> Result<()> {
         let mut db=Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE draft_dead(id INTEGER PRIMARY KEY)")?;
         init(&db)?;
         let rows=(1..=503i64).map(|i|{
             let mut digest=*blake3::hash(&i.to_le_bytes()).as_bytes();
-            // The four routing bytes can coincide. Equality still requires
-            // all sixteen fingerprint bytes.
-            if i<=2 {digest[..4].copy_from_slice(&7u32.to_le_bytes());}
+            // A 127-bit common prefix must still leave two distinct keys.
+            if i<=2 {
+                digest[..16].fill(0);
+                digest[15]=(i as u8-1)<<7;
+            }
             (i, format!("https://test.example/{i}"),digest,1_700_000_000+i)
         }).collect::<Vec<_>>();
         let tx=db.transaction()?;

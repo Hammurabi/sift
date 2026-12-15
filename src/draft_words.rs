@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
 type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
-const MAX_TERMS: usize = 36_864;
+const MAX_TERMS: usize = 53_248;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
 const MAX_CANDIDATES: usize = 1_700_000;
-const HEAD: usize = 15_360;
+const HEAD: usize = 31_744;
 const ARABIC: usize = 12_288;
 const PHRASES: usize = 3_072;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
