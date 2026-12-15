@@ -196,10 +196,52 @@ pub(crate) fn build(teacher: &Connection, target: &Connection, terms: &[(String,
     write(target,spans,gen,universe,budget)
 }
 
+// Start with a protected set of exact source intervals. Each proposal adds
+// an interval, merges overlaps, then bridges the smallest gaps if we exceed
+// the descriptor count. For fixed endpoints the cheapest one-dimensional
+// cover by at most K intervals leaves the K-1 largest gaps unfilled. Copy all
+// intervening bytes from the same source. Never concatenate distant fragments.
+fn layered(id:u32,raw:&str,core:Vec<Span>,mut extra:Vec<Span>)->Vec<Span> {
+    let mut ranges=core.iter().map(|s| {
+        let start=s.start as usize;
+        (start,start+s.text.len(),s.gain+1_000_000,s.count)
+    }).collect::<Vec<_>>();
+    extra.sort_unstable_by(by_value);
+    for proposal in extra {
+        let start=proposal.start as usize;
+        let end=start+proposal.text.len();
+        if ranges.iter().any(|&(a,b,_,_)|a<=start && b>=end) {continue;}
+        let mut trial=ranges.clone();
+        trial.push((start,end,proposal.gain,proposal.count));
+        trial.sort_unstable();
+        let mut merged=Vec::<(usize,usize,u64,usize)>::new();
+        for (a,b,g,n) in trial {
+            if let Some(last)=merged.last_mut().filter(|last|last.1>=a) {
+                last.1=last.1.max(b);
+                last.2+=g;
+                last.3+=n;
+            } else {merged.push((a,b,g,n));}
+        }
+        if merged.len()>PER_PAGE {
+            let at=(1..merged.len()).min_by_key(|&i|merged[i].0-merged[i-1].1).unwrap();
+            let (_,end,g,n)=merged.remove(at);
+            merged[at-1].1=end;
+            merged[at-1].2+=g;
+            merged[at-1].3+=n;
+        }
+        if merged.iter().map(|&(a,b,_,_)|b-a).sum::<usize>()<=MAX_SPAN {
+            ranges=merged;
+        }
+    }
+    ranges.into_iter().map(|(a,b,gain,count)| Span{id,start:a as u32,
+        text:raw[a..b].to_owned(),gain,count}).collect()
+}
+
 // The streaming compiler passes the same rank-based priorities from the
 // selected posting columns. No secondary positional database is involved.
 pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
-                 wants:BTreeMap<u32,BTreeMap<&str,u64>>,phrases:&[String],
+                 wants:BTreeMap<u32,BTreeMap<&str,u64>>,
+                 mut core:Option<BTreeMap<u32,BTreeMap<&str,u64>>>,phrases:&[String],
                  phrase_docs:&BTreeMap<u32,Vec<usize>>,gen:i64,universe:usize,budget:usize)
                  ->Result<Value> {
     let mut spans=Vec::new();
@@ -217,6 +259,8 @@ pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
             let current=retained(tier,&local);
             if raw.is_empty() || current==raw {continue;}
             let mut candidates=windows(id,&raw,current,needs,budget/universe);
+            let protected=core.as_mut().map(|by_id|windows(id,&raw,current,
+                by_id.remove(&id).unwrap_or_default(),224));
             if let Some(keys)=phrase_docs.get(&id) {
                 // A phrase is worth storing as a single interval even if the
                 // individual words were already retained in distant places.
@@ -241,6 +285,10 @@ pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
                             gain:6144,count:1});
                     }
                 }
+                if let Some(base)=protected {
+                    spans.extend(layered(id,&raw,base,candidates));
+                    continue;
+                }
                 candidates.sort_unstable_by(by_value);
                 let mut kept=Vec::<Span>::new();
                 let mut bytes=0;
@@ -253,6 +301,8 @@ pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
                     if kept.len()==PER_PAGE {break;}
                 }
                 spans.extend(kept);
+            } else if let Some(base)=protected {
+                spans.extend(layered(id,&raw,base,candidates));
             } else {spans.extend(candidates);}
         }
         spans.sort_unstable_by(by_value);
@@ -331,6 +381,19 @@ pub(crate) fn read(db: &Connection, id: i64) -> Result<Vec<(usize, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_costs_use_the_original_bytes() {
+        let raw="a...b__c........d......e";
+        let point=|s:&str|Span{id:1,start:raw.find(s).unwrap() as u32,text:s.into(),gain:1,count:1};
+        let result=layered(1,raw,vec![point("a"),point("b"),point("d"),point("e")],vec![point("c")]);
+        assert_eq!(result.iter().map(|s|s.text.as_str()).collect::<Vec<_>>(),["a","b__c","d","e"]);
+        let raw="ü".repeat(900);
+        let window=|start:u32|Span{id:1,start,text:raw[..600].into(),gain:1,count:1};
+        let kept=layered(1,&raw,vec![window(0)],vec![window(1000)]);
+        assert_eq!(kept.len(),1);
+        assert_eq!(kept[0].start,0);
+    }
 
     #[test]
     fn only_missing_whole_body_words_can_win() {

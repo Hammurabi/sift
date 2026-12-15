@@ -170,6 +170,13 @@ def test(root, exe):
     deep = call("deep", *args, "--vacuum", "--deep-evidence", flags=SPARSE)["compiler"]
     assert deep["deep_evidence"] and deep["live_bytes"] > 0
     assert urls(search("diamond", store="deep", flags=PROOFS, strict=True)) == urls(full)
+    layered = call("layered", *COMPILE, path, "--tier", "auto", "--terms", "1",
+                   "--tail-terms", "5", "--script-tail", "512", "--deep-evidence",
+                   "--layered-evidence", flags=SPARSE)["compiler"]
+    assert layered["layered_evidence"] and layered["script_tail_candidates"] > 0
+    assert urls(search("غيث", store="layered")) == urls(search("غيث", store="control", flags={}))
+    call("unlayered", *args, "--layered-evidence", flags=SPARSE, fail=True)
+
     pooled = call("pooled", *COMPILE, path, "--tier", "auto", "--terms", "1",
                   "--tail-terms", "1024", "--evidence-bytes", "0", flags=SPARSE)["compiler"]
     assert pooled["terms"] == 1 and pooled["tail_terms"] > 96

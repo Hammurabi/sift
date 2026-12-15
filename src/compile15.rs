@@ -28,6 +28,9 @@ pub struct Options {
     /// Number of additional exact, infrequent words to pool in sorted blocks.
     #[arg(long,default_value_t=0)]
     tail_terms:usize,
+    /// Pool additional alphabetic non-ASCII terms after global tail selection.
+    #[arg(long,default_value_t=0)]
+    script_tail:usize,
     /// Cap the combined payload. Zero derives a budget from live document count.
     #[arg(long,default_value_t=0)]
     supplement_bytes:usize,
@@ -40,6 +43,9 @@ pub struct Options {
     /// Collect more unigram candidates and score original phrase windows.
     #[arg(long)]
     deep_evidence:bool,
+    /// Reserve ordinary word windows before adding deeper evidence.
+    #[arg(long,requires="deep_evidence")]
+    layered_evidence:bool,
     /// Rebuild the completed SQLite file to remove page fragmentation.
     #[arg(long)]
     vacuum:bool,
@@ -290,7 +296,7 @@ pub(crate) fn key(terms:&[String],field:Option<u32>)->Option<String> {
 // One sparse coordinate per document and term, composed of weighted field
 // components. Ordered pairs/triples are contracted separately in field order.
 type Gram=[u16;3];
-fn coordinates(tokens:&[u32],map:&[u16],mut term:impl FnMut(u16,usize),
+fn coordinates(tokens:&[u32],map:&[u32],mut term:impl FnMut(u32,usize),
                mut phrase:impl FnMut(Gram,usize)) {
     let (mut field,mut a,mut b)=(0,0,0);
     for &word in tokens {
@@ -298,12 +304,14 @@ fn coordinates(tokens:&[u32],map:&[u16],mut term:impl FnMut(u16,usize),
         let c=map[word as usize];
         if c!=0 {
             term(c,field);
+            if c>u16::MAX as u32 {a=0;b=0;continue;}
+            let c=c as u16;
             if b!=0 {
                 phrase([b,c,0],field);
                 if a!=0 {phrase([a,b,c],field);}
             }
         }
-        a=b;b=c;
+        a=b;b=c as u16;
     }
 }
 
@@ -375,8 +383,8 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         language15::select_for(db,&mut words,opts.terms)?;
     }
     ensure!(!words.is_empty(),"no indexable tokens");
-    let mut map=vec![0u16;tape.ids.len()+1];
-    for (i,(w,_)) in words.iter().enumerate() {map[tape.ids[w] as usize]=i as u16+1;}
+    let mut map=vec![0u32;tape.ids.len()+1];
+    for (i,(w,_)) in words.iter().enumerate() {map[tape.ids[w] as usize]=i as u32+1;}
     let mut tail=Vec::new();
     if opts.tail_terms>0 {
         // The extra vocabulary uses independent exact IDs. Give higher DF
@@ -392,10 +400,31 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         }
         candidates.sort_unstable_by(|a,b|a.1.cmp(b.1));
         for (std::cmp::Reverse(df),word,code) in candidates {
-            map[code as usize]=u16::try_from(words.len()+tail.len()+1)?;
+            map[code as usize]=u32::try_from(words.len()+tail.len()+1)?;
             tail.push((word.to_owned(),u64::from(df)));
         }
     }
+    let base_tail=tail.len();
+    if opts.script_tail>0 {
+        // Keep the ordinary candidates intact. Remaining whole alphabetic
+        // terms with non-ASCII letters compete by DF, then character count.
+        let mut more=tape.ids.iter().filter_map(|(word,&code)| {
+            let df=stats[code as usize].1;
+            (map[code as usize]==0 && (1..=512).contains(&df) && !word.is_ascii() &&
+             word.chars().all(char::is_alphabetic)).then(||
+                (std::cmp::Reverse(df),word.chars().count(),word))
+        }).collect::<Vec<_>>();
+        if more.len()>opts.script_tail {
+            more.select_nth_unstable(opts.script_tail);
+            more.truncate(opts.script_tail);
+        }
+        for (std::cmp::Reverse(df),_,word) in more {tail.push((word.to_owned(),u64::from(df)));}
+        tail.sort_unstable_by(|a,b|a.0.cmp(&b.0));
+        for (i,(word,_)) in tail.iter().enumerate() {
+            map[tape.ids[word] as usize]=u32::try_from(words.len()+i+1)?;
+        }
+    }
+    let script_candidates=tail.len()-base_tail;
     drop(stats);
     let mut rare=vec![Vec::<Row>::new();tail.len()];
     let vocabulary=tape.ids.len();
@@ -458,6 +487,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     }
     let mut phrase_names=Vec::new();
     let mut phrase_docs=BTreeMap::<u32,Vec<usize>>::new();
+    let mut core=BTreeMap::<u32,BTreeMap<&str,u64>>::new();
     let mut wants=BTreeMap::<u32,BTreeMap<&str,u64>>::new();
     let (mut included,mut postings)=(0usize,0usize);
     for (_,i,data) in costed {
@@ -477,6 +507,9 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
             candidates.sort_unstable_by(cmp);
             for (rank,(id,_)) in candidates.into_iter().enumerate() {
                 let value=1024*(1+u64::from(df.ilog2()))/(rank as u64+3);
+                if opts.layered_evidence && rank<28 {
+                    core.entry(id).or_default().insert(word,value);
+                }
                 wants.entry(id).or_default().insert(word,value);
             }
         }
@@ -543,7 +576,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     drop(rare);
     let tail_bytes=before-sink.remaining;
     sink.flush()?;
-    let evidence=proofs::from_tape(db,tape,wants,&phrase_names,&phrase_docs,gen,max as usize,
+    let evidence=proofs::from_tape(db,tape,wants,opts.layered_evidence.then_some(core),&phrase_names,&phrase_docs,gen,max as usize,
         sink.remaining.min(opts.evidence_bytes))?;
     let quote_bytes=evidence["payload_bytes"].as_u64().unwrap_or(0) as usize;
     let payload=budget-sink.remaining+quote_bytes;
@@ -551,6 +584,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     let tape_bytes:i64=tape.db.query_row("SELECT page_size*page_count FROM pragma_page_size(),pragma_page_count()",[],|r|r.get(0))?;
     Ok(json!({"documents":model.total,"universe":max,"tokens":tape.tokens,
         "vocabulary":vocabulary,"selected":words.len(),"terms":included,
+        "script_tail_candidates":script_candidates,"layered_evidence":opts.layered_evidence,
         "tail_bytes":tail_bytes,"tail_terms":tail_terms,"tail_postings":tail_postings,
         "postings":postings,"term_bytes":term_bytes,"phrases":phrases,"phrase_bytes":phrase_bytes,
         "fields":field_count,"field_bytes":field_bytes,"evidence":evidence,"metadata_bytes":root.len(),
@@ -568,6 +602,7 @@ impl Drop for Stage {
 pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
     ensure!((1..=16384).contains(&options.terms) && options.field_terms<=16384,
             "choose 1..16384 words and at most 16384 operands per field");
+    ensure!(options.script_tail<=131072,"script tail exceeds 131072 additional words");
     ensure!(options.tail_terms<=65535-options.terms,"head plus tail exceeds 65535 terms");
     ensure!(options.supplement_bytes<=128<<20 && options.phrase_bytes<=64<<20 &&
             options.evidence_bytes<=64<<20,"supplement must fit 128 MiB, each sub-budget 64 MiB");
