@@ -4,7 +4,7 @@ from engines_http import Container, batches, encode, records, stored
 
 class Engine(Container):
     version = "8.17.6"
-    image = "docker.elastic.co/elasticsearch/elasticsearch:" + version
+    image = "docker.elastic.co/elasticsearch/elasticsearch@sha256:d954ee9958a1c5ff4098820fefdaca32c0cf19c573662ec89ba04bd122c19901"
     target = "/usr/share/elasticsearch/data"
     port = 9200
     env = {"discovery.type": "single-node", "xpack.security.enabled": "false",

@@ -77,8 +77,10 @@ void build() {
 }
 
 void serve() {
-    BlockInvertedIndex const index(MemorySource::mapped_file("postings"), get_block_codec(codec));
-    wand_data<wand_data_raw> const metadata(MemorySource::mapped_file("scores"));
+    BlockInvertedIndex const index(
+        MemorySource::mapped_file(std::string{"postings"}), get_block_codec(codec)
+    );
+    wand_data<wand_data_raw> const metadata(MemorySource::mapped_file(std::string{"scores"}));
     LexiconMap const lexicon("forward.termlex");
     if (!index.num_docs() || index.size() != lexicon.size()) {
         throw std::runtime_error("inconsistent PISA index");

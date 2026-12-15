@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from subprocess import PIPE, DEVNULL, Popen, run
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 BIN = Path(__file__).resolve().parents[2] / "target/suite/pisa/sift_pisa"
 FILES = ("postings", "scores", "forward.termlex")
@@ -20,6 +21,7 @@ class Engine:
             raise RuntimeError("Run bash benchmarks/suite/pisa.sh or restore executable permissions")
         self.directory = root / "pisa-index"
         self.directory.mkdir()
+        self._lock = Lock()
         self.process = None
         self.size = 0
 
@@ -54,9 +56,11 @@ class Engine:
     def query(self, words, k):
         if not 1 <= k <= 100 or any("\n" in w or "\r" in w for w in words):
             raise ValueError("invalid query")
-        self.process.stdin.write(f"{k} {' '.join(words)}\n".encode("utf-8"))
-        self.process.stdin.flush()
-        reply = self.process.stdout.readline()
+        request = f"{k} {' '.join(words)}\n".encode("utf-8")
+        with self._lock:
+            self.process.stdin.write(request)
+            self.process.stdin.flush()
+            reply = self.process.stdout.readline()
         if not reply.endswith(b"\n"):
             raise RuntimeError("PISA server exited mid-query")
         return list(map(int, reply.split()))

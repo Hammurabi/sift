@@ -8,6 +8,9 @@ BIN = Path(__file__).resolve().parents[2] / "target" / "suite"
 
 class Native:
     supports_mixed = True
+    segment_suffixes = ()
+    stored_suffixes = ()
+    opaque_suffixes = ()
 
     def __init__(self, root: Path, cpu: int):
         self.root = root
@@ -67,8 +70,28 @@ class Native:
         return url, title, body
 
     def storage(self):
-        return {"total_bytes": sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file()),
-                "index_bytes": None}
+        # Count logical bytes once, after the writer and its merge threads have
+        # finished. The ID index shares dictionaries with the indexed body.
+        # Removing the row store leaves an upper bound, not body-only postings.
+        with self._writer:
+            files = {p: p.stat().st_size for p in self.root.rglob("*") if p.is_file()}
+        total = sum(files.values())
+        result = {"total_bytes": total, "index_bytes": None}
+        if any(p.suffix in self.opaque_suffixes for p in files):
+            return result
+        # Every segment needs a matching set of stored-field components.
+        # Never estimate missing pieces from the sizes of neighboring files.
+        families = [{p.with_suffix("") for p in files if p.suffix == suffix}
+                    for suffix in self.segment_suffixes + self.stored_suffixes]
+        if not families or not families[0] or any(f != families[0] for f in families):
+            return result
+        stored = sum(n for p, n in files.items() if p.suffix in self.stored_suffixes)
+        if 0 < stored < total:
+            result.update(stored_fields_bytes=stored, index_proxy_bytes=total - stored)
+            positions = sum(n for p, n in files.items() if p.suffix == ".pos")
+            if positions:
+                result["positions_bytes"] = positions
+        return result
 
     def cold_restart(self):
         self.close()

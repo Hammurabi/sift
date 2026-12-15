@@ -5,7 +5,7 @@ from engines_http import Container, batches, records, stored
 
 class Engine(Container):
     version = "1.15.2"
-    image = "getmeili/meilisearch:v" + version
+    image = "getmeili/meilisearch@sha256:fe500cf9cca05cb9f027981583f28eccf17d35d94499c1f8b7b844e7418152fc"
     target = "/meili_data"
     port = 7700
     notes = ("Body only, native Unicode tokenization, prefix and typo matching off. "

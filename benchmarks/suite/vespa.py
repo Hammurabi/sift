@@ -109,7 +109,8 @@ class Engine:
     notes = ("Single-node Vespa, no replicas, indexed body only. BM25, grammar:any, "
              "native tokenization, no stemming or normalization. Eight feed workers, "
              "synchronous Proton flush. Logical lengths under var/db/vespa including "
-             "document summaries and transaction logs. Restart retains OS caches.")
+             "document summaries and transaction logs, excluding deployment files. "
+             "Index subtotal is Proton's ready index directory. Restart retains OS caches.")
 
     def __init__(self, root, cpu):
         self.container = "sift-vespa-" + uuid4().hex
@@ -206,6 +207,8 @@ class Engine:
 
     def query(self, words, k):
         # grammar:any uses exact OR matching instead of the default weakAnd.
+        if not words:
+            return []
         root = self._search('select externalid from page where ({grammar:"any"}userInput(@terms))',
                             k, terms=" ".join(words), ranking="lexical")
         return [int(hit["fields"]["externalid"]) for hit in root.get("children", [])]
@@ -220,11 +223,19 @@ class Engine:
         # Keep sparse file lengths, exclude directory allocation, binaries,
         # deployment packages, application logs and config-server state.
         sizes = docker("exec", self.container, "find", "/opt/vespa/var/db/vespa",
-                       "-type", "f", "-printf", "%s\\n")
-        total = sum(map(int, sizes.splitlines()))
+                       "-ignore_readdir_race", "-type", "f", "-printf", "%s %P\\n")
+        total = index = 0
+        for row in sizes.splitlines():
+            length, relative = row.split(" ", 1)
+            if relative.partition("/")[0] in {"filedistribution", "config_server", "configserver"}:
+                continue
+            total += int(length)
+            # https://docs.vespa.ai/en/content/proton.html#disk-index
+            if "/documents/page/0.ready/index/" in relative:
+                index += int(length)
         if total <= 0:
             raise RuntimeError("Vespa reported an empty data directory")
-        return {"total_bytes": total, "index_bytes": None}
+        return {"total_bytes": total, "index_bytes": index or None}
 
     def cold_restart(self):
         self._disconnect()

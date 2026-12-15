@@ -12,16 +12,18 @@ def disk_usage(root, path, packed=False):
     with reader(path) as db:
         # Include every posting B-tree, overflow page and implicit index,
         # separating document storage and unrelated application structures.
-        index = db.execute("""
-            SELECT sum(d.pgsize) FROM dbstat d JOIN sqlite_schema s ON s.name=d.name
-            WHERE s.tbl_name GLOB 'fts_*' OR (? AND s.tbl_name GLOB 'packed_*')
-        """, (packed,)).fetchone()[0]
+        index = None
+        if db.execute("SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')").fetchone()[0]:
+            index = db.execute("""
+                SELECT sum(d.pgsize) FROM dbstat d JOIN sqlite_schema s ON s.name=d.name
+                WHERE s.tbl_name GLOB 'fts_*' OR (? AND s.tbl_name GLOB 'packed_*')
+            """, (packed,)).fetchone()[0]
+            if not index:
+                raise RuntimeError("missing index page accounting")
         used = db.execute("""
             SELECT (page_count - freelist_count) * page_size
             FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()
         """).fetchone()[0]
-    if not index:
-        raise RuntimeError("missing index page accounting")
     return dict(total_bytes=sum(p.stat().st_size for p in root.rglob("*") if p.is_file()),
                 index_bytes=index, live_database_bytes=used, main_file_bytes=path.stat().st_size)
 

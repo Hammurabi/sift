@@ -4,7 +4,7 @@ from engines_http import Container, batches, encode, records, stored
 
 class Engine(Container):
     version = "30.2"
-    image = "typesense/typesense:" + version
+    image = "typesense/typesense@sha256:610f2d34b1f93d00762869da2c67736775e5798d19a2c8b91b014b8a0cc1e110"
     target = "/data"
     port = 8108
     notes = ("Body only, native Unicode analysis. Typos, prefixes and split/join off. "

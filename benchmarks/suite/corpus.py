@@ -34,6 +34,10 @@ PREFIX = "crawl-data/CC-MAIN-2026-47/"
 FIRST = PREFIX + ("segments/1793958855894.80/wet/"
                   "CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz")
 SCIFACT = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip"
+BEIR_HF = ("https://huggingface.co/datasets/BeIR/scifact/resolve/"
+           "dfb5d0e7aa6f2ace386740fdf81d6908a454a636/")
+BEIR_QRELS = ("https://huggingface.co/datasets/BeIR/scifact-qrels/resolve/"
+              "736edd6dd0deb2a79417893a6ce0da558aa092e7/test.tsv")
 XQUAD = ("https://raw.githubusercontent.com/google-deepmind/xquad/"
          "7d30520c717524000f0d9d2f9c10a069acd9d285/xquad.ar.json")
 WORDS = re.compile(r"[^\W_]+")
@@ -44,17 +48,17 @@ was were what when where who which why will with your
 MAX_BODY = 1536
 
 
-def download(url):
+def download(url, timeout=120, attempts=5):
     """Back off on transient failures. Do not substitute a different corpus."""
-    for attempt in range(5):
+    for attempt in range(attempts):
         request = urllib.request.Request(url, headers={
             "User-Agent": "SIFT-Corpus/1.0", "Accept-Encoding": "identity"})
         delay = 10 * (2 ** attempt)
         try:
-            return urllib.request.urlopen(request, timeout=120)
+            return urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             error.close()
-            if error.code not in (429, 500, 502, 503, 504) or attempt == 4:
+            if error.code not in (429, 500, 502, 503, 504) or attempt + 1 == attempts:
                 raise
             retry = error.headers.get("Retry-After")
             if retry:
@@ -63,14 +67,14 @@ def download(url):
                 if delay > 300:
                     raise
         except (OSError, http.client.HTTPException):
-            if attempt == 4:
+            if attempt + 1 == attempts:
                 raise
         print(f"Temporary download failure, retrying in {delay:.0f}s", file=sys.stderr, flush=True)
         time.sleep(delay)
 
 
-def small(url, cap=32 << 20):
-    with download(url) as stream:
+def small(url, cap=32 << 20, **options):
+    with download(url, **options) as stream:
         data = stream.read(cap + 1)
         if len(data) > cap:
             raise ValueError("dataset exceeds size limit")
@@ -101,7 +105,10 @@ def keywords(text):
 
 def wet_objects():
     yield FIRST
-    with download(CC + PREFIX + "wet.paths.gz") as source, gzip.GzipFile(fileobj=source) as paths:
+    # Keep the small compressed path list in RAM instead of leaving an HTTPS
+    # connection idle during potentially hours of sequential object reads.
+    manifest = small(CC + PREFIX + "wet.paths.gz")
+    with gzip.GzipFile(fileobj=io.BytesIO(manifest)) as paths:
         for raw in paths:
             key = raw.decode("ascii").strip()
             if not re.fullmatch(re.escape(PREFIX) + r"segments/[\d.]+/wet/CC-MAIN-[\d-]+\.warc\.wet\.gz", key):
@@ -242,38 +249,69 @@ def web(out, limit, scratch):
     }
 
 
-def scifact(out, limit):
-    raw = small(SCIFACT)
+def science_files():
+    """Use the authors' pinned JSONL mirror on a slow or unavailable archive."""
+    try:
+        raw = small(SCIFACT, timeout=20, attempts=1)
+    except (OSError, http.client.HTTPException):
+        print("SciFact ZIP unavailable, trying pinned BeIR mirror", file=sys.stderr, flush=True)
+        try:
+            files = {}
+            hashes = {}
+            for name, digest in (
+                ("corpus.jsonl", "2f4a2a264485e5b5b95ae9cd5534817447757423991a4767d6da811539c0853e"),
+                ("queries.jsonl", "c29574b9cb8fdf043df8494f689de15f4604ac4b585eb34bda9b6a389aa6c4d3"),
+            ):
+                url = BEIR_HF + name + ".gz"
+                data = small(url, timeout=30, attempts=1)
+                hashes[url] = hashlib.sha256(data).hexdigest()
+                if hashes[url] != digest:
+                    raise ValueError("unexpected BeIR mirror checksum")
+                files[name] = gzip.decompress(data)
+            labels = small(BEIR_QRELS, cap=65536, timeout=30, attempts=1)
+            hashes[BEIR_QRELS] = hashlib.sha256(labels).hexdigest()
+            files["qrels/test.tsv"] = labels
+            return files, {"source": BEIR_HF, "mirror_checksums": hashes}
+        except (OSError, http.client.HTTPException):
+            print("Mirror unavailable, retrying SciFact ZIP", file=sys.stderr, flush=True)
+            raw = small(SCIFACT, attempts=2)
     if hashlib.md5(raw, usedforsecurity=False).hexdigest() != "5f7d1de60b170fc8027bb7898e2efca1":
         raise ValueError("unexpected BEIR SciFact archive checksum")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        files = {name: archive.read("scifact/" + name)
+                 for name in ("corpus.jsonl", "queries.jsonl", "qrels/test.tsv")}
+    return files, {"source": SCIFACT, "source_sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def scifact(out, limit):
+    files, provenance = science_files()
     ids, unique = {}, {}
     qrels = defaultdict(dict)
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        with archive.open("scifact/corpus.jsonl") as rows:
-            for row in rows:
-                data = json.loads(row)
-                body = passage(data["title"] + " " + data["text"])
-                if body not in unique:
-                    if out.count >= limit:
-                        continue
-                    unique[body] = out.emit(body)
-                ids[str(data["_id"])] = unique[body]
-        with archive.open("scifact/qrels/test.tsv") as rows:
-            reader = csv.reader(io.TextIOWrapper(rows, encoding="utf-8"), delimiter="\t")
-            next(reader)
-            for qid, doc, score in reader:
-                if doc in ids and int(score) > 0:
-                    qrels[qid][str(ids[doc])] = int(score)
-        with archive.open("scifact/queries.jsonl") as rows:
-            for row in rows:
-                data = json.loads(row)
-                labels = qrels.get(str(data["_id"]))
-                if labels:
-                    out.queries.append({"words": keywords(data["text"]), "relevant": labels})
+    for row in io.BytesIO(files["corpus.jsonl"]):
+        data = json.loads(row)
+        body = passage(data["title"] + " " + data["text"])
+        if body not in unique:
+            if out.count >= limit:
+                continue
+            unique[body] = out.emit(body)
+        ids[str(data["_id"])] = unique[body]
+    reader = csv.reader(io.StringIO(files["qrels/test.tsv"].decode("utf-8")), delimiter="\t")
+    next(reader)
+    for qid, doc, score in reader:
+        if doc in ids and int(score) > 0:
+            qrels[qid][str(ids[doc])] = int(score)
+    for row in io.BytesIO(files["queries.jsonl"]):
+        data = json.loads(row)
+        labels = qrels.get(str(data["_id"]))
+        if labels:
+            out.queries.append({"words": keywords(data["text"]), "relevant": labels})
     if limit >= 5183 and (len(ids) != 5183 or len(out.queries) != 300):
         raise ValueError("unexpected SciFact test dimensions")
+    if limit >= 5183 and "mirror_checksums" in provenance:
+        if out.sha.hexdigest() != "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1":
+            raise ValueError("SciFact mirror differs from reference ZIP output")
     return {
-        "source": SCIFACT, "source_sha256": hashlib.sha256(raw).hexdigest(),
+        **provenance,
         "attribution": "BEIR SciFact, Wadden et al. (2020), Thakur et al. (2021)",
         "license": "Claims CC BY 4.0, abstracts ODC-By 1.0. https://github.com/allenai/scifact/blob/master/LICENSE.md",
         "selection": "Corpus order. Title prepended to abstract. Equal normalized prefixes share IDs.",
@@ -298,7 +336,10 @@ def arabic(out, limit):
         doc = ids[body] = out.emit(body)
         for qa in sorted(p["qas"], key=lambda q: hashlib.sha256(q["id"].encode()).digest()):
             words = keywords(qa["question"])
-            if words and qa["answers"]:
+            # A paragraph may exceed the shared byte cap. Do not judge a
+            # passage as positive if clipping removed the answer.
+            answers = [" ".join(normalize(a["text"])) for a in qa["answers"]]
+            if words and any(answer and answer in body for answer in answers):
                 out.queries.append({"words": words, "relevant": {str(doc): 1}})
                 break
     return {
@@ -306,7 +347,8 @@ def arabic(out, limit):
         "attribution": "XQuAD Arabic, Artetxe et al. (2020), derived from SQuAD v1.1",
         "license": "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/",
         "selection": "Professionally translated Wikipedia paragraphs in XQuAD order.",
-        "query_policy": "One question per paragraph by SHA-256 of question ID. "
+        "query_policy": "One question per paragraph with a retained normalized answer, "
+                        "ordered by SHA-256 of question ID. "
                         "Its annotated parent paragraph is the sole positive. Other passages "
                         "are distractors. Adapted QA retrieval, not exhaustive relevance judgments.",
     }

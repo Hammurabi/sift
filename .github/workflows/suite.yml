@@ -1,0 +1,122 @@
+name: Matched engine trials
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/suite.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  adapters:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [pisa]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.engine == 'sift'
+        with:
+          ref: 41fe4f1c7b49573e364aa1dc8c53fbf227a099de
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.engine == 'lucene'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build and stage
+        working-directory: current
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          bash "benchmarks/suite/$ENGINE.sh"
+          case "$ENGINE" in
+            sift) bash benchmarks/suite/sift09.sh
+              tar czf ../sift.tar.gz target/release/examples/benchmark_reader target/suite/sift09/benchmark_reader ;;
+            tantivy) tar czf ../tantivy.tar.gz target/suite/tantivy/build/release/suite-tantivy ;;
+            lucene|pisa) tar czf "../$ENGINE.tar.gz" "target/suite/$ENGINE" ;;
+          esac
+      - uses: actions/upload-artifact@v5
+        if: contains(fromJSON('["sift","pisa","lucene","tantivy"]'), matrix.engine)
+        with:
+          name: suite-${{ matrix.engine }}
+          path: '*.tar.gz'
+          if-no-files-found: error
+          retention-days: 2
+      - name: Check inserts, stored texts, counts and OR matches
+        working-directory: current
+        run: python3 -I benchmarks/suite/smoke.py "${{ matrix.engine }}"
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus: [web, scifact, arabic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Host and inputs
+        env:
+          CORPUS: ${{ matrix.corpus }}
+        run: |
+          set -euo pipefail
+          uname -a; df -h /; lscpu | head -25; free -h
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 -I benchmarks/suite/corpus.py "$CORPUS" "$RUNNER_TEMP/corpus"
+          cp "$RUNNER_TEMP/corpus/meta.json" "$RUNNER_TEMP/out/meta.json"
+          python3 -c 'import json,sys;print("SOURCE",json.dumps(json.load(open(sys.argv[1])),separators=(",",":")))' "$RUNNER_TEMP/corpus/meta.json"
+      - name: Restore locked native executables
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for name in lucene tantivy sift; do
+            gh run download 49459305940 --name "suite-$name" -D "$RUNNER_TEMP/engines"
+            tar xzf "$RUNNER_TEMP/engines/$name.tar.gz"
+          done
+      - name: Matched serial trials
+        id: trial
+        run: |
+          set -uo pipefail
+          failed=0
+          for name in sqlite sift09 sift tokens discovery lucene tantivy elastic meili typesense vespa; do
+            echo "Testing $name at $(date -u)"
+            case "$name" in
+              elastic|meili|typesense|vespa)
+                bash "benchmarks/suite/$name.sh" || { failed=1; continue; };;
+            esac
+            timeout 40m python3 -I benchmarks/suite/run.py "$name" "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/out" || failed=1
+          done
+          exit "$failed"
+      - name: Test the static compressed index
+        if: ${{ !cancelled() && steps.trial.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y libtbb12
+          for attempt in {1..32}; do
+            if gh run download "$GITHUB_RUN_ID" --name "suite-pisa" -D "$RUNNER_TEMP/engines"; then break; fi
+            sleep 10
+          done
+          tar xzf "$RUNNER_TEMP/engines/pisa.tar.gz"
+          python3 -I benchmarks/suite/run.py pisa "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: measurements-${{ matrix.corpus }}
+          path: ${{ runner.temp }}/out/*.json
+          retention-days: 7

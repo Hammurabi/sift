@@ -101,7 +101,7 @@ class Container:
             try:
                 if self.ready():
                     return
-            except (OSError, RuntimeError, http.client.HTTPException):
+            except (OSError, RuntimeError, http.client.HTTPException, json.JSONDecodeError):
                 self.disconnect()
             if time.monotonic() > deadline:
                 logs = subprocess.run(["docker", "logs", "--tail", "15", self.container],
@@ -116,8 +116,15 @@ class Container:
         return self.local.http.request(*args, **kwargs)
 
     def storage(self):
-        return {"total_bytes": sum(p.stat().st_size for p in self.data.rglob("*")
-                                   if p.is_file() and not p.is_symlink()), "index_bytes": None}
+        total = 0
+        for path in self.data.rglob("*"):
+            try:
+                if path.is_file() and not path.is_symlink():
+                    total += path.stat().st_size
+            except FileNotFoundError:
+                # A background compaction may have retired a segment.
+                continue
+        return {"total_bytes": total, "index_bytes": None}
 
     def disconnect(self):
         for client in self.clients:
