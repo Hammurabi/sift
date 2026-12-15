@@ -240,6 +240,10 @@ impl Scorer {
     #[inline]
     pub(super) fn score(&self, code: &[u8]) -> Result<f64> {
         let n = code.len();
+        // Keep the default fixed-width scoring loop unchanged.
+        if n == self.bytes && self.query.is_empty() {
+            return score(&self.tables, code);
+        }
         ensure!(
             n == self.bytes || (self.adaptive && n < self.bytes && matches!(n, 16 | 32)),
             "corrupt vector code length"
@@ -263,7 +267,7 @@ impl Scorer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vector::{init, retrieve, write_code, CHECK_SQL};
+    use crate::vector::{init, retrieve, write_code};
     use rusqlite::Connection;
 
     #[test]
@@ -312,6 +316,33 @@ mod tests {
         assert!(retrieve(&db, &v, 3, false, &Geometry::default()).is_err());
         db.execute("UPDATE vector_meta SET format='sift-sign-v2:f128:hadamard2'", [])?;
         assert!(db.prepare(CHECK_SQL)?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn populated_legacy_store_keeps_codes_and_binding() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY);
+             INSERT INTO docs VALUES(1);
+             CREATE TABLE vector_codes(id INTEGER PRIMARY KEY, code BLOB CHECK(length(code) IN (32,64)));
+             CREATE TABLE vector_meta(singleton INTEGER PRIMARY KEY, model TEXT,
+                dim INTEGER CHECK(dim IN (256,512)), format TEXT, population INTEGER);
+             INSERT INTO vector_meta VALUES(1, 'manual', 256, 'sift-hadamard2-msb-v1', 1);",
+        )?;
+        let v = [1.; 256];
+        let code = pack(&rotate(&v)?);
+        db.execute("INSERT INTO vector_codes VALUES(1,?)", [&code])?;
+        init(&db)?;
+        let g = Geometry::default();
+        assert_eq!(retrieve(&db, &v, 1, false, &g)?[0].0, 1);
+        let narrower = Geometry { bits: Some(128), ..Default::default() };
+        assert!(write_code(&db, 1, &v, 0.5, &narrower).is_err());
+        assert_eq!(db.query_row("SELECT code FROM vector_codes", [], |r| r.get::<_, Vec<u8>>(0))?, code);
+        assert!(!db.prepare(CHECK_SQL)?.exists([])?);
+        db.execute("DELETE FROM vector_codes", [])?;
+        init(&db)?;
+        assert!(retrieve(&db, &v, 1, false, &narrower).is_err());
         Ok(())
     }
 

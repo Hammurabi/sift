@@ -21,7 +21,7 @@ pub(super) fn gaps(bytes: &[u8], k: u32, first: u32, out: &mut [u32]) {
         return;
     }
     #[cfg(target_arch = "x86_64")]
-    if out.len() >= 32 && accelerated() {
+    if out.len() >= 32 && bytes.len() >= 16 && accelerated() {
         // SAFETY: feature detection above. The kernel checks the last full
         // load and store before touching either slice.
         let n = unsafe { x86::unpack(bytes, k, first, out) };
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn all_gap_widths_and_tails() {
         for k in 0..=16 {
-            for n in (0..=72).chain([127,128,129,255,256,505,507,511,512]) {
+            for n in 0..=512 {
                 let (data,ids)=packed(k,n);
                 let mut out=vec![0;n];
                 gaps(&data,k,157,&mut out);

@@ -260,19 +260,15 @@ pub(super) fn pack(db: &Connection, s: Search, pool: Vec<Candidate>, req: Reques
     let mut chosen = Vec::new();
     let mut context = String::new();
     let mut tokens = 0;
+    let mut prefix = 0;
     while sources.len() < req.count && tokens < req.cap {
         let id = sources.len()+1;
-        let start = context.len();
-        if start > 0 { context.push_str("\n\n"); }
-        // A newline before '[' is a hard pre-tokenization boundary, and
-        // Qwen encodes each decimal digit separately. The separator can
-        // merge with the previous quote so reprice the prefix each round.
-        let prefix = base_encode(&context).len();
         let mut best = None;
         let mut high = (false, false, 0.0);
         for p in &profiles {
             let item = &p.item;
             if used_hosts.contains(&item.domain) || used_groups.contains(&p.group) { continue; }
+            // Ordinary Qwen4 pre-tokenizes every digit separately.
             let size = prefix + p.cost + usize::from(id >= 10);
             if size > req.cap { continue; }
             let added = size.saturating_sub(tokens).max(1);
@@ -300,10 +296,18 @@ pub(super) fn pack(db: &Connection, s: Search, pool: Vec<Candidate>, req: Reques
                 best = Some((p, size));
             }
         }
-        let Some((p, size)) = best else { context.truncate(start); break };
+        let Some((p, size)) = best else { break };
         let item = &p.item;
         let url = item.hit["url"].as_str().context("missing URL")?;
-        context.push_str(&format!("[{id}] {url}\n{}", item.text));
+        let mut chunk = format!("[{id}] {url}\n{}", item.text);
+        if !context.is_empty() { context.push_str("\n\n"); }
+        context.push_str(&chunk);
+        // A separator may merge with trailing punctuation, but the next
+        // '[' always starts a new piece. Reprice only the selected quote.
+        if id < req.count && size < req.cap {
+            chunk.push_str("\n\n");
+            prefix += base_encode(&chunk).len();
+        }
         let added = size.saturating_sub(tokens);
         tokens = size;
         chosen.push(p);

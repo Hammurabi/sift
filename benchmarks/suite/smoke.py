@@ -4,6 +4,7 @@ import importlib
 import os
 import sys
 import tempfile
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -20,7 +21,9 @@ def main(name):
                           encoding="utf8")
         data = home/"storage"
         data.mkdir()
-        releases = {"sift09": "0.9.0", "sift10": "0.10.0", "sift": "0.11.0"}
+        manifest = Path(__file__).resolve().parents[2] / "Cargo.toml"
+        releases = {"sift09": "0.9.0", "sift10": "0.10.0",
+                    "sift": tomllib.loads(manifest.read_text(encoding="utf8"))["package"]["version"]}
         if name in releases:
             engine = importlib.import_module("sift").Engine(data, cpu, name)
         else:

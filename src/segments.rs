@@ -379,3 +379,136 @@ pub fn build(db: &Connection) -> Result<Value> {
     Ok(json!({"file": FILE, "version": FORMAT, "lists": count, "bytes": bytes,
         "min_df": MIN_DF, "limit_bytes": cap, "layout": token.layout}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{lexicon, posting::{self, Posting}, store::Store};
+
+    #[test]
+    fn clock_bounds_and_keys_include_segment_and_exact_term() {
+        let mut cache = Lists::default();
+        let budget = 4096;
+        for i in 0..7 { cache.insert(i, "word", 7, &[i as u8; 8], budget); }
+        assert!(cache.get(0, "wor").is_none());
+        assert_eq!(cache.get(0, "word").unwrap().data.as_ref(), &[0; 8]);
+        cache.insert(7, "word", 7, &[7; 8], budget);
+        assert!(cache.get(0, "word").is_some());
+        assert!(cache.get(1, "word").is_none());
+        for i in 8..512 {
+            cache.insert(i, &format!("word{i}"), 1, &[9; 64], budget);
+            assert!(cache.bytes <= budget);
+        }
+        cache.insert(1000, "large", 1, &[0;1024], budget);
+        assert!(cache.get(1000, "large").is_none());
+    }
+
+    #[test]
+    fn cache_identity_cannot_alias_another_store_or_a_rolled_back_edit() -> Result<()> {
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let sa = Store::open(a.path(), None)?;
+        let sb = Store::open(b.path(), None)?;
+        let original = identity(&sa.db)?.unwrap();
+        assert!(identity(&sb.db)?.unwrap() != original);
+        let pending = sa.db.unchecked_transaction()?;
+        pending.execute("INSERT INTO packed_segments(lo,hi,slots,tokens) VALUES(1,1,1,4)", [])?;
+        assert!(identity(&pending)?.unwrap() != original);
+        assert!(build(&pending).is_err());
+        assert!(!a.path().join(FILE).exists());
+        pending.rollback()?;
+        assert!(identity(&sa.db)?.unwrap() == original);
+        Ok(())
+    }
+
+    // One synthetic long split list. Keep the primary offsets external so
+    // the test would fail if the sidecar needed to read position bytes.
+    fn long_list(db: &Connection) -> Result<usize> {
+        let n = 8192;
+        let mut x = 73u32;
+        let posts = (0..n).map(|doc| {
+            let mut last = 0;
+            let positions = (0..8).map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                last += (x >> 24) + 1;
+                last
+            }).collect();
+            Posting { doc: doc as u32, positions }
+        }).collect::<Vec<_>>();
+        let data = posting::encode_ordered(&posts, &vec![4096; n])?;
+        db.execute("INSERT INTO packed_segments(seg,lo,hi,slots,tokens) VALUES(7,1,8192,8192,65536)", [])?;
+        let mut writer = lexicon::Builder::new(db, 7)?;
+        writer.push("word", n as u32, &data)?;
+        writer.finish()?;
+        db.execute("UPDATE packed_segments SET blocks=1 WHERE seg=7", [])?;
+        Ok(n)
+    }
+
+    #[test]
+    fn mapped_export_is_bound_to_source_and_corruption_falls_back() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path(), None)?;
+        let n = long_list(&store.db)?;
+        let info = build(&store.db)?;
+        assert_eq!(info["lists"], 1);
+        assert_eq!(info["bytes"], file_bytes(dir.path())?);
+        assert!(!dir.path().join(BUILD).exists());
+        let token = identity(&store.db)?.unwrap();
+        let reader = Store::reader(dir.path())?;
+        let file = read_only(&dir.path().join(FILE))?;
+        let expected = read_file(&file, token, 7, "word")?.unwrap();
+        assert_eq!(posting::frequencies(&expected.data, n, None)?.len(), n);
+        assert!(read_file(&file, token, 8, "word")?.is_none());
+        let other = Identity { layout: token.layout ^ 1, ..token };
+        assert!(read_file(&file, other, 7, "word").is_err());
+        drop(file);
+        {
+            let tx = reader.db.unchecked_transaction()?;
+            let _scope = open_with(&tx, true, true)?.unwrap();
+            let mut seen = 0;
+            lexicon::lookup_impacts(&tx,7,"word",false, |_,df,bytes| {
+                assert_eq!(df as usize, n);
+                seen = posting::frequencies(bytes,n,None)?.len();
+                Ok(false)
+            })?;
+            assert_eq!(seen,n);
+            READER.with(|cell| {
+                let r = cell.borrow();
+                if r.file.is_some() { assert_eq!(r.counts[4],1); }
+            });
+        }
+        READER.with(|cell| *cell.borrow_mut() = Reader::default());
+        let damaged = Connection::open(dir.path().join(FILE))?;
+        damaged.execute("UPDATE impacts SET tag=zeroblob(16)", [])?;
+        assert!(read_file(&damaged,token,7,"word").is_err());
+        drop(damaged);
+        {
+            let tx = reader.db.unchecked_transaction()?;
+            let _scope = open_with(&tx,false,true)?.unwrap();
+            let mut seen = 0;
+            lexicon::lookup_impacts(&tx,7,"word",false,|_,_,bytes| {
+                seen = posting::frequencies(bytes,n,None)?.len();
+                Ok(false)
+            })?;
+            assert_eq!(seen,n);
+            READER.with(|cell| assert!(cell.borrow().file.is_none()));
+        }
+        store.db.execute("UPDATE packed_blocks SET data=data", [])?;
+        assert!(open_file(&reader.db, identity(&reader.db)?.unwrap()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn export_refuses_pressure_and_unrecognized_destinations() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path(), None)?;
+        store.db.execute("UPDATE limits SET bytes=1024 WHERE id=1",[])?;
+        assert!(build(&store.db).is_err());
+        assert!(!dir.path().join(BUILD).exists());
+        let target = dir.path().join(FILE);
+        fs::write(&target, b"unrelated")?;
+        assert!(build(&store.db).is_err());
+        assert_eq!(fs::read(target)?, b"unrelated");
+        Ok(())
+    }
+}

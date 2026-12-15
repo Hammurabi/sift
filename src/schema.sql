@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS docs(
     timestamp INTEGER NOT NULL,
     quality REAL NOT NULL,
     body BLOB NOT NULL,
-    digest BLOB NOT NULL UNIQUE,
+    digest BLOB NOT NULL,
     description TEXT NOT NULL,
     size INTEGER NOT NULL,
     utility REAL NOT NULL,

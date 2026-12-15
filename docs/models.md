@@ -27,7 +27,7 @@ sift --dir ./sift-data serve
 
 Omit the relevant environment variables when running only one model. Existing document vectors must match the exact encoder, tokenizer, pooling, input length and dimensions. Use a new model name and a fresh store for a change in embedding space. See [ranking](ranking.md) for the retrieval path.
 
-- The encoder must support masked mean pooling and L2 normalization. Choose a native 256- or 512-wide model or one explicitly trained to support the chosen prefix width. The service takes the first `--dim` components before normalization. A generic truncated encoder can lose substantial accuracy. The endpoint accepts one input string per request, as sent by SIFT.
+- The encoder must support masked mean pooling and L2 normalization. Choose a native 128-, 256- or 512-component model or one explicitly trained to support the chosen prefix width. The service takes the first `--dim` components before normalization. A generic truncated encoder can lose substantial accuracy. To encode a wider model in 16 bytes while retaining its full input, see [binary projections](projections11.md). The endpoint accepts one input string per request, as sent by SIFT.
 - The cross-encoder must accept query/document pairs. Scores use a sigmoid for a single logit and the probability of class 1 for two logits. Both `/rerank` and `/v1/rerank` return all candidate indices. Longer inputs are truncated by the model tokenizer. Check that these conventions match the models you supply.
 
 ## Resource limits

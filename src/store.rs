@@ -289,7 +289,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 7, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 8, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -309,8 +309,10 @@ impl Store {
                 "--compact-urls requires a new directory or a compact URL store");
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
-        if version < 7 { tx.execute_batch("PRAGMA user_version=7;")?; }
+        if version < 8 { tx.execute_batch("PRAGMA user_version=8;")?; }
         tx.execute_batch(SCHEMA)?;
+        // Legacy stores keep their full unique index without a table rewrite.
+        if fresh { tx.execute_batch(include_str!("digests.sql"))?; }
         if compact && fresh { urls::init(&tx)?; }
         // FTS5 contentless deletes leave tombstones until their segment is
         // merged. Start recycling earlier than the 6% live-pool reserve.
@@ -384,7 +386,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1..=7),
+                && matches!(pragma(&db, "user_version")?, 1..=8),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -672,6 +674,7 @@ impl Store {
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
         density::check(&tx)?;
+        crate::ranking::check(&tx)?;
         ensure!(!tx.prepare(&urls::expand(&tx,
             "SELECT 1 FROM docs d JOIN blocked b ON d.url=b.url LIMIT 1")?)?.exists([])?,
             "blocked document indexed");
@@ -1007,7 +1010,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     }
     let digest = hash.finalize();
     let other: Option<i64> = db
-        .prepare_cached("SELECT id FROM docs WHERE digest=?")?
+        .prepare_cached("SELECT id FROM docs WHERE substr(digest,1,8)=substr(?1,1,8) AND digest=?1")?
         .query_row([digest.as_bytes().as_slice()], |r| r.get(0))
         .optional()?;
     if let Some(id) = other {

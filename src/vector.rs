@@ -27,10 +27,13 @@ pub fn init(db: &Connection) -> Result<()> {
     // An old, *unbound* store has CHECK constraints for 256 and 512 only.
     // Replace just its empty vector tables in the writer's schema transaction.
     // Never rewrite a populated code table, or forget a binding after deletes.
-    let schema: Option<String> = db.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='vector_codes'",
-        [], |r| r.get(0),
-    ).optional()?;
+    let schema: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='vector_codes'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     if schema.is_some_and(|s| !s.contains("16,32,64"))
         && !db.prepare("SELECT 1 FROM vector_meta LIMIT 1")?.exists([])?
         && !db.prepare("SELECT 1 FROM vector_codes LIMIT 1")?.exists([])?
@@ -332,8 +335,8 @@ fn retrieve(
     let width = ((count as f64 / target).log2().ceil() as usize).clamp(8, 24);
     let packed = pack(&x);
     // Use only complete 24-bit keys. 128-bit documents participate in
-    // the first five bands. A short sixth key never matches a 3-byte prefix
-    // with the same first byte.
+    // the first five bands. With mixed widths a one-byte sixth key falls
+    // below the corresponding three-byte lower bound.
     for band in 0..BANDS.min(packed.len() / 3) {
         let i = band * 3;
         let key = u32::from_be_bytes([0, packed[i], packed[i + 1], packed[i + 2]]);
@@ -671,21 +674,23 @@ mod tests {
 
     #[test]
     fn lsh_probes_and_skewed_buckets() -> Result<()> {
-        let db = db()?;
-        let v = [1.0; 128];
-        index(&db, 1, &v)?;
-        // Enough identical codes to force the bounded indexed path, including
-        // an exact duplicate at each end of the ID range.
-        db.execute_batch(
-            "WITH RECURSIVE ids(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM ids WHERE i<5000)
-             INSERT INTO docs SELECT i FROM ids;
-             INSERT INTO vector_codes SELECT id,(SELECT code FROM vector_codes WHERE id=1)
-             FROM docs WHERE id>1;",
-        )?;
-        let hits = search(&db, &v, 5000)?;
-        assert_eq!(hits.len(), BUCKET_CAP * 2);
-        assert_eq!(hits[0].0, 1);
-        assert_eq!(hits.last().unwrap().0, 5000);
+        for dim in [128, 512] {
+            let db = db()?;
+            let v = vec![1.0; dim];
+            index(&db, 1, &v)?;
+            // Enough identical codes to force the bounded indexed path,
+            // including an exact duplicate at each end of the ID range.
+            db.execute_batch(
+                "WITH RECURSIVE ids(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM ids WHERE i<5000)
+                 INSERT INTO docs SELECT i FROM ids;
+                 INSERT INTO vector_codes SELECT id,(SELECT code FROM vector_codes WHERE id=1)
+                 FROM docs WHERE id>1;",
+            )?;
+            let hits = search(&db, &v, 5000)?;
+            assert_eq!(hits.len(), BUCKET_CAP * 2);
+            assert_eq!(hits[0].0, 1);
+            assert_eq!(hits.last().unwrap().0, 5000);
+        }
         assert_eq!(prefix_range(0xabcdef, 8), ([0xab, 0, 0], [0xab, 255, 255]));
         assert_eq!(
             prefix_range(0xabcdef, 24),

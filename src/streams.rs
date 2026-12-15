@@ -505,6 +505,7 @@ mod tests {
         data.truncate(last);
         data[9..HEADER].copy_from_slice(&(last as u32).to_le_bytes());
         assert!(frequencies(&data,6400,None).is_err());
+        Ok(())
     }
 
     #[test]
