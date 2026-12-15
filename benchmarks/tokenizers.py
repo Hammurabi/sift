@@ -99,7 +99,36 @@ def compare(groups,models):
         print('PAIRED',group,'oss',sum(a),'qwen',sum(b),'best',sum(map(min,a,b)),flush=True)
     return records
 
+def sentences():
+    langs={"de":"German","es":"Spanish","ar":"Arabic","en":"English","tr":"Turkish","hi":"Hindi","ru":"Russian","ja":"Japanese","fr":"French","zh":"Chinese"}
+    groups={}
+    for code,name in sorted(langs.items()):
+        url=f'https://raw.githubusercontent.com/UniversalDependencies/UD_{name}-PUD/master/{code}_pud-ud-test.conllu'
+        raw=download(url).decode('utf8')
+        groups[code]=[line[9:] for line in raw.splitlines() if line.startswith('# text = ')]
+        assert len(groups[code])==1000
+    return groups
+
+def languages():
+    samples=sentences()
+    print('PUD SHA256',hashlib.sha256(json.dumps(samples,sort_keys=True).encode()).hexdigest())
+    for name,encode,decode,n in runtimes():
+        for code,rows in samples.items():
+            ids=list(map(encode,rows))
+            sizes=[]
+            for i in range(2):
+                lengths=book(ids[500:] if i==0 else ids[:500],n)
+                for j in range(500*i,500*(i+1),4):
+                    s=' '.join(rows[j:j+4])
+                    seq=encode(s)
+                    assert decode(seq)==s.encode()
+                    sizes.append(8+(sum(lengths[k] for k in seq)+7)//8)
+            print('LANG',name,code,len(sizes),sum(sizes),sum(x<=192 for x in sizes),flush=True)
+
 if __name__=='__main__':
+    if '--languages' in sys.argv:
+        languages()
+        sys.exit(0)
     rows=list(webrows(4096))
     assert len(rows)==4096
     groups=dict(zip(['url','title','excerpt'],zip(*rows)))
