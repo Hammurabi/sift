@@ -1,4 +1,6 @@
 """Typesense union search with server-side duplicate removal (v30+)."""
+import time
+
 from engines_http import Container, batches, encode, records, stored
 
 
@@ -36,6 +38,21 @@ class Engine(Container):
 
     def count(self):
         return self.request("GET", "/collections/pages")["num_documents"]
+
+    def cold_restart(self):
+        expected = self.count()
+        super().cold_restart()
+        # The health endpoint can turn green while the Raft log is replaying.
+        # Include recovery in reopen_s and never time searches on a partial set.
+        deadline = time.monotonic() + 180
+        current = self.count()
+        if current != expected:
+            print("Typesense recovering", current, "of", expected, flush=True)
+        while current != expected:
+            if current > expected or time.monotonic() > deadline:
+                raise RuntimeError(f"Typesense restored {current} of {expected} documents")
+            time.sleep(0.25)
+            current = self.count()
 
     def query(self, words, k):
         if not words:

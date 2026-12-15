@@ -1,0 +1,52 @@
+name: Validate web trials
+on:
+  push:
+    paths: ['.github/workflows/repair.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  repeat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare the identical sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          uname -a; df -h /; lscpu | head -25; free -h
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/corpus"
+          cp "$RUNNER_TEMP/corpus/meta.json" "$RUNNER_TEMP/out/meta.json"
+          python3 -c 'import json,sys;print("SOURCE",json.dumps(json.load(open(sys.argv[1])),separators=(",",":")))' "$RUNNER_TEMP/corpus/meta.json"
+          for name in sift; do
+            gh run download 49459305940 --name "suite-$name" -D "$RUNNER_TEMP/engines"
+            tar xzf "$RUNNER_TEMP/engines/$name.tar.gz"
+          done
+      - name: Exercise adapters
+        run: |
+          set -uo pipefail
+          failed=0
+          for name in typesense sift elastic; do
+            echo "Testing $name at $(date -u)"
+            case "$name" in
+              elastic|meili|typesense|vespa)
+                bash "benchmarks/suite/$name.sh" || { failed=1; continue; };;
+            esac
+            timeout 40m python3 -I benchmarks/suite/run.py "$name" "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/out" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: measurements-web
+          path: ${{ runner.temp }}/out/*.json
+          retention-days: 14
