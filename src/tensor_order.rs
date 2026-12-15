@@ -8,7 +8,8 @@
 //! Within each stripe, store the exact rank among distinct permutations of
 //! its multiset. Even 32! * 32 fits in u128. No floating-point arithmetic.
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const WIDTH: usize = 32;
@@ -364,110 +365,227 @@ fn possible(query: &[u32], masks: &HashMap<u32, u64>, m: usize) -> bool {
     true
 }
 
-// On ranked rows, reject impossible phrases before reading a single rank.
-// On gap rows, the positions already give the full sequence.
-fn sequence(row: &Row<'_>, query: &[u32]) -> Result<Option<Vec<u32>>> {
-    let mut masks = HashMap::new();
-    for &id in query { masks.insert(id, 0u64); }
-    if row.mode == GAP {
-        let mut input = Reader(row.order);
-        let mut ids = vec![0; row.n];
-        let mut seen = vec![false; row.n];
-        for &(id, count) in &row.terms {
-            let mut next = 0;
-            let mut mask = 0u64;
-            for _ in 0..count {
-                let gap = input.len()?;
-                ensure!(gap < row.n - next, "invalid tensor position");
-                let p = next + gap;
-                ensure!(!seen[p], "duplicate tensor position");
-                seen[p] = true;
-                ids[p] = id;
-                mask |= 1u64 << (p % 64);
-                next = p + 1;
-            }
-            if let Some(slot) = masks.get_mut(&id) { *slot = mask; }
+// Keep gap validation shared with display decoding. Each term is an
+// independently restartable gap stream, even though its size is implicit.
+fn gaps<'a>(
+    row: &Row<'a>,
+    mut visit: impl FnMut(u32, usize),
+    mut stream: impl FnMut(u32, &'a [u8]) -> Result<()>,
+) -> Result<()> {
+    let mut input = Reader(row.order);
+    let mut seen = vec![0u64; row.n.div_ceil(64)];
+    for &(id, count) in &row.terms {
+        let start = input.0;
+        let mut next = 0;
+        for _ in 0..count {
+            let gap = input.len()?;
+            ensure!(gap < row.n - next, "invalid tensor position");
+            let p = next + gap;
+            let bit = 1u64 << (p % 64);
+            ensure!(seen[p / 64] & bit == 0, "duplicate tensor position");
+            seen[p / 64] |= bit;
+            visit(id, p);
+            next = p + 1;
         }
-        ensure!(input.0.is_empty(), "trailing tensor positions");
-        return Ok(possible(query, &masks, 64).then_some(ids));
+        stream(id, &start[..start.len() - input.0.len()])?;
     }
+    ensure!(input.0.is_empty(), "trailing tensor positions");
+    Ok(())
+}
 
+// Mark only stripes containing a query term. Read their fixed-width
+// directory entries directly, skipping all other terms. A match containing
+// query[a] in window w can start up to a tokens before w and end up to
+// query.len()-1-a tokens after it. Union these ranges for the rarest term.
+fn select_stripes(row: &Row<'_>, query: &[u32]) -> Result<Option<Vec<u64>>> {
     let m = 1usize << row.mode;
-    let stripes = row.n.div_ceil(WIDTH * m) * m;
-    let width = bit_width(stripes.max(1) as u128);
-    ensure!(width * row.n <= row.order.len() * 8, "truncated tensor residues");
-    let mut bags = vec![Vec::new(); stripes];
+    let size = WIDTH * m;
+    let windows = row.n.div_ceil(size);
+    let width = bit_width((windows * m).max(1) as u128);
+    let mut masks = HashMap::new();
+    let mut rare = (u32::MAX, 0usize);
+    for (i, &id) in query.iter().enumerate() {
+        let Ok(at) = row.terms.binary_search_by_key(&id, |t| t.0) else { return Ok(None) };
+        rare = rare.min((row.terms[at].1, i));
+        masks.insert(id, 0u64);
+    }
+    let a = rare.1;
+    let mut selected = vec![0u64; windows];
+    let mut anchor = vec![false; windows];
     let mut pos = 0;
     for &(id, count) in &row.terms {
-        let mut mask = 0;
+        let Some(mask) = masks.get_mut(&id) else {
+            pos += count as usize * width;
+            continue;
+        };
         for _ in 0..count {
             let s = read_bits(row.order, &mut pos, width)? as usize;
-            let bag = bags.get_mut(s).context("invalid tensor stripe")?;
-            ensure!(bag.len() < WIDTH, "overfull tensor stripe");
-            bag.push(id);
-            mask |= 1u64 << (s % m);
+            ensure!(s < windows * m, "invalid tensor stripe");
+            let bit = 1u64 << (s % m);
+            *mask |= bit;
+            selected[s / m] |= bit;
+            if id == query[a] { anchor[s / m] = true; }
         }
-        if let Some(slot) = masks.get_mut(&id) { *slot = mask; }
-    }
-    for (s, bag) in bags.iter().enumerate() {
-        let start = s / m * WIDTH * m + s % m;
-        let expected = row.n.saturating_sub(start).div_ceil(m).min(WIDTH);
-        ensure!(bag.len() == expected, "wrong tensor stripe size");
     }
     if !possible(query, &masks, m) { return Ok(None); }
-    let mut ids = vec![0; row.n];
-    for (s, mut bag) in bags.into_iter().enumerate() {
-        let start = s / m * WIDTH * m + s % m;
-        let mut ways = permutations(&bag);
-        let mut rank = read_bits(row.order, &mut pos, bit_width(ways))?;
-        ensure!(rank < ways, "invalid tensor permutation rank");
-        for j in 0..bag.len() {
-            let index = (rank * bag.len() as u128 / ways) as usize;
-            let id = bag[index];
-            rank -= remove(&mut bag, &mut ways, id);
-            ids[start + j * m] = id;
+    let before = a.div_ceil(size);
+    let after = (query.len() - 1 - a).div_ceil(size);
+    let mut end = 0;
+    for (w, &hit) in anchor.iter().enumerate() {
+        if !hit { continue; }
+        let begin = w.saturating_sub(before);
+        if begin > end { selected[end..begin].fill(0); }
+        end = (w + 1 + after).min(windows);
+    }
+    selected[end..].fill(0);
+    Ok(Some(selected))
+}
+
+// The byte format has no rank offsets. Compute all stripe widths from the
+// sorted term stream, keeping actual bags only for stripes we will unrank.
+#[derive(Clone, Default)]
+struct Stripe {
+    ways: u128,
+    last: u32,
+    len: u8,
+    run: u8,
+    bag: Vec<u32>,
+}
+
+fn walk_ranked(
+    row: &Row<'_>, selected: Option<&[u64]>,
+    mut visit: impl FnMut(usize, u32),
+) -> Result<usize> {
+    let m = 1usize << row.mode;
+    let size = WIDTH * m;
+    let stripes = row.n.div_ceil(size) * m;
+    let width = bit_width(stripes.max(1) as u128);
+    ensure!(width * row.n <= row.order.len() * 8, "truncated tensor residues");
+    let mut index = vec![Stripe::default(); stripes];
+    let mut pos = 0;
+    for &(id, count) in &row.terms {
+        for _ in 0..count {
+            let s = read_bits(row.order, &mut pos, width)? as usize;
+            let stripe = index.get_mut(s).context("invalid tensor stripe")?;
+            ensure!((stripe.len as usize) < WIDTH, "overfull tensor stripe");
+            if stripe.len == 0 { stripe.ways = 1; }
+            stripe.len += 1;
+            stripe.run = if stripe.last == id { stripe.run + 1 } else { 1 };
+            stripe.last = id;
+            stripe.ways = stripe.ways * u128::from(stripe.len) / u128::from(stripe.run);
+            if selected.is_none_or(|slices| slices[s / m] & (1u64 << (s % m)) != 0) {
+                stripe.bag.push(id);
+            }
+        }
+    }
+    let mut decoded = 0;
+    let mut window = vec![0u32; size.min(row.n)];
+    for (w, group) in index.chunks_mut(m).enumerate() {
+        let n = (row.n - w * size).min(size);
+        let mut live = 0u64;
+        for (s, stripe) in group.iter_mut().enumerate() {
+            let expected = n.saturating_sub(s).div_ceil(m);
+            ensure!(stripe.len as usize == expected, "wrong tensor stripe size");
+            if expected == 0 { continue; }
+            let mut ways = stripe.ways;
+            let mut rank = read_bits(row.order, &mut pos, bit_width(ways))?;
+            ensure!(rank < ways, "invalid tensor permutation rank");
+            if stripe.bag.is_empty() { continue; }
+            live |= 1u64 << s;
+            decoded += 1;
+            for j in 0..expected {
+                let i = (rank * stripe.bag.len() as u128 / ways) as usize;
+                let id = stripe.bag[i];
+                rank -= remove(&mut stripe.bag, &mut ways, id);
+                window[s + j * m] = id;
+            }
+        }
+        if live != 0 {
+            for (p, &id) in window[..n].iter().enumerate() {
+                if live & (1u64 << (p % m)) != 0 { visit(w * size + p, id); }
+            }
         }
     }
     ensure!(pos.div_ceil(8) == row.order.len(), "trailing tensor order");
     if pos % 8 != 0 {
         ensure!(row.order[pos / 8] >> (pos % 8) == 0, "nonzero tensor padding");
     }
-    Ok(Some(ids))
+    Ok(decoded)
 }
 
 pub(crate) fn decode(blob: &[u8], vocab: &[String]) -> Result<String> {
     let row = parse(blob)?;
-    let ids = sequence(&row, &[])?.context("missing tensor sequence")?;
+    let mut ids = vec![0; row.n];
+    if row.mode == GAP {
+        gaps(&row, |id, p| ids[p] = id, |_, _| Ok(()))?;
+    } else {
+        walk_ranked(&row, None, |p, id| ids[p] = id)?;
+    }
     surface(&ids, vocab, row.patch)
 }
 
-// Linear-time exact verification, including overlapping repeats and matches
-// that cross one or several arithmetic windows.
-fn contains(ids: &[u32], query: &[u32]) -> bool {
-    if query.is_empty() || query.len() > ids.len() { return false; }
-    let mut prefix = vec![0; query.len()];
-    let mut matched = 0;
-    for i in 1..query.len() {
-        while matched > 0 && query[i] != query[matched] { matched = prefix[matched - 1]; }
-        if query[i] == query[matched] { matched += 1; }
-        prefix[i] = matched;
+// Streaming KMP over absolute positions. A skipped stripe is a gap, never
+// an adjacency. Continuous matches may cross any number of window boundaries.
+struct Matcher<'a> {
+    query: &'a [u32],
+    prefix: Vec<usize>,
+    matched: usize,
+    next: usize,
+}
+
+impl<'a> Matcher<'a> {
+    fn new(query: &'a [u32]) -> Self {
+        let mut prefix = vec![0; query.len()];
+        let mut matched = 0;
+        for i in 1..query.len() {
+            while matched > 0 && query[i] != query[matched] { matched = prefix[matched - 1]; }
+            if query[i] == query[matched] { matched += 1; }
+            prefix[i] = matched;
+        }
+        Self { query, prefix, matched: 0, next: 0 }
     }
-    matched = 0;
-    for &id in ids {
-        while matched > 0 && id != query[matched] { matched = prefix[matched - 1]; }
-        if id == query[matched] { matched += 1; }
-        if matched == query.len() { return true; }
+
+    fn push(&mut self, p: usize, id: u32) {
+        if self.found() { return; }
+        if p != self.next { self.matched = 0; }
+        self.next = p + 1;
+        while self.matched > 0 && id != self.query[self.matched] {
+            self.matched = self.prefix[self.matched - 1];
+        }
+        if id == self.query[self.matched] { self.matched += 1; }
     }
-    false
+
+    fn found(&self) -> bool { self.matched == self.query.len() }
 }
 
 pub(crate) fn phrase(blob: &[u8], query: &[u32]) -> Result<bool> {
     let row = parse(blob)?;
     if query.is_empty() || query.len() > row.n { return Ok(false); }
-    Ok(match sequence(&row, query)? {
-        Some(ids) => contains(&ids, query),
-        None => false,
-    })
+    let mut matcher = Matcher::new(query);
+    if row.mode == GAP {
+        let wanted = query.iter().copied().collect::<std::collections::HashSet<_>>();
+        let mut streams = Vec::new();
+        let mut queue = BinaryHeap::new();
+        gaps(&row, |_, _| {}, |id, bytes| {
+            if wanted.contains(&id) {
+                let mut src = Reader(bytes);
+                queue.push(Reverse((src.len()?, streams.len())));
+                streams.push((id, src));
+            }
+            Ok(())
+        })?;
+        if streams.len() != wanted.len() { return Ok(false); }
+        while let Some(Reverse((p, index))) = queue.pop() {
+            let (id, src) = &mut streams[index];
+            matcher.push(p, *id);
+            if matcher.found() { break; }
+            if !src.0.is_empty() { queue.push(Reverse((p + 1 + src.len()?, index))); }
+        }
+    } else {
+        let Some(selected) = select_stripes(&row, query)? else { return Ok(false) };
+        walk_ranked(&row, Some(&selected), |p, id| matcher.push(p, id))?;
+    }
+    Ok(matcher.found())
 }
 
 #[cfg(test)]
@@ -538,11 +656,61 @@ mod tests {
     }
 
     #[test]
+    fn rare_anchor_limits_decoding_without_losing_boundary_hits() -> Result<()> {
+        for k in 0..=6 {
+            let size = WIDTH << k;
+            let mut ids = vec![0u32; 5 * size + 1];
+            // The unique 1 lies at the very end of window 1. Occurrences
+            // of 2 outside the anchor's range should never be unranked.
+            ids[0] = 2;
+            ids[2 * size - 1] = 1;
+            ids[2 * size] = 2;
+            ids[5 * size] = 2;
+            let text = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+            let blob = encode(&text, &ids, k)?;
+            let row = parse(&blob)?;
+            let slices = select_stripes(&row, &[1, 2])?.unwrap();
+            let decoded = walk_ranked(&row, Some(&slices), |p, id| assert_eq!(id, ids[p]))?;
+            assert_eq!(decoded, 2);
+            assert!(phrase(&blob, &[1, 2])?);
+            assert!(phrase(&blob, &[0, 0, 1, 2, 0])?);
+            assert!(phrase(&blob, &[0, 2])?); // last, partial window
+            assert!(!phrase(&blob, &[2, 1])?);
+            // A residue-compatible decoy on the far side of the boundary.
+            ids[2 * size] = 0;
+            ids[2 * size + (1usize << k)] = 2;
+            let text = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+            assert!(!phrase(&encode(&text, &ids, k)?, &[1, 2])?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_matches_and_missing_positions_are_not_concatenated() -> Result<()> {
+        let mut ids = vec![0u32; 165];
+        ids[65] = 1;
+        ids[129] = 2;
+        let text = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+        for k in 0..=GAP {
+            let blob = encode(&text, &ids, k)?;
+            // At k=0 each 64-token phrase spans three arithmetic windows,
+            // with the rare anchor near opposite ends in the two cases.
+            assert!(phrase(&blob, &ids[3..67])?);
+            assert!(phrase(&blob, &ids[63..127])?);
+            assert!(!phrase(&blob, &[1, 2])?);
+            assert!(!phrase(&blob, &[0, 1, 0, 2])?);
+            assert!(!phrase(&blob, &vec![0; 66])?);
+            assert!(phrase(&blob, &vec![0; 65])?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn residue_filter_is_only_a_necessary_condition() -> Result<()> {
         let blob = encode("a x x b", &[0, 2, 2, 1], 1)?;
         let row = parse(&blob)?;
-        assert!(sequence(&row, &[0, 0])?.is_none()); // incompatible residues
-        assert!(sequence(&row, &[0, 1])?.is_some()); // compatible but separated
+        assert!(select_stripes(&row, &[0, 0])?.is_none()); // incompatible residues
+        assert!(select_stripes(&row, &[0, 1])?.is_some()); // compatible but separated
         assert!(!phrase(&blob, &[0, 1])?);
         assert!(phrase(&blob, &[0, 2, 2, 1])?);
         let max_id = encode("x x", &[u32::MAX, u32::MAX], 6)?;

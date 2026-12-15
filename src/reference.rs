@@ -1,0 +1,190 @@
+//! Optional shared corpus statistics for a compiled, sealed supplement.
+//! Entry zero is unused. Costs scale with the largest document ID. This is
+//! a bounded offline format, not a second always-on cache.
+use crate::{matcher::{Atom,Expr},packed,tensor_score};
+use anyhow::{ensure,Context,Result};
+use rusqlite::{Connection,OptionalExtension};
+use std::collections::{BTreeMap,BTreeSet};
+
+const MAX_ID:usize=1_000_000;
+pub(crate) struct Corpus {
+    lens:Vec<u32>,
+    quality:Vec<f64>,
+    pub(crate) total:u64,
+    pub(crate) avg:f64,
+    pub(crate) terms:Vec<Term>,
+}
+
+#[derive(Default)]
+pub(crate) struct Term {
+    pub(crate) df:Option<u64>,
+    pub(crate) weights:BTreeMap<i64,u32>,
+}
+
+fn seal(mut data:Vec<u8>)->Vec<u8> {
+    data.extend_from_slice(&blake3::hash(&data).as_bytes()[..16]);
+    data
+}
+fn checked<'a>(data:&'a [u8],magic:&[u8])->Result<&'a [u8]> {
+    ensure!(data.len()>=magic.len()+16 && data.starts_with(magic),"bad reference record");
+    let (body,tag)=data.split_at(data.len()-16);
+    ensure!(&blake3::hash(body).as_bytes()[..16]==tag,"damaged reference record");
+    Ok(&body[magic.len()..])
+}
+impl Corpus {
+    fn new(lens:Vec<u32>,quality:Vec<f64>)->Result<Self> {
+        ensure!(lens.len()==quality.len() && lens[0]==0,"invalid reference columns");
+        ensure!(quality.iter().all(|v|(0.0..=1.0).contains(v)),"invalid reference quality");
+        let total=lens.iter().filter(|&&n|n>0).count() as u64;
+        ensure!(total>0,"empty reference lengths");
+        let avg=lens.iter().map(|&v|u64::from(v)).sum::<u64>() as f64/total as f64;
+        Ok(Self{lens,quality,total,avg,terms:Vec::new()})
+    }
+    pub(crate) fn build(db:&Connection,max:usize)->Result<Self> {
+        ensure!(max<=MAX_ID,"split reference-score builds at one million document IDs");
+        let lens=packed::original_lengths(db,max)?;
+        let mut quality=vec![0.0;max+1];
+        let mut query=db.prepare("SELECT id,quality FROM docs")?;
+        let mut rows=query.query([])?;
+        while let Some(row)=rows.next()? {
+            let id=row.get::<_,u32>(0)? as usize;
+            ensure!(lens.get(id).is_some_and(|&n|n>0),"missing original document");
+            quality[id]=row.get(1)?;
+        }
+        Self::new(lens,quality)
+    }
+    pub(crate) fn len(&self,id:i64)->Result<u32> {
+        self.lens.get(id as usize).copied().filter(|&v|v>0).context("invalid reference ordinal")
+    }
+    pub(crate) fn quality(&self,id:i64)->Result<f64> {
+        self.len(id)?;
+        Ok(self.quality[id as usize])
+    }
+    pub(crate) fn encode(&self)->Result<Vec<u8>> {
+        let mut bytes=Vec::new();
+        for v in &self.lens {bytes.extend_from_slice(&v.to_le_bytes());}
+        for v in &self.quality {bytes.extend_from_slice(&v.to_le_bytes());}
+        let mut out=b"RCL1".to_vec();
+        out.extend(zstd::bulk::compress(&bytes,6)?);
+        Ok(seal(out))
+    }
+    fn decode(max:usize,data:&[u8])->Result<Self> {
+        ensure!((1..=MAX_ID).contains(&max),"invalid reference universe");
+        let size=12*(max+1);
+        let raw=zstd::bulk::decompress(checked(data,b"RCL1")?,size)?;
+        ensure!(raw.len()==size,"truncated reference metadata");
+        let (a,b)=raw.split_at(4*(max+1));
+        let lens=a.chunks_exact(4).map(|p|u32::from_le_bytes(p.try_into().unwrap())).collect();
+        let quality=b.chunks_exact(8).map(|p|f64::from_le_bytes(p.try_into().unwrap())).collect();
+        Self::new(lens,quality)
+    }
+    pub(crate) fn encode_term(&self,df:u64,hits:&[(u32,f64)])->Result<Vec<u8>> {
+        ensure!(df<=self.total && hits.len()<=256 && hits.len() as u64<=df,"invalid full DF");
+        let mut data=b"RTF1".to_vec();
+        data.extend_from_slice(&(df as u32).to_le_bytes());
+        data.extend_from_slice(&(hits.len() as u16).to_le_bytes());
+        tensor_score::pack_ids(self.lens.len()-1,hits,&mut data);
+        let idf=packed::inverse_frequency(self.total,df);
+        for &(doc,score) in hits {
+            // Recover fifths of a weighted occurrence. The result is only
+            // admitted if it reproduces the teacher's floating score exactly.
+            let norm=1.2*(0.25+0.75*self.len(i64::from(doc)+1)? as f64/self.avg);
+            let mut tf=(5.0*score*norm/(2.2*idf-score)).round() as u32;
+            ensure!(tf>0 && packed::saturation(tf,norm)*idf==score,"inexact teacher frequency");
+            while tf>=128 {data.push((tf as u8)|128); tf>>=7;}
+            data.push(tf as u8);
+        }
+        Ok(seal(data))
+    }
+    fn term(&self,data:&[u8])->Result<Term> {
+        let src=checked(data,b"RTF1")?;
+        ensure!(src.len()>=6,"short reference list");
+        let df=u32::from_le_bytes(src[..4].try_into()?) as u64;
+        let count=u16::from_le_bytes(src[4..6].try_into()?) as usize;
+        ensure!(df<=self.total && count<=256 && count as u64<=df,"bad reference counts");
+        let mut input=&src[6..];
+        let ids=tensor_score::unpack_ids(self.lens.len()-1,count,&mut input)?;
+        let mut weights=BTreeMap::new();
+        for doc in ids {
+            let id=i64::from(doc)+1;
+            self.len(id)?;
+            let (mut value,mut shift)=(0u64,0);
+            loop {
+                ensure!(shift<=28 && !input.is_empty(),"bad reference integer");
+                let x=input[0];
+                input=&input[1..];
+                value|=u64::from(x&127)<<shift;
+                if x<128 {break}
+                shift+=7;
+            }
+            ensure!(value>0 && weights.insert(id,u32::try_from(value)?).is_none(),"bad reference entry");
+        }
+        ensure!(input.is_empty(),"trailing reference data");
+        Ok(Term{df:Some(df),weights})
+    }
+}
+
+// Membership changes only for the same plain OR queries supported by the
+// ordinary supplement. All other plans must still pass their own matcher.
+pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,positive:bool)->Result<Option<Corpus>> {
+    if std::env::var("SIFT_CHAMPIONS").as_deref()!=Ok("1") ||
+       !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_champions'")?.exists([])? {
+        return Ok(None)
+    }
+    let mut stmt=db.prepare_cached(
+        "SELECT c.universe,c.payload FROM packed_champions c JOIN sift_mutation m
+            ON m.id=1 AND m.visible=c.generation WHERE c.term=?")?;
+    let mut fetch=|key:&str|->Result<Option<(u32,Vec<u8>)>> {
+        Ok(stmt.query_row([key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
+    };
+    let Some((max,blob))=fetch("")? else {return Ok(None)};
+    let mut model=Corpus::decode(max as usize,&blob)?;
+    let expandable=positive && match expr {
+        Expr::Atom(0)=>atoms.len()==1,
+        Expr::Or(nodes)=>nodes.len()==atoms.len() && nodes.iter().enumerate()
+            .all(|(i,x)|matches!(x,Expr::Atom(j) if *j==i)),
+        _=>false,
+    };
+    let mut unique=BTreeSet::new();
+    let mut complete=expandable && atoms.len()<=16;
+    for atom in atoms {
+        let mut t=Term::default();
+        if atom.terms.len()==1 && atom.field.is_none() && !atom.prefix {
+            let word=&atom.terms[0];
+            complete &= unique.insert(word);
+            if let Some((n,bytes))=fetch(word)? {
+                ensure!(n==max,"inconsistent reference corpus");
+                t=model.term(&bytes)?;
+            }
+        }
+        complete &= t.df.is_some();
+        model.terms.push(t);
+    }
+    if !complete {
+        for t in &mut model.terms { t.weights.clear(); }
+    }
+    Ok(Some(model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn original_weights_and_sparse_ordinals()->Result<()> {
+        let m=Corpus::new(vec![0,15,0,600,20000],vec![0.0,0.3,0.0,0.7,1.0])?;
+        let blob=m.encode()?;
+        let copy=Corpus::decode(4,&blob)?;
+        assert_eq!(copy.quality(3)?,0.7);
+        let hits=[(0,5),(2,232),(3,4500)].map(|(d,tf)|{
+            let norm=1.2*(0.25+0.75*m.lens[d as usize+1] as f64/m.avg);
+            (d,packed::saturation(tf,norm)*packed::inverse_frequency(3,3))
+        });
+        let mut bytes=m.encode_term(3,&hits)?;
+        let term=copy.term(&bytes)?;
+        assert_eq!(term.weights[&4],4500);
+        assert!(copy.len(2).is_err());
+        bytes[7]^=1;
+        assert!(copy.term(&bytes).is_err());
+        Ok(())
+    }
+}

@@ -120,13 +120,14 @@ def trial(root, binary):
             row.update(survival(call, full["lexical"], hits[name]["lexical"]))
         runs[name] = row
     # Select solely by corpus DF. The compiler has no query or judgment file.
-    for name in ("impact512","improved"):
+    for name,reference in (("impact512",False),("improved",False),("impact512",True),("improved",True)):
         store=stores[name]
         env=ENV | {"SIFT_CHAMPIONS":"1"}
         def call(*args):
             return json.loads(subprocess.check_output([binary,"--dir",store,*args],
                                                       env=env,timeout=480))
-        compiled=call("champions",stores["full"],"--terms","4096","--keep","32")
+        opts=["--reference-scores"] if reference else []
+        compiled=call("champions",stores["full"],"--terms","4096","--keep","32",*opts)
         assert call("check")["integrity"]=="ok"
         info=compare["inspect"](store,call("stats"))
         if info["docs_sha256"]!=DOCS_SHA256:
@@ -139,7 +140,7 @@ def trial(root, binary):
         row.update(compiler=compiled,
                    overlap={k:overlap(hits["full"][k],v) for k,v in actual.items()},
                    **survival(call,hits["full"]["lexical"],actual["lexical"]))
-        runs[name+"-champions"]=row
+        runs[name+("-reference" if reference else "-champions")]=row
     print("WEB13_VERIFIED",json.dumps(runs,separators=(",",":")),flush=True)
     # Refuse to re-index incomplete excerpts as complete originals.
     snap=root/"tensor"

@@ -53,7 +53,7 @@ fn group(n: usize, left: usize) -> (usize, u128, usize) {
     (count, ways, bytes)
 }
 
-fn pack_ids(n: usize, mut hits: &[Hit], out: &mut Vec<u8>) {
+pub(crate) fn pack_ids(n: usize, mut hits: &[Hit], out: &mut Vec<u8>) {
     while !hits.is_empty() {
         let (count, _, bytes) = group(n, hits.len());
         let mut rank = 0u128;
@@ -66,7 +66,7 @@ fn pack_ids(n: usize, mut hits: &[Hit], out: &mut Vec<u8>) {
     }
 }
 
-fn unpack_ids(n: usize, mut left: usize, src: &mut &[u8]) -> Result<Vec<u32>> {
+pub(crate) fn unpack_ids(n: usize, mut left: usize, src: &mut &[u8]) -> Result<Vec<u32>> {
     let mut ids = Vec::new();
     while left != 0 {
         let (count, ways, bytes) = group(n, left);

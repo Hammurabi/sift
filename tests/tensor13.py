@@ -109,6 +109,65 @@ def test(root,exe):
     assert removed not in [r['url'] for r in call('compact','search','alpha','--lexical',extra=use)['results']]
     call('compact','champions',root/'full',fail=True)
     assert call('compact','check')['integrity']=='ok'
+    # Real CLI and model files. The rare, late single-letter term costs
+    # more per gain than any mixed alphanumeric token, so it is dropped.
+    def train(name,*args):
+        tool=Path(__file__).resolve().parents[1]/'tools'/name
+        p=subprocess.run([sys.executable,'-I',tool,*args],env=env,capture_output=True,timeout=150)
+        assert p.returncode==0,(name,p.stderr)
+        return json.loads(p.stdout)
+
+    vec=[1.0 if i%3==0 else -1.0 for i in range(128)]
+    pages=[dict(url=f'https://fixture.example/doc{i}',title=f'Case {i}',
+                text=f'archive disk{i} '+('red ' if i%2 else 'blue ')+
+                    ' '.join(f'v{j}' for j in range(100))+(' z' if i<4 else ''),
+                embedding=vec) for i in range(32)]
+    def emit(file,items):
+        file.write_text(''.join(json.dumps(item)+'\n' for item in items),encoding='utf8')
+    emit(source,pages)
+    call('teacher','import',source,'--tier','full')
+    call('teacher','pack')
+    call('student','--impact','--premium-percent','0','import',source,
+         extra={'SIFT_IMPACT_EXACT':'1','SIFT_IMPACT_POSTINGS_BYTES':'32'})
+    call('student','pack')
+    def urls(store,query,flags=None):
+        return [r['url'] for r in call(store,'search',query,'--lexical',extra=flags)['results']]
+    expected=urls('teacher','z')
+    assert len(expected)==4 and not urls('student','z')
+    call('student','champions',root/'teacher','--terms','256')
+    assert urls('student','z',use)==expected
+    for q in ['z OR z','z site:fixture.example','"z"','z -red','z AND archive']:
+        assert urls('student',q,use)==urls('student',q),q
+    result=call('student','champions',root/'teacher','--terms','256','--reference-scores')
+    assert result['reference_scores'] and urls('student','z',use)==expected
+    for q in ['intitle:case','inurl:fixture','archive','red OR blue']:
+        assert urls('student',q,use)==urls('teacher',q),q
+    emit(source,[pages[0]|{'title':'Updated title'},*pages[1:]])
+    call('mismatch','import',source,'--tier','full')
+    call('mismatch','pack')
+    call('student','champions',root/'mismatch',fail=True)
+    assert urls('student','z',use)==expected
+    emit(source,pages)
+    training,holdout=root/'train.txt',root/'test.txt'
+    training.write_text('red\narchive\n',encoding='utf8')
+    holdout.write_text('blue\n',encoding='utf8')
+    utility=root/'utility.json'
+    stats=train('impact13.py','--documents',source,'--train-queries',training,'--holdout',holdout,
+                '--mean-bytes','96','--out',utility)
+    assert stats['documents']==len(pages)
+    call('learner','--impact','--target-page-bytes','256','import',source,
+         extra={'SIFT_IMPACT_UTILITY':str(utility)})
+    call('learner','pack')
+    emit(training,[{'q':q,'vector':vec} for q in ('archive','red')])
+    emit(holdout,[{'q':'blue','vector':vec,'grades':{pages[0]['url']:3}}])
+    model=root/'confidence.json'
+    report=train('confidence13.py',exe,'--dir',root/'learner','--teacher',root/'teacher',
+                 '--training',training,'--holdout',holdout,'--output',model)
+    assert report['supervised_hits']>0 and report['scores']['fitted']['graded_ndcg10']['queries']==1
+    reply=call('learner','search','blue','--vector',json.dumps(vec),
+               extra={'SIFT_FUSION':'confidence','SIFT_CONFIDENCE_MODEL':str(model)})
+    assert reply['confidence']['fitted'] and reply['semantic']
+    assert all('confidence_features' not in row for row in reply['results'])
     print('Independent rankings, phrase order, Unicode, snapshot corruption, CLI and full store passed.')
 
 

@@ -84,6 +84,9 @@ enum Action {
         terms: usize,
         #[arg(long, default_value_t=32)]
         keep: usize,
+        /// Share full document norms, quality, selected DFs and weighted term counts.
+        #[arg(long)]
+        reference_scores: bool,
     },
     /// Create a store or set its persistent budget.
     Init {
@@ -375,8 +378,8 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
-        Action::Champions { source, terms, keep } =>
-            sift::champions::build(&mut store, &source, terms, keep),
+        Action::Champions { source, terms, keep, reference_scores } =>
+            sift::champions::build(&mut store, &source, terms, keep, reference_scores),
         Action::Pack => store.pack(),
         Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {

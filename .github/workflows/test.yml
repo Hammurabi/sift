@@ -30,6 +30,8 @@ jobs:
         run: |
           python -I tests/tensor13.py ${{ matrix.binary }}
           python -I tools/confidence13.py --self-test
+          python -I tools/allocate13.py --self-test
+          python -I tools/postings13.py --self-test
       - name: Verify schema, cache and mapped lookup parity
         run: python -I tests/release11.py ${{ matrix.binary }}
       - name: Check compressed lexical priorities and hybrid retrieval

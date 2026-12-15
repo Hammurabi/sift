@@ -38,7 +38,7 @@ fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
     Ok((*digest.finalize().as_bytes(),n,max))
 }
 
-pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Value> {
+pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_scores:bool)->Result<Value> {
     ensure!((1..=16_384).contains(&terms) && (1..=256).contains(&keep),
             "terms must be 1..16384 and keep must be 1..256");
     ensure!(target.dir!=source.canonicalize()?,"provide a separate reference store");
@@ -77,11 +77,22 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Valu
     let gen:i64=tx.query_row("SELECT visible FROM sift_mutation WHERE id=1",[],|row|row.get(0))?;
     {
         let mut insert=tx.prepare("INSERT INTO packed_champions VALUES(?1,?2,?3,?4)")?;
-        for (term,_) in &words {
+        let model=if reference_scores {
+            let model=crate::reference::Corpus::build(&reader,universe)?;
+            ensure!(model.total as usize==n,"reference length count mismatch");
+            let blob=model.encode()?;
+            payload+=blob.len();
+            insert.execute(params!["",universe as i64,gen,blob])?;
+            Some(model)
+        } else {None};
+        for (term,df) in &words {
             let atom=Atom{terms:vec![term.clone()],field:None,prefix:false};
             let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],keep)?;
             let list=hits.iter().map(|&(id,v)|((id-1) as u32,v)).collect::<Vec<_>>();
-            let blob=tensor_score::encode(universe,&list,keep)?;
+            let blob=match &model {
+                Some(m)=>m.encode_term(*df,&list)?,
+                None=>tensor_score::encode(universe,&list,keep)?,
+            };
             entries+=list.len();
             payload+=blob.len();
             insert.execute(params![term,universe as i64,gen,blob])?;
@@ -91,7 +102,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Valu
     ensure!(used<=budget*9/10,"champions exceed the storage reserve");
     tx.commit()?;
     Ok(json!({"documents":n,"terms":words.len(),"postings":entries,"payload_bytes":payload,
-        "database_used_bytes":used,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
+        "database_used_bytes":used,"reference_scores":reference_scores,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
 }
 
 type Hits=Vec<(i64,f64)>;

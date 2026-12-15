@@ -862,13 +862,13 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Rou
 }
 
 #[inline]
-fn inverse_frequency(total:u64, n:u64)->f64 {
+pub(crate) fn inverse_frequency(total:u64, n:u64)->f64 {
     let x=((total.saturating_sub(n) as f64+0.5)/(n as f64+0.5)).ln();
     if x<=0.0 {1e-6} else {x}
 }
 
 #[inline]
-fn saturation(weight:u32,penalty:f64)->f64 {
+pub(crate) fn saturation(weight:u32,penalty:f64)->f64 {
     let tf=weight as f64/5.0;
     (tf*2.2)/(tf+penalty)
 }
@@ -1527,4 +1527,57 @@ mod tests {
         assert!(!active(&store.db)?);
         Ok(())
     }
+}
+
+pub(crate) fn original_lengths(db:&Connection,max:usize)->Result<Vec<u32>> {
+    let mut out=vec![0;max+1];
+    visit_maps(db,|_,m|{
+        for (id,len) in m.ids.into_iter().zip(m.lengths) {
+            if len==0 {continue}
+            let slot=out.get_mut(usize::try_from(id)?).context("missing original ID")?;
+            ensure!(*slot==0,"duplicate original ID");
+            *slot=len;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+// The compact posting lists provide eligibility. For simple positive terms
+// the compiled reference can also supply previously pruned candidates.
+// Apply original document norms before selecting the candidate window.
+pub(crate) fn frozen_scores(db:&Connection,atoms:&[Atom],expr:&Expr,limit:usize,
+                            model:&crate::reference::Corpus)->Result<Vec<(i64,f64)>> {
+    let _immutable=crate::segments::open(db)?;
+    let routes=routing::Routes::new(db,atoms)?;
+    let mut candidates=BTreeMap::<i64,Vec<(usize,u32)>>::new();
+    let (count,_,df)=visit_matches(db,atoms,expr,&routes,None,|e| {
+        candidates.insert(e.id,e.freq);
+        Ok(())
+    })?;
+    ensure!(count==model.total && df.len()==model.terms.len(),"stale corpus statistics");
+    let mut idf=Vec::new();
+    for (index,t) in model.terms.iter().enumerate() {
+        idf.push(inverse_frequency(count,t.df.unwrap_or(df[index])));
+        for (&doc,&weight) in &t.weights {
+            let row=candidates.entry(doc).or_default();
+            if let Some((_,tf))=row.iter_mut().find(|e|e.0==index) {
+                *tf=weight;
+            } else {
+                row.push((index,weight));
+                row.sort_unstable_by_key(|e|e.0);
+            }
+        }
+    }
+    let mut heap=BinaryHeap::<Ranked>::with_capacity(limit);
+    for (id,row) in candidates {
+        let norm=1.2*(0.25+0.75*model.len(id)? as f64/model.avg);
+        let value=row.iter().map(|&(i,w)|idf[i]*saturation(w,norm)).sum();
+        let candidate=Ranked(id,value);
+        if heap.len()<limit {heap.push(candidate);}
+        else if heap.peek().is_some_and(|x|candidate<*x) {
+            *heap.peek_mut().unwrap()=candidate;
+        }
+    }
+    Ok(heap.into_sorted_vec().into_iter().map(|Ranked(id,value)|(id,value)).collect())
 }

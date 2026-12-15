@@ -521,7 +521,11 @@ fn candidates(
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
         let atoms = plan.atoms()?;
-        let supplementary = if plan.filters.is_empty() && !plan.recent
+        let plain = !plan.has_exclusions && plan.literals.iter().all(|l| !l.quoted);
+        let reference = if plan.filters.is_empty() && !plan.recent && vector.is_none() && end != usize::MAX {
+            crate::reference::load(db, &atoms, expr, plain)?
+        } else { None };
+        let supplementary = if reference.is_none() && plan.filters.is_empty() && !plan.recent
             && !plan.has_exclusions && plan.literals.iter().all(|l| !l.quoted)
             && vector.is_none() && end != usize::MAX {
             crate::champions::lookup(db, &atoms, expr)?
@@ -529,8 +533,11 @@ fn candidates(
         let bound = if vector.is_none() && !plan.recent && supplementary.is_none() {
             end.min(window)
         } else { 0 };
-        let hits = packed::search_bounded(db, &atoms, expr, &plan.filters, &plan.args,
-            window, bound)?;
+        let hits = if let Some(model)=&reference {
+            packed::frozen_scores(db, &atoms, expr, window, model)?
+        } else {
+            packed::search_bounded(db, &atoms, expr, &plan.filters, &plan.args, window, bound)?
+        };
         let hits = match supplementary {
             Some(extra) => crate::champions::merge(hits,extra,window),
             None => hits,
@@ -539,11 +546,13 @@ fn candidates(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;
         let mut read = |index: usize, id: i64, bm25: f64| -> Result<Candidate> {
-            Ok(meta.query_row([id], |row| lexical_metadata(row, index, id, bm25))?)
+            let mut item=meta.query_row([id], |row| lexical_metadata(row, index, id, bm25))?;
+            if let Some(model)=&reference { item.quality=model.quality(id)?; }
+            Ok(item)
         };
         // Fusion can revive any lexical hit, including an otherwise
         // uncompetitive one. Keep the entire vector path exhaustive.
-        if vector.is_none() && !plan.recent && own_snapshot && hits.len() > end {
+        if reference.is_none() && vector.is_none() && !plan.recent && own_snapshot && hits.len() > end {
             if let Some(selected) = bounds::select(db, &hits, end, &mut read)? {
                 return Ok((selected, hits.len(), None));
             }
