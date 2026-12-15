@@ -274,10 +274,28 @@ struct Budget {
     suggest_refresh: bool,
 }
 
+// Version 5 retires published pages from docs. Never verify against the
+// unpublished SQL tail or interpret an unsupported query as a negative.
+fn evidence_search(db: &Connection, reader: Option<&crate::live::Reader>, s: &Search) -> Result<Value> {
+    let Some(reader) = reader else { return query::search(db, s); };
+    let page = reader.lookup(db, s)?.context("exact snapshot reader is unavailable")?;
+    ensure!(page["partial"] == false && page["phrase_exact"] == true,
+            "unsupported evidence query on the exact lexical snapshot");
+    Ok(page)
+}
+
+#[cfg(test)]
+fn context(db: &Connection, input: Value, s: Search, multi: bool) -> Result<Value> {
+    context_with_reader(db, input, s, multi, None)
+}
+
 // Collapse across queries by body identity, without comparing raw BM25
 // magnitudes. Preserve the exact spans from the first matching query.
-fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<Value> {
+fn context_with_reader(db: &Connection, input: Value, mut s: Search, multi: bool,
+                       reader: Option<&crate::live::Reader>) -> Result<Value> {
     let budget: Budget = serde_json::from_value(input)?;
+    ensure!(reader.is_none() || !budget.optimize,
+            "optimized context is unsupported on the exact lexical snapshot");
     let cap = budget.max_tokens.unwrap_or(1024);
     let count = budget.max_sources.unwrap_or(8);
     ensure!((1..=16384).contains(&cap) && (1..=20).contains(&count),
@@ -306,7 +324,7 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
     let mut warnings = BTreeSet::new();
     for (i, q) in queries.iter().enumerate() {
         s.q.clone_from(q);
-        let mut page = query::search(db, &s)?;
+        let mut page = evidence_search(db, reader, &s)?;
         if let Some(messages) = page["warnings"].as_array() {
             warnings.extend(messages.iter().filter_map(Value::as_str).map(str::to_owned));
         }
@@ -351,9 +369,12 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
         let mut stmt = tx.prepare_cached("SELECT 1 FROM docs WHERE id=?")?;
         let mut stale = Vec::new();
         for (digest, item) in &pool {
-            if !stmt.exists([item.hit["id"].as_i64().context("missing document id")?])? {
-                stale.push(digest.clone());
-            }
+            let id = item.hit["id"].as_i64().context("missing document id")?;
+            let present = if reader.is_some() {
+                let url = item.hit["url"].as_str().context("missing document URL")?;
+                crate::draft_keys::url(&tx, url)?.is_some_and(|(current, _)| current == id)
+            } else { stmt.exists([id])? };
+            if !present { stale.push(digest.clone()); }
         }
         for key in stale { pool.remove(&key); }
     }
@@ -407,18 +428,23 @@ pub(super) fn post(
     ensure!(input.is_object(), "expected a JSON object");
     if path == "/api/batch" { return batch(db, cache, bypass, input); }
     let mut s: Search = serde_json::from_value(input.clone())?;
+    let reader = if matches!(path, "/api/context" | "/api/research" | "/api/verify")
+        && crate::draft19::exact(db)? {
+        Some(cache.atlas.as_ref().context("exact snapshot reader is unavailable")?)
+    } else { None };
     match path {
         "/api/similar" => similar(db, input, s),
-        "/api/context" | "/api/research" => context(db, input, s, path == "/api/research"),
+        "/api/context" | "/api/research" =>
+            context_with_reader(db, input, s, path == "/api/research", reader),
         "/api/verify" => {
             ensure!(!s.q.trim().is_empty() && s.limit <= 20 && s.vector.is_none(),
                 "verify needs q, limit <= 20 and no query vector");
             s.evidence_only = true;
-            let matches = query::search(db, &s)?;
+            let matches = evidence_search(db, reader, &s)?;
             let comparison = if let Some(counter) = input.get("counter_query") {
                 s.q = counter.as_str().context("expected comparison query")?.to_owned();
                 ensure!(!s.q.trim().is_empty(), "empty comparison query");
-                Some(query::search(db, &s)?)
+                Some(evidence_search(db, reader, &s)?)
             } else { None };
             Ok(json!({"matches":matches,"comparison":comparison,"mode":"textual_evidence_only"}))
         }

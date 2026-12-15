@@ -134,6 +134,18 @@ def audit(base, cases, snapshot):
             results[q] = actual
         strict = query(get, '"bristlecone saplings"', snapshot, strict=True)
         require(strict == [ORIGIN + "strict"], ("early literal evidence", strict))
+        if snapshot:
+            q = '"bristlecone saplings"'
+            counter = '"solar wind tunnel"'
+            verify = get("/api/verify", post=dict(q=q, counter_query=counter, lexical=True))
+            require([h["url"] for h in verify["matches"]["results"]] == strict and
+                    not verify["comparison"]["results"], "verification bypassed exact snapshots")
+            for endpoint, body in (("context", dict(q=q)), ("research", dict(queries=[q, counter]))):
+                page = get("/api/" + endpoint, post=dict(**body, lexical=True))
+                require([s["url"] for s in page["sources"]] == strict,
+                        ("missing published evidence", endpoint, page))
+            require(not query(get, quoted(TAIL), snapshot, strict=True),
+                    "a position outside the retained passage cannot prove a literal quote")
     return results
 
 
@@ -179,6 +191,9 @@ def exercise(binary, root, faults=False):
     source = root / "source.wet"
     source.write_bytes(b"".join(data))
     wet = ("--staged", "import", source, "--format", "wet")
+    lossy = base(root / "legacy")
+    command(lossy, *FLAGS[:2], "init")
+    command(lossy, *FLAGS, "search", "--lexical", "zircon", fail=True)
     command(base(snapshot), *FLAGS, "init")
     for store, flags, options in ((full, (), ()), (snapshot, FLAGS, ("--publish-pages", str(WINDOW)))):
         row = command(base(store), *flags, *wet, *options)
@@ -234,7 +249,7 @@ def exercise(binary, root, faults=False):
     injected = interrupted(base(snapshot), snapshot, root) if faults else []
     return dict(binary_sha256=sha256(binary.read_bytes()).hexdigest(), pages=count, injected=injected,
                 initial_windows=windows, false_candidates=MISSES, queries_per_pass=len(cases),
-                passes=2, recrawl=True, withdrawal=True, compaction=True, corruption_refused=True)
+                passes=2, strict_tail_refused=True, evidence_endpoints=3, recrawl=True, withdrawal=True, compaction=True, corruption_refused=True)
 
 
 if __name__ == "__main__":

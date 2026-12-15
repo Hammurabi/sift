@@ -158,6 +158,13 @@ def resident(pid):
     return int(re.search(r"^VmHWM:\s+(\d+)", stat, re.M)[1])
 
 
+def ready(get, n):
+    reader = g.ready(get, n)["atlas_reader"]
+    require(reader.get("disk") and reader.get("exact_phrases"), "exact reader was not reopened")
+    return {k: reader.get(k) for k in ("disk", "exact_phrases", "segments", "grammar_segments",
+                                       "resident_bytes_estimate", "over_limit")}
+
+
 def audit(root, engines, result, old, probes, save):
     n = result["target"]
     for name in engines:
@@ -178,7 +185,7 @@ def audit(root, engines, result, old, probes, save):
             current = name == "current"
             with g.serve(engines[name], root/name, current) as (get, process):
                 if current:
-                    g.ready(get, n)
+                    result["sizes"][name]["reader"] = ready(get, n)
                 for mode in (*GROUPS, *(f"words_{i}" for i in LONG)):
                     target = result["audit" if mode in GROUPS else "long_phrases"]
                     queries = samples[mode]
@@ -204,6 +211,8 @@ def audit(root, engines, result, old, probes, save):
                         require(profile["atlas_queries"] == len(queries), "candidate fallback")
                         agreement = g.overlap(reference[mode], hits)
                         agreement["nonempty_reference_lists"] = sum(map(bool, reference[mode]))
+                        agreement["identical_nonempty_lists"] = sum(bool(a) and a == b
+                            for a, b in zip(reference[mode], hits, strict=True))
                         require(agreement["baseline_hits"] > 0, "empty reference group")
                         target[mode].update(current=profile, agreement=agreement)
                         print("Verified", n, mode, agreement["identical_lists"], "/", len(queries), flush=True)
@@ -239,7 +248,7 @@ def updates(root, candidate, probes, n):
         patch.write_text(json.dumps(dict(url=url, timestamp=ts+1, title="Iridescent morning",
             text="Luminous aurora and zircolumina light the northern sky.", quality=.9, lang="en")) + "\n")
         with g.serve(candidate, store, True) as (get, _):
-            g.ready(get, n)
+            ready(get, n)
             require(not search(get, marker)["results"], "marker existed before edit")
             query = next(q for q in probes if (rows := search(get, q)["results"])
                          and all(item["url"] != url for item in rows))
@@ -269,7 +278,7 @@ def updates(root, candidate, probes, n):
                         time.sleep(.025)
                     row, metrics = job.result()
                     report[stage + "_refresh"] = metrics
-                    g.ready(get, n if stage == "edit" else n-1)
+                    ready(get, n if stage == "edit" else n-1)
                     report[stage + "_visible_s"] = time.monotonic()-start
                     report["peak_bytes"] = max(report["peak_bytes"], row["publication_peak_bytes"])
                     for q in (marker, phrase):

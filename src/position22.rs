@@ -16,8 +16,8 @@ const OFFSET: u32 = (1 << FIELD) - 1;
 const STRIDE: usize = 64;
 const END: u32 = u32::MAX;
 const MAX_DOCS: usize = 1 << 16;
-const MAX_TOKENS: usize = 40_000_000;
-const MAX_WORDS: usize = 2_000_000;
+pub(super) const MAX_TOKENS: usize = 1 << 24;
+pub(super) const MAX_WORDS: usize = 2_000_000;
 type List = Vec<(u32, Vec<u32>)>;
 type Lexicon = Vec<(String, Vec<u8>)>;
 
@@ -31,7 +31,7 @@ fn direct(raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn build_count(docs: &[Doc], bodies: &[String]) -> Result<(Lexicon, Vec<u32>)> {
+pub(super) fn build_count(docs: &[Doc], bodies: &[impl AsRef<str>]) -> Result<(Lexicon, Vec<u32>)> {
     ensure!((1..=MAX_DOCS).contains(&docs.len()) && docs.len()==bodies.len(),
             "invalid positional input extent");
     let mut chains = HashMap::<String, (u32, u32)>::new();
@@ -41,7 +41,7 @@ pub(super) fn build_count(docs: &[Doc], bodies: &[String]) -> Result<(Lexicon, V
     let mut hints = Vec::<u16>::new();
     for (doc, (d, body)) in docs.iter().zip(bodies).enumerate() {
         let mut fields = [0u32; 3];
-        for (f, text) in [body, &d.title, &d.url].into_iter().enumerate() {
+        for (f, text) in [body.as_ref(), d.title.as_str(), d.url.as_str()].into_iter().enumerate() {
             fields[f] = next.len() as u32;
             let words = tokenize::stream_words(text)?;
             ensure!(words.len() <= MAX_TOKENS - next.len(), "split large positional tape");

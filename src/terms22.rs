@@ -52,7 +52,7 @@ impl<'a> Input<'a> {
 
 // File::try_clone shares a cursor with the parent on Unix. Use explicit
 // offsets so overlapping search and verification cannot move each other.
-fn read(file: &File, offset: u64, n: usize) -> Result<Vec<u8>> {
+pub(super) fn read(file: &File, offset: u64, n: usize) -> Result<Vec<u8>> {
     ensure!(n <= MAX_POSTING, "oversized positional read");
     let mut buffer = vec![0; n];
     #[cfg(unix)]
@@ -233,6 +233,8 @@ impl Index {
         blocks.shrink_to_fit();
         Ok(Self { blocks, count })
     }
+
+    pub(super) fn count(&self) -> usize { self.count }
 
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>() + self.blocks.capacity()*size_of::<Block>()

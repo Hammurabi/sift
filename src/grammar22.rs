@@ -23,7 +23,7 @@ const LINK: &[u8] = &[3, 255, 255];
 const DEPTH: usize = 5;
 const WIDTH: usize = 1 << DEPTH;
 const MAX_RULES: usize = (1 << 16) / WIDTH;
-const MAX_SHARED: usize = 128 << 10;
+const MAX_SHARED: usize = 512 << 10;
 const MAX_CELLS: usize = 8 << 20;
 const MIN_SITES: usize = 12;
 

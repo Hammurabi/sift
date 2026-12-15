@@ -8,7 +8,6 @@ use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap,BTreeSet};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path,PathBuf};
 use std::sync::Arc;
 
@@ -95,7 +94,7 @@ pub(crate) fn encode(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64
         docs.push(Doc{url:d.url.clone(),title:d.title.clone(),lang:d.lang.clone(),
             tier:tier.to_owned(),timestamp:d.timestamp,quality:d.quality,seo,pagerank,
             digest,display:text.to_owned(),..Doc::default()});
-        bodies.push(d.text.clone());
+        bodies.push(d.text.as_str());
     }
     let (rows,lens)=position::build_count(&docs,&bodies)?;
     drop(bodies);
@@ -142,15 +141,25 @@ impl Disk {
         ensure!(len>TAG.len() && len<=MAX_FILE,"invalid exact file length");
         // Validate the full immutable file on activation against the
         // committed manifest. Individual reads also check their block tags.
-        let mut bytes=Vec::with_capacity(len);
-        (&file).take(len as u64).read_to_end(&mut bytes)?;
-        ensure!(bytes.len()==len && bytes.starts_with(TAG),"invalid exact snapshot");
         if let Some(expected)=tag {
-            ensure!(blake3::hash(&bytes).to_hex().as_str()==expected,"exact snapshot integrity mismatch");
+            let mut hash=blake3::Hasher::new();
+            let size=std::io::copy(&mut &file,&mut hash)?;
+            ensure!(size==len as u64 && hash.finalize().to_hex().as_str()==expected,
+                "exact snapshot integrity mismatch");
         }
-        let mut input=Input(&bytes[TAG.len()..]);
-        let raw=input.frame()?;
-        ensure!(raw.len()<=MAX_CHUNK,"oversized exact header");
+        // Two at-most-five-byte varints introduce the compressed header.
+        // Use the same handle for verification and subsequent offset reads.
+        let prefix=terms::read(&file,0,TAG.len()+10)?;
+        ensure!(prefix.starts_with(TAG),"invalid exact snapshot");
+        let mut input=Input(&prefix[TAG.len()..]);
+        let size=input.num(MAX_CHUNK)?;
+        let stored=input.num(MAX_CHUNK)?;
+        let begin=prefix.len()-input.0.len();
+        let compressed=terms::read(&file,begin as u64,stored)?;
+        let raw=super::doc20::inflate(&compressed,size)?;
+        ensure!(raw.len()==size,"invalid exact header");
+        let mut cursor=begin+stored;
+        ensure!(cursor<=len,"truncated exact header");
         let mut header=Input(&raw);
         ensure!(header.num(MAX_ROWS)?==ids.len(),"wrong exact row count");
         let mut lens=Vec::with_capacity(ids.len());
@@ -169,11 +178,12 @@ impl Disk {
         for _ in 0..ids.len().div_ceil(GROUP) {
             let size=header.num(MAX_CHUNK)?;
             ensure!(size>0,"empty exact display");
-            groups.push(((len-input.0.len()) as u64,size,header.take(16)?.try_into()?));
-            input.take(size)?;
+            ensure!(size<=len-cursor,"truncated exact display");
+            groups.push((cursor as u64,size,header.take(16)?.try_into()?));
+            cursor+=size;
         }
         header.done()?;
-        let index=terms::Index::open(&file,(len-input.0.len()) as u64,input.0.len())?;
+        let index=terms::Index::open(&file,cursor as u64,len-cursor)?;
         Ok(Self{file,ids,lens,signals,index,shared,grammar:!data.is_empty(),groups,tokens})
     }
     pub(crate) fn draft_ids(&self)->&[i64] {&self.ids}
@@ -247,6 +257,22 @@ pub(crate) fn identity(path:&Path,ids:Vec<i64>)->Result<Vec<(i64,String,[u8;32],
         }
     }
     Ok(rows)
+}
+
+// Keep the full input under the same token and vocabulary bounds as
+// an initial capture. Read just the header and sparse directory here.
+// The publisher verifies each selected manifest hash before merging.
+pub(crate) fn merge_prefix(root:&Path,runs:&[(String,Vec<i64>)])->Result<usize> {
+    let (mut tokens,mut words)=(0u64,0usize);
+    for (i,(name,ids)) in runs.iter().enumerate() {
+        let disk=Disk::open(&root.join(name),ids.clone(),None)?;
+        tokens+=disk.tokens;
+        words+=disk.index.count();
+        if tokens>position::MAX_TOKENS as u64 || words>position::MAX_WORDS {
+            return Ok(i.max(1));
+        }
+    }
+    Ok(runs.len())
 }
 
 pub(crate) fn merge(parts:&[(PathBuf,Vec<i64>)],dead:&BTreeSet<i64>)->Result<(Vec<i64>,Vec<u8>)> {

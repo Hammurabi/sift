@@ -406,12 +406,13 @@ fn run() -> Result<Value> {
     if let Some(Action::SnapshotWorker) = &args.action {
         return sift::live::worker(&dir);
     }
-    if args.exact_phrases { sift::atlas_feed::require_exact_if_present(&dir)?; }
+    if args.exact_phrases {
+        sift::atlas_feed::require_exact_if_present(&dir)?;
+        sift::atlas_feed::request_exact(&dir)?;
+    }
     if args.balanced && !args.auto.emergency_read_only && matches!(&args.action, None |
             Some(Action::Init { .. } | Action::Import(_) | Action::Crawl(_) | Action::Seed(_))) {
-        if args.exact_phrases {
-            sift::atlas_feed::request_exact(&dir)?;
-        } else if args.experimental_projection {
+        if args.experimental_projection {
             sift::atlas_feed::request_projection(&dir)?;
         } else {
             sift::atlas_feed::request(&dir)?;

@@ -357,7 +357,27 @@ fn group(runs:&[(String,Vec<i64>)],dead:&BTreeSet<i64>,tail:bool,rolling:bool)->
 // commits. Rank eligible ranges using a linear estimate for the still-live
 // portion. Prefer feasible work and maximize reclaimed bytes per scratch
 // byte without floating point. The actual encoding is still hard-checked.
-fn choose(db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool,
+fn choose(root:&Path,db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool,
+          allowance:u64)->Result<std::ops::Range<usize>> {
+    let positions=exact(db)?;
+    let mut skipped=0;
+    while skipped<runs.len() {
+        let group=choose_rows(db,&runs[skipped..],dead,tail,rolling,allowance)?;
+        let start=skipped+group.start;
+        let end=skipped+group.end;
+        if !positions || group.len()<=1 {return Ok(start..end);}
+        let count=atlas16::exact::merge_prefix(root,&runs[start..end])?;
+        if count>1 || runs[start].1.iter().any(|id|dead.contains(id)) {
+            return Ok(start..start+count);
+        }
+        // A single clean range cannot be made smaller by merging it
+        // with itself. Continue looking for work further down the tail.
+        skipped=start+1;
+    }
+    Ok(0..0)
+}
+
+fn choose_rows(db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool,
           allowance:u64)->Result<std::ops::Range<usize>> {
     let first=group(runs,dead,tail,rolling);
     if !rolling || !dynamic(db)? || first.is_empty() || dead.is_empty() {return Ok(first);}
@@ -446,7 +466,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let runs=files(&tx)?;
         let dead=withdrawn(&tx)?;
         let mut parts=Vec::new();
-        for (name,ids) in &runs[choose(&tx,&runs,&dead,bucket==-3,rolling,allowance)?] {
+        for (name,ids) in &runs[choose(&dir.join(ROOT),&tx,&runs,&dead,bucket==-3,rolling,allowance)?] {
             let (bytes,tag)=metadata(&tx,name)?;
             validate_file(&dir.join(ROOT),name,bytes,Some(&tag))?;
             parts.push((dir.join(ROOT).join(name),ids.clone()));
@@ -600,7 +620,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
                 db.prepare("SELECT 1 FROM docs WHERE id>? LIMIT 1")?.exists([high])?)) {break;}
             let runs=files(db)?;
             if compact || pressure || (maintenance && runs.len()>=10) {
-                for (name,_) in &runs[choose(db,&runs,&withdrawn(db)?,tail,rolling,room)?] {
+                for (name,_) in &runs[choose(root,db,&runs,&withdrawn(db)?,tail,rolling,room)?] {
                     freed+=metadata(db,name)?.0;
                     replacing.push(name.clone());
                 }
@@ -618,8 +638,10 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         };
         let path=root.join(&job.name);
         fs::create_dir(&path)?;
-        File::create_new(path.join(".sift-stage"))?;
         let publish=(|| -> Result<()> {
+            File::create_new(path.join(".sift-stage"))?.sync_all()?;
+            sync_dir(&path)?;
+            sync_dir(root)?;
             let out=slot.run(&s.dir,&job,allowance,timeout,stop)?;
             let m=out.manifest;
             ensure!((append || m.invalidated==epoch) && m.parts.len()<=1 && (!append || !m.parts.is_empty()),
