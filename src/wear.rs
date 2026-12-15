@@ -11,13 +11,41 @@ struct Gate {
     device: Option<Device>,
     daily: Option<f64>,
     total: u64,
+    prior: u64,
+    input: u64,
+    prior_input: u64,
+    reserve_hit: bool,
+    integrity_failed: bool,
     outstanding: f64,
     last: Instant,
     unavailable_since: Option<Instant>,
 }
 impl Gate {
     fn new(rate: u32) -> Self {
-        Self { rate, device:None, daily:None, total: 0, outstanding: 0.0, last: Instant::now(), unavailable_since: None }
+        Self { rate, device:None, daily:None, total: 0, prior:0, input:0, prior_input:0,
+            reserve_hit:false, integrity_failed:false, outstanding: 0.0,
+            last: Instant::now(), unavailable_since: None }
+    }
+    // Save the bucket in the existing lease, with no extra transactions.
+    // Drain using the old rate while offline. A clock rollback earns no credit.
+    fn restore(&mut self, snapshot:&Value, now:i64) {
+        let old=&snapshot["write_pacing"];
+        self.prior=old["lifetime_wal_page_bytes"].as_u64()
+            .or_else(||old["wal_page_bytes"].as_u64()).unwrap_or(0);
+        self.prior_input=old["lifetime_input_bytes"].as_u64().unwrap_or(0);
+        let elapsed=now.saturating_sub(snapshot["updated_at"].as_i64().unwrap_or(now)).max(0) as f64;
+        let remaining=|v:&Value,rate:&str| {
+            let debt=v["debt_bytes"].as_u64().unwrap_or(0) as f64;
+            (debt-elapsed*v[rate].as_f64().unwrap_or(0.).max(0.)).max(0.)
+        };
+        if self.rate>0 { self.outstanding=remaining(old,"wal_bytes_per_second"); }
+        if let Some(device)=&mut self.device {
+            let d=&old["device"];
+            if d["block"].as_str()==Some(device.name.as_str()) {
+                device.prior=d["lifetime_host_bytes"].as_u64().unwrap_or(0);
+                if device.bytes_sec>0. { device.debt=remaining(d,"bytes_per_second"); }
+            }
+        }
     }
     fn charge(&mut self, now: Instant, bytes: u64) {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
@@ -29,7 +57,11 @@ impl Gate {
                 + bytes as f64;
         }
     }
-    fn per_second(&self) -> f64 { f64::from(self.rate) * 1048576.0 / 3600.0 }
+    fn per_second(&self) -> f64 {
+        let rate=f64::from(self.rate)*1048576.0/3600.0;
+        // Preserve fractional rates for targets below one MiB/hour.
+        self.daily.map_or(rate,|gb|rate.min(gb*1e9/172800.))
+    }
     fn sample(&mut self, now: Instant, bytes: Option<u64>) {
         self.charge(now, bytes.unwrap_or(0));
         if bytes.is_some() {
@@ -44,7 +76,7 @@ impl Gate {
     fn pause(&self) -> bool {
         let retry = self.unavailable_since.is_some_and(|t|
             self.last.saturating_duration_since(t).as_secs() < 3);
-        self.rate > 0 && (retry || self.outstanding > self.per_second() * 60.0 ||
+        self.reserve_hit || self.integrity_failed || self.rate > 0 && (retry || self.outstanding > self.per_second() * 60.0 ||
             self.device.as_ref().is_some_and(|d|d.bytes_sec>0.0 && d.debt>d.bytes_sec*60.0))
     }
 }
@@ -93,6 +125,7 @@ struct Device {
     name: String,
     count: u64,
     accumulated: u64,
+    prior: u64,
     sampled: Instant,
     debt: f64,
     bytes_sec: f64,
@@ -120,7 +153,7 @@ impl Device {
     }
 }
 
-pub(crate) fn configure(config:&Endurance, explicit:u32) -> anyhow::Result<()> {
+pub(crate) fn configure(config:&Endurance, explicit:u32, previous:&Value) -> anyhow::Result<()> {
     let target=config.budget()?;
     // A conservative default reserves half the nominal allowance for
     // checkpoints and unmetered costs. This is a proxy, not a drive cap.
@@ -132,7 +165,7 @@ pub(crate) fn configure(config:&Endurance, explicit:u32) -> anyhow::Result<()> {
             && name.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b)),
             "use a Linux block device name without /dev/");
         let count=counter(name).ok_or_else(||anyhow::anyhow!("cannot read block write counter for {name}"))?;
-        Some(Device{name:name.clone(),count,accumulated:0,sampled:Instant::now(),debt:0.0,
+        Some(Device{name:name.clone(),count,accumulated:0,prior:0,sampled:Instant::now(),debt:0.0,
             bytes_sec:target.unwrap_or(0.)*1e9/86400.,available:true})
     } else {None};
     let tracker=TRACKER.get_or_init(||Mutex::new(Gate::new(effective)));
@@ -140,7 +173,30 @@ pub(crate) fn configure(config:&Endurance, explicit:u32) -> anyhow::Result<()> {
     *g=Gate::new(effective);
     g.device=device;
     g.daily=target;
+    g.restore(previous,crate::store::now());
     Ok(())
+}
+
+pub(crate) fn account_input(bytes:u64) {
+    if let Some(g)=TRACKER.get() {
+        let mut gate=g.lock().unwrap();
+        gate.input=gate.input.saturating_add(bytes);
+    }
+}
+
+pub(crate) fn emergency(reserve_hit:bool, integrity_failed:bool) {
+    if let Some(g)=TRACKER.get() {
+        let mut gate=g.lock().unwrap();
+        gate.reserve_hit=reserve_hit;
+        gate.integrity_failed=integrity_failed;
+    }
+}
+
+pub(crate) fn emergency_active()->bool {
+    TRACKER.get().is_some_and(|g|{
+        let gate=g.lock().unwrap();
+        gate.reserve_hit || gate.integrity_failed
+    })
 }
 
 
@@ -190,15 +246,43 @@ pub(crate) fn report() -> Value {
     let Some(tracker)=TRACKER.get() else {return Value::Null};
     let mut gate=tracker.lock().unwrap();
     gate.charge(Instant::now(),0);
+    let ratio=|n:u64,d:u64| (d!=0).then(||n as f64/d as f64);
     json!({"wal_page_bytes":gate.total,"wal_mib_per_hour":gate.rate,
+        "lifetime_wal_page_bytes":gate.prior.saturating_add(gate.total),
+        "input_bytes":gate.input,"lifetime_input_bytes":gate.prior_input.saturating_add(gate.input),
+        "wal_bytes_per_input_byte":ratio(gate.total,gate.input),
+        "debt_bytes":gate.outstanding.ceil() as u64,"wal_bytes_per_second":gate.per_second(),
+        "reserve_hit":gate.reserve_hit,"integrity_failed":gate.integrity_failed,
         "paused":gate.pause(),"available":gate.unavailable_since.is_none(),
         "target_gb_day":gate.daily, "device":gate.device.as_ref().map(|d|
-            json!({"block":d.name,"available":d.available,"host_bytes_since_start":d.accumulated}))})
+            json!({"block":d.name,"available":d.available,"host_bytes_since_start":d.accumulated,
+                "lifetime_host_bytes":d.prior.saturating_add(d.accumulated),
+                "debt_bytes":d.debt.ceil() as u64,"bytes_per_second":d.bytes_sec,
+                "host_bytes_per_wal_byte":ratio(d.accumulated,gate.total)}))})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_drains_only_old_rate_and_survives_clock_rollback() {
+        let mut gate=Gate::new(1);
+        let state=json!({"updated_at":100,"write_pacing":{"lifetime_wal_page_bytes":98765,
+            "lifetime_input_bytes":3000,"debt_bytes":40000,"wal_bytes_per_second":500.0}});
+        gate.restore(&state,110);
+        assert_eq!((gate.prior,gate.prior_input,gate.total),(98765,3000,0));
+        assert_eq!(gate.outstanding,35000.);
+        assert!(gate.pause());
+        gate.restore(&state,90);
+        assert_eq!(gate.outstanding,40000.);
+        gate.restore(&state,1000);
+        assert!(!gate.pause());
+        gate.daily=Some(0.001);
+        assert!(gate.per_second()<6.);
+        let mut off=Gate::new(0);
+        off.reserve_hit=true;
+        assert!(off.pause());
+    }
     #[test]
     fn endurance_plan_and_limits() -> anyhow::Result<()> {
         let mut s=Endurance{ssd_tbw:Some(1200.0),ssd_target_years:Some(10.0),..Default::default()};

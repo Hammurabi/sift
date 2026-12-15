@@ -1,7 +1,7 @@
 name: SIFT
 on:
   push:
-    paths: ['src/**', 'seeds/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/test.yml']
+    paths: ['src/**', 'seeds/**', 'token-data/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/test.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -26,6 +26,12 @@ jobs:
         run: rustup default stable
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
+      - name: Exercise compact storage, research endpoints, snapshots and federation
+        run: |
+          python -I tests/discovery.py ${{ matrix.binary }}
+          python -I tests/api10.py ${{ matrix.binary }}
+          python -I tests/ops10.py ${{ matrix.binary }}
+          python -I tools/models.py --self-test
       - name: Verify memory scaling, bounded metadata and result parity
         run: python -I tests/memory.py ${{ matrix.binary }}
       - name: Check positional segments with and without a mutable tail
@@ -38,6 +44,7 @@ jobs:
           cargo test --locked --release --lib coalescing_frontier_edits_reduces_wal_frames -- --nocapture
           cargo test --locked --release --lib measure_routing -- --ignored --nocapture
           cargo test --locked --release --lib measure_text_codec -- --ignored --nocapture
+          cargo test --locked --release --lib measure_entropy_codec -- --ignored --nocapture
       - name: Measure integer compression
         if: runner.os == 'Linux'
         run: cargo test --locked --release --lib measure_posting_codec -- --ignored --nocapture

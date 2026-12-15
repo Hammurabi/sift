@@ -72,6 +72,9 @@ pub struct Crawl {
     /// Base for adaptive refresh (1/4 to 8 times this value, default 7 days).
     #[arg(long, default_value_t = 168)]
     pub refresh_hours: u32,
+    /// Opt in to faster feed and new article revisits. 0 disables, otherwise 5..=1440.
+    #[arg(long, default_value_t = 0)]
+    pub news_refresh_minutes: u32,
     #[arg(long, default_value_t = 6)]
     pub max_depth: u16,
     /// Opt in to bounded rendering through an isolated local Unix socket.
@@ -88,8 +91,17 @@ pub fn init(db: &Connection) -> Result<()> {
             url TEXT PRIMARY KEY, origin TEXT NOT NULL, depth INTEGER NOT NULL,
             hops INTEGER NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
             etag TEXT, modified TEXT, refresh_step INTEGER NOT NULL DEFAULT 0,
-            last_good INTEGER NOT NULL DEFAULT 0, feed_stamp BLOB);
+            last_good INTEGER NOT NULL DEFAULT 0, feed_stamp BLOB, published INTEGER);
          CREATE INDEX IF NOT EXISTS skim_due ON skim_queue(due,depth);
+         CREATE TABLE IF NOT EXISTS skim_publication(
+            id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE, published INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS skim_published ON skim_publication(published);
+         CREATE TABLE IF NOT EXISTS cci_cursor(
+            shard INTEGER PRIMARY KEY, consumed INTEGER NOT NULL, accepted INTEGER NOT NULL,
+            complete INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS cci_waiting(
+            shard INTEGER NOT NULL REFERENCES cci_cursor(shard) ON DELETE CASCADE,
+            offset INTEGER NOT NULL, url TEXT NOT NULL, PRIMARY KEY(shard,offset)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS skim_gate(k TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)
          WITHOUT ROWID;",
     )?;
@@ -105,6 +117,7 @@ pub fn init(db: &Connection) -> Result<()> {
     for (column, migration) in [
         ("last_good", "ALTER TABLE skim_queue ADD COLUMN last_good INTEGER NOT NULL DEFAULT 0"),
         ("feed_stamp", "ALTER TABLE skim_queue ADD COLUMN feed_stamp BLOB"),
+        ("published", "ALTER TABLE skim_queue ADD COLUMN published INTEGER"),
     ] {
         if !db.prepare("SELECT 1 FROM pragma_table_info('skim_queue') WHERE name=?")?
             .exists([column])? {
@@ -180,8 +193,20 @@ impl Gates {
     }
 }
 
+// A gate collision is neither a network failure nor a retry. Live jobs
+// remain in the due index while the worker switches to another origin.
+#[derive(Debug)]
+struct GateBusy;
+impl std::fmt::Display for GateBusy {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str("waiting for origin or IP gate")
+    }
+}
+impl std::error::Error for GateBusy {}
+
 #[derive(Default)]
 struct Network {
+    live: AtomicBool,
     render: render::State,
     gates: Mutex<Gates>,
     stopping: AtomicBool,
@@ -190,7 +215,8 @@ struct Network {
 }
 
 impl Network {
-    fn reserve(&self, origin: &str, peer: &str, delay: u64, deadline: Option<Instant>) -> Result<()> {
+    fn reserve(&self, origin: &str, peer: &str, delay: u64, deadline: Option<Instant>,
+               can_yield: bool) -> Result<()> {
         loop {
             ensure!(!self.stopping.load(Ordering::Relaxed), "stopping crawler");
             if let Some(end) = deadline { ensure!(Instant::now() < end, "render deadline"); }
@@ -203,6 +229,12 @@ impl Network {
                     map.defer(origin, t.saturating_add(delay.min(i64::MAX as u64) as i64));
                     map.defer(peer, t + 1000);
                     return Ok(());
+                }
+                if can_yield && self.live.load(Ordering::Relaxed) {
+                    // Pin this origin's gate to the resolved peer's deadline.
+                    // A later dispatch must still perform all normal DNS checks.
+                    map.defer(origin,next);
+                    return Err(GateBusy.into());
                 }
                 next - t
             };
@@ -272,7 +304,7 @@ impl Network {
         }
         let origin = u.origin().ascii_serialization();
         let ip = addr.ip().to_string();
-        self.reserve(&origin, &ip, delay.max(cfg.delay_ms), deadline)?;
+        self.reserve(&origin, &ip, delay.max(cfg.delay_ms), deadline, job.is_some())?;
         if let Some(end) = deadline {
             let left = end.saturating_duration_since(Instant::now());
             ensure!(!left.is_zero(), "render deadline");
@@ -348,6 +380,8 @@ struct Page {
     similar: bool,
     feed_stamp: Option<Vec<u8>>,
     feed_unchanged: bool,
+    published: Option<i64>,
+    link_dates: HashMap<String,i64>,
     doc: Option<Document>,
     // Includes metadata-only discovery hints, never passed to PageRank as-is.
     links: Vec<String>,
@@ -416,12 +450,18 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
     let mut description = String::new();
     let mut alt_title = String::new();
     let mut alt_description = String::new();
+    let mut published = None;
     for el in html.select(&select("meta[content]")) {
         let name = el.value().attr("name").unwrap_or("").trim();
         let property = el.value().attr("property").unwrap_or("").trim();
         let value = el.value().attr("content").unwrap_or("");
         if name.eq_ignore_ascii_case("robots") || name.eq_ignore_ascii_case(token) {
             rules.apply(value);
+        } else if published.is_none() && (property.eq_ignore_ascii_case("article:published_time")
+            || property.eq_ignore_ascii_case("og:published_time")
+            || name.eq_ignore_ascii_case("datePublished")
+            || el.value().attr("itemprop").is_some_and(|v| v.eq_ignore_ascii_case("datePublished"))) {
+            published = feed::published(value);
         } else if name.eq_ignore_ascii_case("description") && description.is_empty() {
             description = metadata(value, 1024);
         } else if property.eq_ignore_ascii_case("og:title") && alt_title.is_empty() {
@@ -431,7 +471,12 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
         }
     }
     if description.is_empty() { description = alt_description; }
-    let mut page = Page { rules, ..Page::default() };
+    if published.is_none() && text.contains("datePublished") {
+        published = html.select(&select("time[itemprop=datePublished][datetime]"))
+            .find_map(|el| feed::published(el.value().attr("datetime")?))
+            .or_else(|| structured::published(&html));
+    }
+    let mut page = Page { rules, published, ..Page::default() };
     let mut outgoing = Vec::new();
     if !rules.nofollow {
         let root = match html.select(&select("base[href]")).next() {
@@ -465,6 +510,10 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
                 None => Url::parse(href),
             };
             if let Some(u) = parsed.ok().and_then(|u| checked(u).ok()) {
+                // A canonical is a hint, never an identity assertion. Reject foreign
+                // canonicals without suppressing independent followed hyperlinks.
+                if hint && rel.split_whitespace().any(|v| v == "canonical")
+                    && u.origin() != base.origin() { continue; }
                 if u != *base && seen.insert(u.clone()) {
                     if !hint && !rules.exclude { outgoing.push(u.to_string()); }
                     page.links.push(u.into());
@@ -526,15 +575,27 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
 // feed. Always re-fetch and respect header policies, but avoid parsing an
 // identical XML response up to three times before forcing fresh discovery.
 // Incomplete schedules must not publish a stamp.
+#[cfg(test)]
 fn feed_page(body: &[u8], u: &Url, previous: Option<&[u8]>) -> Result<Page> {
+    feed_window(body, u, previous, MAX_LINKS)
+}
+
+// Normal stamps contain a body digest and recheck count. A 21-byte stamp
+// stores a continuation on this exact XML body, never a reusable validator.
+fn feed_window(body: &[u8], u: &Url, previous: Option<&[u8]>, limit:usize) -> Result<Page> {
     let hash = blake3::hash(body);
     let digest = &hash.as_bytes()[..16];
     let skips = previous.filter(|p| p.len() == 17 && &p[..16] == digest && p[16] < 3)
         .map_or(0, |p| p[16] + 1);
     let mut stamp = digest.to_vec();
     stamp.push(skips);
-    let links = if skips > 0 { vec![] } else { feed::discover(std::str::from_utf8(body)?, u)? };
-    Ok(Page { links, feed_stamp: Some(stamp), feed_unchanged: skips > 0,
+    let offset = previous.filter(|p| p.len()==21 && &p[..16]==digest)
+        .map_or(0, |p| u32::from_le_bytes(p[17..].try_into().unwrap()));
+    let window = if skips > 0 { feed::Window::default() }
+        else { feed::window(std::str::from_utf8(body)?, u, offset, limit)? };
+    if let Some(next) = window.next { stamp.extend_from_slice(&next.to_le_bytes()); }
+    Ok(Page { links: window.links, link_dates: window.dates,
+        feed_stamp: Some(stamp), feed_unchanged: skips > 0,
         response_bytes: body.len(), ..Page::default() })
 }
 
@@ -552,7 +613,7 @@ fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: 
         if body.starts_with(&[0x1f, 0x8b]) {
             body = bounded(flate2::read::MultiGzDecoder::new(body.as_slice()), MAX_XML)?;
         }
-        return feed_page(&body, u, previous_feed);
+        return feed_window(&body, u, previous_feed, cfg.max_queue.saturating_sub(1).clamp(1, MAX_LINKS));
     }
     if !matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "text/plain") {
         return Ok(Page::default());
@@ -635,6 +696,7 @@ struct Job {
     refresh_step: i64,
     last_good: i64,
     feed_stamp: Option<Vec<u8>>,
+    published: Option<i64>,
 }
 
 enum Change {
@@ -723,13 +785,23 @@ fn priority(u: &Url) -> i64 {
         if repeats >= 2 { points -= 40; break; }
         last = part;
     }
+    // Infinite paths may alternate two components, defeating a run counter.
+    // Only lower rank. Never normalize a signed path or reorder query pairs.
+    let mut previous = ["",""];
+    let mut alternating = 0;
+    for (i,part) in path.split('/').filter(|p| !p.is_empty()).enumerate() {
+        alternating = if previous[i%2]==part { alternating+1 } else { 0 };
+        if alternating>=4 || i>=18 { points-=40; break; }
+        previous[i%2]=part;
+    }
     let mut pairs = 0;
     for (k, v) in u.query_pairs() {
         pairs += 1;
         let k = k.to_ascii_lowercase();
         if matches!(k.as_str(), "sort" | "sid" | "session" | "sessionid" | "filter" | "calendar"
             | "fbclid" | "gclid") || k.starts_with("utm_")
-            || (k == "page" && v.parse::<u64>().unwrap_or(0) > 100)
+            || (matches!(k.as_str(),"page" | "paged" | "pageno") && v.parse::<u64>().unwrap_or(0) > 100)
+            || (matches!(k.as_str(),"offset" | "start") && v.parse::<u64>().unwrap_or(0) > 10000)
         { points -= 30; break; }
     }
     if pairs > 3 { points -= 20; }
@@ -768,7 +840,7 @@ fn next_refresh(hours: u32, step: i64, changed: Option<bool>) -> (i64, i64) {
     (next, (base / 4) << (next + 2))
 }
 
-fn queue_len(db: &Connection) -> Result<usize> {
+pub(crate) fn queue_len(db: &Connection) -> Result<usize> {
     Ok(db.prepare_cached("SELECT n_queue FROM live_counts WHERE id=1")?
         .query_row([], |r| r.get::<_, i64>(0))?.try_into()?)
 }
@@ -828,6 +900,7 @@ fn rotate_schedule(db: &Connection, source: &str, depth: u16, max_queue: usize,
         if seeds_waiting(db)? && crate::seeds::drain(db, max_queue, 1)? == 1 {
             return Ok(1);
         }
+        if crate::bootstrap::drain(db,max_queue,1)? == 1 { return Ok(1); }
         ensure!(insert_url(db, u, depth, 0, max_queue, *score)? == 1,
             "unable to replace a stale crawl schedule");
         return Ok(1);
@@ -863,7 +936,7 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
     )?;
     let mut rows = query.query(params![due, depth, rowid, now(), budget as i64])?;
     let mut details = db.prepare_cached(
-        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,q.refresh_step,q.last_good,q.feed_stamp
+        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,q.refresh_step,q.last_good,q.feed_stamp,q.published
          FROM skim_queue q WHERE q.rowid=?"
     )?;
     let mut lookup = db.prepare_cached("SELECT digest FROM docs WHERE url=?")?;
@@ -886,13 +959,15 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
             let url: String = r.get(0)?;
             let digest: Option<Vec<u8>> = lookup.query_row(
                 [crate::store::urls::key(db, &url, false)?], |r| r.get(0)).optional()?;
-            let exists = digest.is_some();
+            let feed_stamp: Option<Vec<u8>> = r.get(7)?;
+            let exists = digest.is_some() || feed_stamp.as_deref()
+                .is_some_and(|stamp| stamp.len()==17 && stamp[16]<3);
             Job {
                 origin: origin.to_owned(), url, depth: row.get(1)?,
                 hops: r.get(1)?, failures: r.get(2)?,
                 etag: if exists { r.get(3)? } else { None },
                 modified: if exists { r.get(4)? } else { None },
-                digest, refresh_step: r.get(5)?, last_good: r.get(6)?, feed_stamp: r.get(7)?,
+                digest, refresh_step: r.get(5)?, last_good: r.get(6)?, feed_stamp, published:r.get(8)?,
             }
         };
         out.push(job);
@@ -970,6 +1045,8 @@ fn validate(cfg: &Crawl) -> Result<()> {
     ensure!((1..=256).contains(&cfg.workers), "workers must be 1..=256");
     ensure!((1000..=30000).contains(&cfg.delay_ms), "delay-ms must be 1000..=30000");
     ensure!(cfg.refresh_hours > 0 && cfg.max_queue > 0, "refresh-hours and max-queue must be positive");
+    ensure!(cfg.news_refresh_minutes == 0 || (5..=1440).contains(&cfg.news_refresh_minutes),
+        "news-refresh-minutes must be 0 or 5..=1440");
     ensure!(i64::try_from(cfg.max_queue).is_ok(), "max-queue too large");
     ensure!(!bot_name(cfg).is_empty() && bot_name(cfg).bytes()
         .all(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'-')
@@ -1204,6 +1281,7 @@ impl Session {
                 && settings.workers == cfg.workers && self.dir == store.dir
                 && settings.render_socket == cfg.render_socket && settings.render_workers == cfg.render_workers,
             "crawler session changed network settings or data directory");
+        self.net.live.store(true,Ordering::Relaxed);
         process(&self.net, store, cfg, Some(&mut self.pool))
     }
 }
@@ -1242,7 +1320,15 @@ fn commit_ready_pages(store: &mut Store, done: &mut [Completion]) -> Result<Vec<
     Ok(outcomes)
 }
 
+#[derive(Default)]
+struct Dates {
+    published: Option<i64>,
+    links: HashMap<String,i64>,
+    indexed: bool,
+}
+
 struct Schedule {
+    dates: Dates,
     url: String,
     depth: u16,
     hops: u8,
@@ -1269,7 +1355,14 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
     let mut credit = 256;
     for entry in pending.drain(..) {
         let Schedule { url, depth, hops, due, step, etag, modified, expendable,
-                       revalidate, target, choices, last_good, feed_stamp } = entry;
+                       revalidate, target, choices, last_good, feed_stamp, dates } = entry;
+        if let Some(published) = dates.published.filter(|_| dates.indexed) {
+            tx.prepare_cached("INSERT INTO skim_publication(id,published)
+                 SELECT id,?1 FROM docs WHERE url=?2
+                 ON CONFLICT(id) DO UPDATE SET published=excluded.published
+                 WHERE published<>excluded.published")?
+                .execute(params![published,crate::store::urls::key(&tx,&url,false)?])?;
+        }
         let count = queue_len(&tx)?;
         let mut room = cfg.max_queue.saturating_sub(count);
         let retire = continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10;
@@ -1288,14 +1381,26 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
             credit -= slots;
             waiting = seeds_waiting(&tx)?;
         }
+        if continuous && !waiting && room>usize::from(target.is_some()) && credit>0 {
+            let slots=(room-usize::from(target.is_some())).min(credit);
+            let n=crate::bootstrap::drain(&tx,cfg.max_queue,slots)?;
+            room-=n;
+            credit-=n;
+        }
         if !retire {
             // Every discovery must fit in the transaction before a stamp
             // can suppress a later XML walk. Be conservative for duplicates.
+            let is_feed = feed_stamp.is_some();
             let stamp = feed_stamp.filter(|_| !waiting && depth < cfg.max_depth && choices.len() <= room);
+            let valid = !is_feed || stamp.as_deref().is_some_and(|s| s.len()==17 && s[16]<3);
+            // A full frontier may delay this window, but never jump over it.
+            let keep_cursor = is_feed && stamp.is_none();
             let scheduled = tx.prepare_cached(
                 "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4,
-                 last_good=?5,feed_stamp=?6 WHERE url=?7"
-            )?.execute(params![due, etag, modified, step, last_good, stamp, url])?;
+                 last_good=?5,feed_stamp=CASE WHEN ?8 AND length(feed_stamp)=21 THEN feed_stamp ELSE ?6 END,
+                 published=?9 WHERE url=?7"
+            )?.execute(params![due, etag.filter(|_|valid), modified.filter(|_|valid), step, last_good,
+                               stamp, url, keep_cursor, dates.published])?;
             if scheduled == 0 { continue; }
         }
         if let Some(raw) = target {
@@ -1310,6 +1415,11 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
         for (u, score) in choices {
             if room == 0 || waiting { break; }
             room -= insert_url(&tx, &u, depth + 1, 0, cfg.max_queue, score)?;
+            if let Some(date) = dates.links.get(u.as_str()) {
+                tx.prepare_cached("UPDATE skim_queue SET published=?1
+                                   WHERE url=?2 AND published IS NULL AND last_good=0")?
+                    .execute(params![date,u.as_str()])?;
+            }
         }
     }
     tx.commit()?;
@@ -1370,6 +1480,12 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let batched = committed.next();
             let (change, maps) = match result {
                 Ok(result) => result,
+                Err(e) if continuous && e.is::<GateBusy>() => {
+                    // save_gates persisted the deadline. Preserve URL state,
+                    // including all validators and the existing failure count.
+                    jobs -= 1;
+                    continue;
+                }
                 Err(e) => {
                     retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
                     links_held = 0;
@@ -1406,6 +1522,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let mut observation = None;
             let mut last_good = j.last_good;
             let mut feed_stamp = None;
+            let mut dates = Dates::default();
             let mut expendable = matches!(&change, Change::Remove | Change::Redirect(_));
             let revalidate = matches!(&change, Change::Revalidate);
             match change {
@@ -1414,6 +1531,9 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     observation = Some((false, 0));
                     last_good = now();
                     unchanged += 1;
+                    dates.published = j.published;
+                    feed_stamp = j.feed_stamp.filter(|s| s.len()==17 && s[16]<3)
+                        .map(|mut s| { s[16]+=1; s });
                     etag = j.etag;
                     modified = j.modified;
                 }
@@ -1424,6 +1544,8 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     retry_render = matches!(page.status, render::Status::Busy | render::Status::Failed);
                     let keep = batched.is_none() && page.keep_previous(j.digest.is_some());
                     feed_stamp = page.feed_stamp;
+                    dates.links = page.link_dates;
+                    dates.published = page.published.or(j.published);
                     links = page.links;
                     if keep {
                         // Never replace a previously useful representation with a
@@ -1465,11 +1587,19 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                         // Only send validators for a representation actually
                         // committed. A rejected update may leave its old body.
                         if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                            dates.indexed = true;
                             last_good = now();
                             etag = tag;
                             modified = date;
                         }
-                    } else { purge = true; }
+                    } else {
+                        if feed_stamp.is_some() {
+                            etag = tag;
+                            modified = date;
+                            dates.published = None;
+                        }
+                        purge = true;
+                    }
                 }
             }
             if purge {
@@ -1488,6 +1618,12 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     }
                 }
             }
+            if feed_stamp.as_deref().is_some_and(|s| s.len()==21) {
+                delay = delay.min(300);
+            } else if cfg.news_refresh_minutes>0 && (feed_stamp.is_some()
+                || dates.published.is_some_and(|t| t>=now()-48*3600)) {
+                delay = delay.min(i64::from(cfg.news_refresh_minutes)*60);
+            }
             let due = if revalidate { now() }
                 else if retry_render {
                     now() + delay.min(900 + i64::from(blake3::hash(j.url.as_bytes()).as_bytes()[0]))
@@ -1500,7 +1636,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             links_held += choices.len();
             pending.push(Schedule {
                 url: j.url, depth: j.depth, hops: j.hops, due, step, etag, modified,
-                expendable, revalidate, target, choices, last_good, feed_stamp,
+                expendable, revalidate, target, choices, last_good, feed_stamp, dates,
             });
             if !continuous || pending.len() >= COMMIT_PAGES || links_held >= MAX_LINKS {
                 retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
@@ -1581,6 +1717,35 @@ mod tests {
     }
 
     #[test]
+    fn live_gate_collision_releases_a_worker_without_bypassing_the_ip_gate() -> Result<()> {
+        let net=Network::default();
+        net.live.store(true,Ordering::Relaxed);
+        let until=millis()+60_000;
+        net.defer("8.8.8.8",until);
+        let err=net.reserve("https://other.example","8.8.8.8",2000,None,true).unwrap_err();
+        assert!(err.is::<GateBusy>());
+        assert_eq!(net.gates.lock().unwrap().deadlines["https://other.example"],until);
+        net.reserve("https://ready.example","1.1.1.1",2000,None,true)?;
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_dates_and_canonicals_distinguish_source_and_destination() -> Result<()> {
+        let url=Url::parse("https://news.example/report")?;
+        let page=html_page(&url,r#"<meta property="article:published_time" content="2023-01-01">
+            <link rel="canonical" href="https://other.example/story">
+            <main>Report</main>"#,"SkimBot",Restrictions::default())?;
+        assert_eq!(page.published,Some(1672531200));
+        assert!(page.links.is_empty());
+        assert!(priority(&url)>priority(&url.join("/a/b/a/b/a/b")?));
+        let ld=html_page(&url,r#"<script type="application/ld+json">
+            {"@graph":[{"@type":"NewsArticle","datePublished":"2023-01-01"}]}
+            </script><main>Report</main>"#,"SkimBot",Restrictions::default())?;
+        assert_eq!(ld.published,page.published);
+        Ok(())
+    }
+
+    #[test]
     fn discovery_prior_limits_traps_and_preserves_actual_urls() {
         let input = (0..25).map(|i| format!("https://example.org/calendar?day={i}"))
             .chain(["https://example.org/docs/install", "https://example.org/view?id=4&id=9",
@@ -1622,6 +1787,22 @@ mod tests {
     }
 
     #[test]
+    fn sitemap_cursor_is_bound_to_the_original_payload() -> Result<()> {
+        let url=Url::parse("https://news.example/map.xml")?;
+        let body=b"<rss><item><link>/a</link></item><item><link>/b</link></item></rss>";
+        let first=feed_window(body,&url,None,1)?;
+        assert_eq!(first.links,["https://news.example/a"]);
+        assert_eq!(first.feed_stamp.as_ref().unwrap().len(),21);
+        let second=feed_window(body,&url,first.feed_stamp.as_deref(),1)?;
+        assert_eq!(second.links,["https://news.example/b"]);
+        assert_eq!(second.feed_stamp.as_ref().unwrap().len(),17);
+        let changed=b"<rss><item><link>/c</link></item></rss>";
+        assert_eq!(feed_window(changed,&url,first.feed_stamp.as_deref(),1)?.links,
+                   ["https://news.example/c"]);
+        Ok(())
+    }
+
+    #[test]
     fn incomplete_sitemap_placement_never_suppresses_retry() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path(), None)?;
@@ -1634,13 +1815,14 @@ mod tests {
             let page = feed_page(input, &url, None)?;
             let mut pending = vec![Schedule {
                 url: url.to_string(), depth: 0, hops: 0, due: 1, step: 0, last_good: 0,
-                etag: None, modified: None, expendable: false, revalidate: false,
-                target: None, feed_stamp: page.feed_stamp,
+                etag: Some("snapshot".into()), modified: None, expendable: false, revalidate: false,
+                target: None, feed_stamp: page.feed_stamp, dates: Dates::default(),
                 choices: discoveries(page.links.into_iter(), None),
             }];
             commit_schedules(&mut store.db, &cfg, false, &mut pending)?;
             let job = ready(&store.db, 1)?.pop().unwrap();
             assert_eq!(job.feed_stamp.is_some(), capacity == 2);
+            assert_eq!(job.etag.is_some(), capacity == 2);
             assert_eq!(queue_len(&store.db)?, capacity);
         }
         drop(store);
@@ -1749,7 +1931,7 @@ mod tests {
         Crawl {
             urls: vec![], limit: 8, workers: 256, delay_ms: 2000,
             user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
-            render_socket: None, render_workers: 1,
+            render_socket: None, render_workers: 1, news_refresh_minutes: 0,
         }
     }
 
@@ -1841,7 +2023,7 @@ mod tests {
                 let mut pending = chunk.iter().map(|url| Schedule {
                     url: url.clone(), depth: 0, hops: 0, due, step: 1,
                     etag: None, modified: None, expendable: false, revalidate: false,
-                    target: None, choices: vec![], last_good: 0, feed_stamp: None,
+                    target: None, choices: vec![], last_good: 0, feed_stamp: None, dates: Dates::default(),
                 }).collect();
                 assert_eq!(commit_schedules(&mut s.db, &cfg, true, &mut pending)?, 0);
             }
@@ -2047,7 +2229,7 @@ mod tests {
         let mut pending = vec![Schedule {
             url: source.into(), depth: 0, hops: 0, due: 4000000000, step: -1, last_good: 0,
             etag: None, modified: None, expendable: false, revalidate: false, target: None,
-            feed_stamp: Some(vec![0;17]), choices: vec![(Url::parse("https://source.example/a")?, 40)],
+            feed_stamp: Some(vec![0;17]), dates: Dates::default(), choices: vec![(Url::parse("https://source.example/a")?, 40)],
         }];
         assert_eq!(commit_schedules(&mut s.db, &cfg, true, &mut pending)?, 0);
         assert!(!seeds_waiting(&s.db)?);

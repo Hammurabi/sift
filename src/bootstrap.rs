@@ -3,7 +3,7 @@
 use crate::{cci, crawl, ingest, runtime::{Config, Source}, store::{Document, Store}};
 use anyhow::{anyhow, ensure, Context, Result};
 use reqwest::blocking::Client;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
     cmp::Reverse, collections::BinaryHeap, path::PathBuf,
@@ -118,7 +118,69 @@ fn finish(db:&mut Connection,source:usize,i:usize,count:u64)->Result<()> {
         tx.execute("UPDATE seed_plan SET bits=?,completed=completed+1,accepted=accepted+? WHERE source=?",
             params![&bits,i64::try_from(count)?,source as i64])?;
     }
+    if source == CCI {
+        ensure!(!tx.prepare_cached("SELECT 1 FROM cci_waiting WHERE shard=?")?.exists([i])?,
+                "cannot finish CCI with unplaced URLs");
+        tx.execute("DELETE FROM cci_cursor WHERE shard=?", [i])?;
+    }
     tx.commit()?;
+    Ok(())
+}
+
+// At most one 64-URL spill per in-flight CCI worker. No archive payloads,
+// retries or page bodies live here. The sampler is deterministic per shard.
+#[derive(Debug)]
+struct FrontierFull;
+impl std::fmt::Display for FrontierFull {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str("frontier full")
+    }
+}
+impl std::error::Error for FrontierFull {}
+
+pub(crate) fn waiting(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM cci_waiting LIMIT 1")?.exists([])?)
+}
+
+// Called under the same write lock as the retirement that made room.
+// Blocked and already queued URLs count as processed but not as admissions.
+pub(crate) fn drain(db:&Connection, cap:usize, slots:usize)->Result<usize> {
+    if slots==0 || !waiting(db)? { return Ok(0); }
+    let limit=slots.min(cap.saturating_sub(crawl::queue_len(db)?)).min(64);
+    if limit==0 { return Ok(0); }
+    let items=db.prepare_cached("SELECT shard,offset,url FROM cci_waiting ORDER BY shard,offset LIMIT ?")?
+        .query_map([limit],|r| Ok((r.get::<_,u32>(0)?,r.get::<_,u32>(1)?,r.get::<_,String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut added=0;
+    for (shard,offset,url) in items {
+        let n=crawl::seed_urls(db,&[url],cap)?;
+        db.prepare_cached("DELETE FROM cci_waiting WHERE shard=? AND offset=?")?
+            .execute(params![shard,offset])?;
+        if n!=0 {
+            db.prepare_cached("UPDATE cci_cursor SET accepted=accepted+1 WHERE shard=?")?
+                .execute([shard])?;
+            added+=1;
+        }
+    }
+    Ok(added)
+}
+
+fn accept_batch(db:&mut Connection, shard:usize, offset:usize, urls:&[String],
+                cap:usize, sample:usize)->Result<()> {
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let count=urls.len().min(cap.saturating_sub(crawl::queue_len(&tx)?));
+    let added=crawl::seed_urls(&tx,&urls[..count],cap)?;
+    let end=offset+urls.len();
+    tx.execute("INSERT INTO cci_cursor(shard,consumed,accepted,complete) VALUES(?,?,?,?)
+        ON CONFLICT(shard) DO UPDATE SET consumed=excluded.consumed,
+        accepted=accepted+excluded.accepted, complete=excluded.complete",
+        params![shard,end,added,end==sample || urls.len()<cci::BATCH])?;
+    for (pos,url) in urls.iter().enumerate().skip(count) {
+        tx.prepare_cached("INSERT INTO cci_waiting(shard,offset,url) VALUES(?,?,?)")?
+            .execute(params![shard,offset+pos,url])?;
+    }
+    tx.commit()?;
+    if count<urls.len() { return Err(FrontierFull.into()); }
     Ok(())
 }
 
@@ -139,18 +201,25 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
     guard()?;
     ensure!(!store.pressured()?,"storage pressure");
     let accepted=if job.source==CCI {
-        let mut scheduled=0;
-        cci::stream(client,path,job.sample,|urls| {
-            guard()?;
-            let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            scheduled+=crawl::seed_urls(&tx,&urls,max_queue)? as u64;
-            tx.commit()?;
-            crate::wear::collect(&store.db);
-            Ok(())
-        })?;
-        // Count newly scheduled URLs, excluding full queues, duplicate
-        // schedules and blocked records. A file is a single sampling pass.
-        scheduled
+        let (skip,complete):(usize,bool)=store.db.query_row(
+            "SELECT consumed,complete FROM cci_cursor WHERE shard=?", [*i],
+            |r|Ok((r.get::<_,u32>(0)? as usize,r.get(1)?))).optional()?.unwrap_or_default();
+        if !complete {
+            let mut pos=0;
+            cci::stream(client,path,job.sample,|urls| {
+                guard()?;
+                let start=pos;
+                pos+=urls.len();
+                if pos<=skip { return Ok(()); }
+                ensure!(start>=skip, "changed CCI sample boundary");
+                accept_batch(&mut store.db,*i,start,&urls,max_queue,job.sample)?;
+                crate::wear::collect(&store.db);
+                Ok(())
+            })?;
+            ensure!(pos>=skip, "short CCI sample replay");
+        }
+        store.db.query_row("SELECT accepted FROM cci_cursor WHERE shard=?",[*i],
+            |r|r.get::<_,u64>(0)).optional()?.unwrap_or(0)
     } else {
         let mut sampled=0;
         let mut staging=Vec::new();
@@ -221,7 +290,8 @@ pub(crate) fn run(
     let mut pressure_check=start;
     let mut groups=[0usize,0usize];
     let mut delayed: BinaryHeap<Reverse<(Instant,u32,Job)>>=BinaryHeap::new();
-    while !jobs.is_empty() || !delayed.is_empty() || active!=0 {
+    let mut held=Vec::new();
+    while !jobs.is_empty() || !delayed.is_empty() || !held.is_empty() || active!=0 {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         let clock=Instant::now();
         while delayed.peek().is_some_and(|Reverse((when,_,_))| *when<=clock) {
@@ -230,7 +300,7 @@ pub(crate) fn run(
         }
         if clock>=pressure_check {
             paused=store.pressured().unwrap_or(true);
-            if paused {
+            if paused && !crate::wear::emergency_active() {
                 // This also runs in archive-only mode with both timers off.
                 if let Err(e)=store.relieve_pressure(){eprintln!("Archive pressure recovery: {e:#}");}
                 paused=store.pressured().unwrap_or(true);
@@ -239,6 +309,19 @@ pub(crate) fn run(
         }
         crate::wear::collect(&store.db);
         let backoff = paused || crate::wear::paused();
+        if !backoff && active<workers && clock>=release {
+            if waiting(&store.db)? && crawl::queue_len(&store.db)?<max_queue {
+                let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                drain(&tx,max_queue,64)?;
+                tx.commit()?;
+            }
+            if waiting(&store.db)? {
+                // Park only CDXJ transfers. A mixed plan can keep indexing WET.
+                while jobs.peek().is_some_and(|Reverse((_,_,j))| j.source==CCI && j.object.is_some()) {
+                    held.push(jobs.pop().unwrap());
+                }
+            } else { jobs.extend(held.drain(..)); }
+        }
         if !backoff && active<workers && clock>=release &&
             jobs.peek().is_some_and(|Reverse((when,_,_))|*when<=clock) {
             let Reverse((_,attempt,job))=jobs.pop().unwrap();
@@ -259,7 +342,8 @@ pub(crate) fn run(
         {
             let mut p=state.lock().unwrap();
             p.active=active;
-            p.state=if backoff {"paused"} else if retrying>0 && active==0 {"retrying"} else {"running"};
+            p.state=if backoff {"paused"} else if !held.is_empty() && active==0 {"waiting_for_queue"}
+                else if retrying>0 && active==0 {"retrying"} else {"running"};
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok((job,attempt,result))=>{
@@ -278,6 +362,10 @@ pub(crate) fn run(
                     Ok(())
                 });
                 if let Err(e)=result {
+                    if e.is::<FrontierFull>() {
+                        held.push(Reverse((start,0,job)));
+                        continue;
+                    }
                     let delay=30u64<<attempt.min(6);
                     eprintln!("SIFT bootstrap source {} deferred {delay}s: {e:#}",job.source);
                     retrying+=1;
@@ -345,8 +433,35 @@ mod tests {
     }
 
     #[test]
+    fn cci_spill_is_atomic_and_survives_restart()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let urls=vec!["https://a.example/".into(),"https://b.example/".into(),"https://c.example/".into()];
+        {
+            let mut s=Store::open(dir.path(),None)?;
+            init(&s.db,&opts(&["sift","--cci-urls","3"]))?;
+            plan(&s.db,CCI,vec!["a".to_string()])?;
+            assert!(accept_batch(&mut s.db,0,0,&urls,1,3).unwrap_err().is::<FrontierFull>());
+            assert!(finish(&mut s.db,CCI,0,1).is_err());
+            assert_eq!(crawl::queue_len(&s.db)?,1);
+        }
+        let mut s=Store::open(dir.path(),None)?;
+        for url in &urls[..2] {
+            let tx=s.db.transaction()?;
+            assert_eq!(tx.execute("DELETE FROM skim_queue WHERE url=?",[url])?,1);
+            assert_eq!(drain(&tx,1,64)?,1);
+            tx.commit()?;
+        }
+        assert!(!waiting(&s.db)?);
+        assert_eq!(s.db.query_row("SELECT accepted FROM cci_cursor",[],|r|r.get::<_,i64>(0))?,3);
+        finish(&mut s.db,CCI,0,3)?;
+        assert!(pending(&s.db)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn disabled_or_incomplete_does_not_consume_another_source()->Result<()> {
         let mut db=Connection::open_in_memory()?;
+        crawl::init(&db)?;
         init(&db,&opts(&["sift","--no-seed"]))?;
         assert!(pending(&db)?.is_empty());
         init(&db,&opts(&["sift","--seed-source","both","--cci-urls","12"]))?;

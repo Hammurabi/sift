@@ -44,7 +44,7 @@ For example, suppose a word occurs in 80 sealed documents. Three of those pages 
 
 Each reader can reuse the overlay for the same store, layout and corpus generation under a read snapshot. It can cache up to 128 tail frequency lists, including misses. The overlay and cached lists share half the reader's map allowance. An insert, deletion or rollover invalidates the relevant generation. A queue heartbeat alone leaves it intact. A cold read still has to collect lengths, masks and matching FTS occurrences. Without a reliable generation the reader skips cross-query reuse.
 
-A tail over 65,536 pages or 4,194,304 tokens, or masks and maps that exceed their allowance, sends the query through the exact streaming evaluator. A large backlog of retirements can make that path more expensive. Searches never trigger a pack.
+The [live directory](search10.md#one-directory-many-windows) can cover more than 4,194,304 tokens. Only positional work is split at that boundary. A tail over 65,536 pages, or masks and maps that exceed their allowance, sends the query through the exact streaming evaluator. A large backlog of retirements can make that path more expensive. Searches never trigger a pack.
 
 ### Choosing an intersection
 

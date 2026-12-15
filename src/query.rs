@@ -70,6 +70,8 @@ struct Plan {
     literals: Vec<Literal>,
     terms: Vec<String>,
     structured: bool,
+    recent: bool,
+    has_exclusions: bool,
 }
 
 impl Plan {
@@ -120,6 +122,13 @@ impl Plan {
 
     fn filter(&mut self, key: &str, value: &str, negative: bool) -> Result<()> {
         ensure!(!value.is_empty(), "missing {key} value");
+        if key == "prefer" {
+            ensure!(!negative && value.eq_ignore_ascii_case("recent"),
+                    "use prefer:recent to boost fresh captures");
+            self.recent = true;
+            return Ok(());
+        }
+        let languages;
         let condition = match key {
             "site" => {
                 let name = value.trim_end_matches('.');
@@ -149,24 +158,26 @@ impl Plan {
                 self.args.push(Sql::Integer(categories::mask(value)?));
                 "(sift_categories(d.url) & ?) != 0"
             }
-            "lang" | "tier" => {
+            "lang" => {
+                let codes: Vec<_> = value.split(',').collect();
+                ensure!(codes.len() <= 16, "at most 16 languages per filter");
+                for code in &codes {
+                    ensure!(!code.is_empty() && code.len() <= 32 &&
+                        code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                        "invalid language");
+                    self.args.push(code.to_ascii_lowercase().into());
+                }
+                languages = format!("d.lang IN ({})", vec!["?"; codes.len()].join(","));
+                languages.as_str()
+            }
+            "tier" => {
                 let v = value.to_ascii_lowercase();
                 ensure!(
-                    v.len() <= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-                    "invalid {key} value"
+                    matches!(v.as_str(), "full" | "passage" | "compact"),
+                    "invalid tier"
                 );
-                if key == "tier" {
-                    ensure!(
-                        matches!(v.as_str(), "full" | "passage" | "compact"),
-                        "invalid tier"
-                    );
-                }
                 self.args.push(v.into());
-                if key == "lang" {
-                    "d.lang = ?"
-                } else {
-                    "d.tier = ?"
-                }
+                "d.tier = ?"
             }
             "filetype" => {
                 ensure!(
@@ -205,7 +216,8 @@ impl Plan {
     fn parse(options: &Search) -> Result<Self> {
         let input = options.q.trim();
         ensure!(
-            options.q.len() <= 2048 && !input.contains('\0'),
+            // U+F8FF is a synthetic position separating sparse excerpts.
+            options.q.len() <= 2048 && !input.contains(['\0','\u{f8ff}']),
             "invalid or oversized query"
         );
         let mut plan = Self::default();
@@ -268,7 +280,7 @@ impl Plan {
                 match key.as_str() {
                     "intitle" => field = Some(1),
                     "inurl" => field = Some(2),
-                    "site" | "lang" | "tier" | "after" | "before" | "filetype" | "category" => {
+                    "site" | "lang" | "tier" | "after" | "before" | "filetype" | "category" | "prefer" => {
                         filter = Some(key)
                     }
                     _ => {}
@@ -314,6 +326,7 @@ impl Plan {
         }
         ensure!(depth == 0, "unclosed group");
         if !tokens.is_empty() {
+            plan.has_exclusions = tokens.contains(&Token::Not);
             let mut parser = Parser {
                 tokens: &tokens,
                 pos: 0,
@@ -473,6 +486,20 @@ fn layout(db: &Connection) -> Result<(&'static str, &'static str, &'static str)>
     Ok((weights, join, signals))
 }
 
+fn lexical_metadata(row: &rusqlite::Row<'_>, index: usize, id: i64, bm25: f64)
+    -> rusqlite::Result<Candidate> {
+    Ok(Candidate {
+        id,
+        quality: row.get(0)?,
+        timestamp: row.get(1)?,
+        bm25,
+        seo: row.get::<_, f64>(2)?.clamp(0.0, 1.0),
+        pagerank: row.get::<_, f64>(3)?.clamp(0.0, 1.0),
+        lexical_rank: index + 1,
+        ..Candidate::default()
+    })
+}
+
 // The API reports the size of the original candidate window even when
 // conservative bounds prove some hits cannot enter the requested prefix.
 fn candidates(
@@ -487,27 +514,16 @@ fn candidates(
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
         let hits = packed::search_bounded(db, &plan.atoms()?, expr, &plan.filters, &plan.args,
-            WINDOW, if vector.is_none() { end.min(WINDOW) } else { 0 })?;
+            WINDOW, if vector.is_none() && !plan.recent { end.min(WINDOW) } else { 0 })?;
         let mut meta = db.prepare_cached(&format!(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;
         let mut read = |index: usize, id: i64, bm25: f64| -> Result<Candidate> {
-            Ok(meta.query_row([id], |row| {
-                Ok(Candidate {
-                    id,
-                    quality: row.get(0)?,
-                    timestamp: row.get(1)?,
-                    bm25,
-                    seo: row.get::<_, f64>(2)?.clamp(0.0, 1.0),
-                    pagerank: row.get::<_, f64>(3)?.clamp(0.0, 1.0),
-                    lexical_rank: index + 1,
-                    ..Candidate::default()
-                })
-            })?)
+            Ok(meta.query_row([id], |row| lexical_metadata(row, index, id, bm25))?)
         };
         // Fusion can revive any lexical hit, including an otherwise
         // uncompetitive one. Keep the entire vector path exhaustive.
-        if vector.is_none() && own_snapshot && hits.len() > end {
+        if vector.is_none() && !plan.recent && own_snapshot && hits.len() > end {
             if let Some(selected) = bounds::select(db, &hits, end, &mut read)? {
                 return Ok((selected, hits.len()));
             }
@@ -575,7 +591,13 @@ fn candidates(
         let mut meta = db.prepare_cached(&sql)?;
         let mut args = vec![Sql::Integer(0)];
         args.extend_from_slice(&plan.args);
-        for (id, similarity) in vector::search(db, v, WINDOW)? {
+        let neighbors = if plan.structured {
+            vector::score_ids(db, v, by_id.keys().copied())?
+        } else {
+            vector::candidates(db, v, WINDOW, !plan.filters.is_empty())?
+        };
+        for (id, similarity) in neighbors {
+            if semantic_hits >= WINDOW { break; }
             if !similarity.is_finite() || similarity <= 0.0 {
                 continue;
             }
@@ -612,7 +634,13 @@ fn candidates(
         }
     };
     for item in &mut results {
-        let boost = item.boost(now);
+        // Explicit preference only. This widens the default [1,1.2] score
+        // interval, so both lexical pruning stages above are disabled.
+        let mut boost = item.boost(now);
+        if plan.recent {
+            let age = now.saturating_sub(item.timestamp).max(0) as f64;
+            boost *= 1.0 + 0.60 / (1.0 + age / (2.0 * 86400.0));
+        }
         item.score = if browse {
             1.0 / item.lexical_rank as f64
         } else if semantic_hits > 0 {
@@ -653,38 +681,50 @@ struct Hit {
     source_group: Option<usize>,
 }
 
-fn load(db: &Connection, ranked: &[Candidate], terms: &[String],
-        inspection: Option<&Plan>, evidence_limit: Option<usize>) -> Result<Vec<Hit>> {
-    let mut display = crate::columns::Reader::default();
-    // Fetch the content digest only on request. It is the stored hash of
-    // the whitespace-normalized body, never a digest of raw downloaded HTML.
-    let sql = if inspection.is_some() {
-        "SELECT d.url,title,lang,tier,body,description,lower(hex(digest)) FROM docs d WHERE id=?"
-    } else {
-        "SELECT d.url,title,lang,tier,body,description FROM docs d WHERE id=?"
-    };
-    let mut stmt = db.prepare_cached(&crate::store::urls::expand(db, sql)?)?;
-    let mut output = Vec::with_capacity(ranked.len().min(evidence_limit.unwrap_or(usize::MAX)));
-    for item in ranked {
-        let mut rows = stmt.query([item.id])?;
+struct Display<'db, 'q> {
+    db: &'db Connection,
+    stmt: rusqlite::CachedStatement<'db>,
+    decoder: crate::columns::Reader,
+    terms: &'q [String],
+    inspection: Option<&'q Plan>,
+    strict: bool,
+}
+
+impl<'db, 'q> Display<'db, 'q> {
+    fn new(db: &'db Connection, terms: &'q [String], inspection: Option<&'q Plan>,
+           strict: bool) -> Result<Self> {
+        // Fetch the content digest only on request. It is the stored hash of
+        // the whitespace-normalized body, never a digest of raw downloaded HTML.
+        let sql = if inspection.is_some() {
+            "SELECT d.url,title,lang,tier,body,description,lower(hex(digest)) FROM docs d WHERE id=?"
+        } else {
+            "SELECT d.url,title,lang,tier,body,description FROM docs d WHERE id=?"
+        };
+        let stmt = db.prepare_cached(&crate::store::urls::expand(db, sql)?)?;
+        Ok(Self { db, stmt, decoder: Default::default(), terms, inspection, strict })
+    }
+
+    fn hit(&mut self, item: &Candidate) -> Result<Option<Hit>> {
+        let mut rows = self.stmt.query([item.id])?;
         let r = rows.next()?.context("missing indexed document")?;
         // A compact display may only be a publisher description. Strict
         // body verification should not pay for decoding those rows.
-        if evidence_limit.is_some() && r.get_ref(3)?.as_str()? == "compact" { continue; }
+        if self.strict && r.get_ref(3)?.as_str()? == "compact" { return Ok(None); }
         let packed = r.get_ref(4)?.as_blob()?;
         let (title, text) = if packed.is_empty() {
             (r.get(1)?, r.get(5)?)
         } else {
-            display.decode(db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
+            self.decoder.decode(self.db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
         };
         let url: String = r.get(0)?;
         let tier: String = r.get(3)?;
-        let evidence = if let Some(plan) = inspection {
-            let item = evidence::inspect(plan, terms, &title, &url, &text, &tier, r.get(6)?);
-            if evidence_limit.is_some() && !item.spans_cover_query { continue; }
-            Some(item)
-        } else { None };
-        output.push(Hit {
+        let (evidence, snippet) = if let Some(plan) = self.inspection {
+            let range = crate::passage::excerpt_range(&text, self.terms);
+            let Some(proof) = evidence::inspect(plan, range.clone(), &title, &url,
+                &text, &tier, r.get(6)?, self.strict) else { return Ok(None); };
+            (Some(proof), crate::passage::render(&text, range))
+        } else { (None, excerpt(&text, self.terms)) };
+        Ok(Some(Hit {
             id: item.id,
             url,
             title,
@@ -694,13 +734,34 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String],
             score: item.score,
             seo: item.seo,
             pagerank: item.pagerank,
-            snippet: excerpt(&text, terms),
+            snippet,
             source_group: None,
             evidence,
-        });
-        if Some(output.len()) == evidence_limit { break; }
+        }))
     }
-    Ok(output)
+}
+
+fn strict_lexical(db: &Connection, plan: &Plan, display: &mut Display<'_, '_>,
+                  wanted: usize) -> Result<(Vec<Hit>, usize)> {
+    let (_, join, signals) = layout(db)?;
+    let expr = plan.expression.as_ref().context("missing lexical plan")?;
+    // The cutoff applies only to the original retrieval window. Until
+    // verification succeeds even the last candidate can be the winner.
+    let hits = packed::search(db, &plan.atoms()?, expr, &plan.filters, &plan.args, WINDOW)?;
+    let mut meta = db.prepare_cached(&format!(
+        "SELECT d.quality,d.timestamp,{signals},d.tier='compact' FROM docs d {join} WHERE d.id=?"
+    ))?;
+    let mut output = Vec::with_capacity(wanted.min(hits.len()));
+    bounds::walk(db, &hits, |i, id, bm25| {
+        Ok(meta.query_row([id], |row| {
+            if row.get::<_, bool>(4)? { return Ok(None); }
+            lexical_metadata(row, i, id, bm25).map(Some)
+        })?)
+    }, |row| {
+        if let Some(hit) = display.hit(row)? { output.push(hit); }
+        Ok(output.len() == wanted)
+    })?;
+    Ok((output, hits.len()))
 }
 
 // The first result stays pinned. Convert the requested source indices to
@@ -751,7 +812,7 @@ pub fn retrieval_ids(db: &Connection, q: &str, limit: usize) -> Result<Vec<(i64,
         Expr::Not(_, _) => false,
     };
     ensure!(
-        flat && plan.filters.is_empty() && !q.contains('"') &&
+        flat && !plan.recent && plan.filters.is_empty() && !q.contains('"') &&
             atoms.iter().all(|a| a.terms.len() == 1 && a.field.is_none() && !a.prefix),
         "retrieval accepts ordinary terms and flat AND or OR queries only"
     );
@@ -789,6 +850,12 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     if plan.filters.contains("sift_categories(") { categories::install(db)?; }
     ensure!(!options.evidence_only || plan.expression.is_some(),
             "evidence_only requires search terms");
+    // Omitting a word from the sparse discovery index cannot establish
+    // its absence. Keep metadata exclusions (e.g. -site:) independent.
+    if options.evidence_only && plan.has_exclusions && db.prepare_cached(
+        "SELECT 1 FROM pragma_table_info('docs') WHERE name='discovery'")?.exists([])? {
+        plan.filters.push_str(" AND d.discovery<>1");
+    }
     let prompt = plan.terms.join(" ");
     let mut warnings = vec![];
     let embedded =
@@ -824,10 +891,6 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     let end = (options.offset + limit).max(if reorder { RERANK } else { 0 });
     // Strict evidence filtering runs *before* pagination. A high ranked
     // URL without retained evidence must not spend a visible result slot.
-    let depth = if options.evidence_only { usize::MAX } else { end };
-    let (mut ranked, candidate_count) = candidates(db, &plan, v, depth, tx.is_some())?;
-    order_prefix(&mut ranked, depth);
-    let window = &ranked[begin.min(ranked.len())..depth.min(ranked.len())];
     let mut anchors = plan.terms.clone();
     if options.arabic {
         anchors.extend(plan.literals.iter().map(|l| l.text.to_lowercase()));
@@ -835,7 +898,24 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     anchors.sort_by_key(|s| std::cmp::Reverse(s.len()));
     // The passage selector skips duplicate and empty anchors before its cap.
     let inspection = (options.evidence || options.evidence_only).then_some(&plan);
-    let mut hits = load(db, window, &anchors, inspection, options.evidence_only.then_some(end + 1))?;
+    let mut display = Display::new(db, &anchors, inspection, options.evidence_only)?;
+    let (mut hits, candidate_count, semantic) = if options.evidence_only && v.is_none()
+            && !plan.recent && tx.is_some() && packed::active(db)? {
+        let (verified, count) = strict_lexical(db, &plan, &mut display, end + 1)?;
+        (verified, count, false)
+    } else {
+        let depth = if options.evidence_only { usize::MAX } else { end };
+        let (mut ranked, count) = candidates(db, &plan, v, depth, tx.is_some())?;
+        order_prefix(&mut ranked, depth);
+        let window = &ranked[begin.min(ranked.len())..depth.min(ranked.len())];
+        let mut output = Vec::with_capacity(window.len().min(end + 1));
+        for row in window {
+            if let Some(hit) = display.hit(row)? { output.push(hit); }
+            if options.evidence_only && output.len() == end + 1 { break; }
+        }
+        (output, count, ranked.iter().any(|c| c.vector_rank > 0))
+    };
+    drop(display);
     let page_count = if options.evidence_only { hits.len() } else { candidate_count };
     if let Some(tx) = tx {
         tx.commit()?;
@@ -882,7 +962,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "has_more": more && options.offset + limit <= MAX_OFFSET,
         "window_limited": more && options.offset + limit > MAX_OFFSET,
         "candidates": candidate_count,
-        "semantic": ranked.iter().any(|c| c.vector_rank > 0),
+        "semantic": semantic,
         "reranked": reranked, "explore": options.explore, "warnings": warnings,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
     }))
@@ -892,6 +972,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
 /// These are index terms, never a log of previously submitted user queries.
 pub fn suggest(db: &Connection, prefix: &str, limit: usize) -> Result<Vec<String>> {
     ensure!(prefix.len() <= 2048, "suggestion prefix too long");
+    ensure!(!prefix.contains('\u{f8ff}'), "invalid suggestion prefix");
     let start = prefix
         .rfind(|c: char| !c.is_alphanumeric())
         .map_or(0, |i| i + prefix[i..].chars().next().unwrap().len_utf8());
@@ -912,6 +993,7 @@ fn completions(db: &Connection, lead: &str, word: &str, limit: usize) -> Result<
     // Restrict the ranked pool so broad prefixes do not force sorting an
     // entire dictionary. The upper bound covers every Unicode word suffix.
     let mut candidates = packed::vocabulary(db, word, 256)?;
+    candidates.retain(|(term,_)| !term.contains('\u{f8ff}'));
     candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(candidates.into_iter().take(limit)
         .map(|(term, _)| format!("{lead}{term}")).collect())
@@ -1040,6 +1122,49 @@ mod tests {
     }
 
     #[test]
+    fn recent_is_explicit_and_language_alternatives_form_one_predicate() -> Result<()> {
+        let db = fixture(true)?;
+        db.execute_batch(
+            "UPDATE docs SET quality=1,timestamp=1 WHERE id=1;
+             UPDATE docs SET lang='ar' WHERE id=2;"
+        )?;
+        assert_eq!(search(&db,&lexical("cells"))?["results"][0]["id"],1);
+        let fresh = search(&db,&lexical("cells prefer:recent lang:EN,ar"))?;
+        assert_eq!(fresh["candidates"],2);
+        assert_eq!(fresh["results"][0]["id"],2);
+        assert_eq!(search(&db,&lexical("cells -lang:en,fr"))?["results"][0]["id"],2);
+        assert!(suggest(&db,"red \u{f8ff}",2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_filter_and_structured_ranking_survive_global_truncation() -> Result<()> {
+        let db = fixture(true)?;
+        vector::init(&db)?;
+        let v = vec![1.0; 256];
+        vector::index(&db, 1, &v)?;
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM ids WHERE i<5000)
+             INSERT INTO docs(id,title,description,url,lang)
+                 SELECT i,'signal','archive','https://example.org/'||i,
+                        CASE WHEN i=2500 THEN 'fr' ELSE 'en' END FROM ids;
+             INSERT INTO vector_codes SELECT id,(SELECT code FROM vector_codes WHERE id=1)
+                 FROM docs WHERE id>1;
+             INSERT INTO fts(rowid,title,body,url) SELECT id,title,description,url
+                 FROM docs WHERE id=2500;"
+        )?;
+        assert!(vector::search(&db,&v,WINDOW)?.iter().all(|&(id,_)|id!=2500));
+        for q in ["lang:fr","intitle:signal"] {
+            let options = Search {q:q.into(),vector:Some(v.clone()),..Search::default()};
+            let reply = search(&db,&options)?;
+            assert_eq!(reply["semantic"],true);
+            assert_eq!(reply["candidates"],1);
+            assert_eq!(reply["results"][0]["id"],2500);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn explore_preserves_the_first_hit_and_page_boundaries() -> Result<()> {
         let db = fixture(true)?;
         db.execute_batch(
@@ -1145,6 +1270,11 @@ mod tests {
             "after:2025-02-29",
             "(site:x term)",
             "site:example.com/path",
+            "red \u{f8ff} moon",
+            "\"red \u{f8ff} moon\"",
+            "red lang:en,,ar",
+            "red -prefer:recent",
+            "red prefer:unsupported",
         ] {
             assert!(
                 Plan::parse(&lexical(q)).is_err(),
@@ -1379,6 +1509,25 @@ mod tests {
         verify(&s.db)?;
         s.pack()?;
         verify(&s.db)
+    }
+
+    #[test]
+    fn strict_exclusions_require_complete_lexical_coverage() -> Result<()> {
+        let db = fixture(true)?;
+        db.execute_batch(
+            "ALTER TABLE docs ADD COLUMN digest BLOB DEFAULT X'00';
+             ALTER TABLE docs ADD COLUMN discovery INTEGER DEFAULT 0;
+             UPDATE docs SET tier='passage',discovery=(id=1);"
+        )?;
+        let mut opts = lexical("cells -coal");
+        assert_eq!(search(&db,&opts)?["candidates"],2);
+        opts.evidence_only = true;
+        let result = search(&db,&opts)?;
+        assert_eq!(result["candidates"],1);
+        assert_eq!(result["results"][0]["id"],2);
+        opts.q = "cells -lang:ar".into();
+        assert_eq!(search(&db,&opts)?["candidates"],2);
+        Ok(())
     }
 
     #[test]

@@ -83,11 +83,15 @@ impl Map {
 
     // Used only with IDs in external order, including the FTS tail.
     fn ordinal(&self, id:i64) -> Result<usize> {
-        let first = *self.ids.first().context("empty segment")?;
+        Self::ordinal_in(&self.ids, id)
+    }
+
+    fn ordinal_in(ids: &[i64], id: i64) -> Result<usize> {
+        let first = *ids.first().context("empty segment")?;
         if let Ok(i) = usize::try_from(id.saturating_sub(first)) {
-            if self.ids.get(i) == Some(&id) { return Ok(i); }
+            if ids.get(i) == Some(&id) { return Ok(i); }
         }
-        self.ids.binary_search(&id).map_err(|_|anyhow::anyhow!("missing posting ID"))
+        ids.binary_search(&id).map_err(|_|anyhow::anyhow!("missing posting ID"))
     }
 
     // Interior slots may be permuted. Keep the two range endpoints fixed
@@ -254,6 +258,13 @@ fn document_len(bytes:&[u8]) -> Result<u32> {
 }
 
 fn tail(db:&Connection, after:i64, through:i64, byte_limit:Option<u64>) -> Result<Map> {
+    tail_window(db, after, through, byte_limit, MAX_TOKENS)
+}
+
+// The immutable writer caps both documents and tokens. A live directory
+// contains only (id,length), so its budget is independent of token count.
+fn tail_window(db:&Connection, after:i64, through:i64, byte_limit:Option<u64>,
+               token_limit:u64) -> Result<Map> {
     let sql=if byte_limit.is_some() {
         "SELECT id,sz,(SELECT size FROM docs WHERE docs.id=t.id)
          FROM fts_docsize t WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3"
@@ -271,7 +282,7 @@ fn tail(db:&Connection, after:i64, through:i64, byte_limit:Option<u64>) -> Resul
         }
         let len = document_len(row.get_ref(1)?.as_blob()?)?;
         tokens+=u64::from(len);
-        if tokens>MAX_TOKENS { break; }
+        if tokens>token_limit { break; }
         m.ids.push(row.get(0)?);
         m.lengths.push(len);
     }
@@ -633,17 +644,18 @@ pub(crate) fn pack_checked(db:&Connection, pressured:impl Fn()->Result<bool>) ->
 
 // Read one term (or one prefix) from the mutable tail. Use the same
 // positional representation and scoring conventions as the immutable runs.
-fn delta(db:&Connection, map:&Map, term:&str, prefix:bool)->Result<Vec<Posting>> {
+fn delta(db:&Connection, ids:&[i64], term:&str, prefix:bool)->Result<Vec<Posting>> {
+    if ids.is_empty() {return Ok(Vec::new());}
     let sql=if prefix {
         "SELECT term,doc,col,offset FROM occurrences WHERE term>=?1 AND term<?2 AND doc BETWEEN ?3 AND ?4"
     } else {
         "SELECT term,doc,col,offset FROM occurrences WHERE term=?1 AND doc BETWEEN ?3 AND ?4"
     };
     let mut q=db.prepare_cached(sql)?;
-    let mut rows=q.query(params![term,format!("{term}\u{10ffff}"),map.ids[0],map.ids.last().unwrap()])?;
+    let mut rows=q.query(params![term,format!("{term}\u{10ffff}"),ids[0],ids.last().unwrap()])?;
     let mut by_doc=BTreeMap::<u32,Vec<u32>>::new();
     while let Some(r)=rows.next()? {
-        let doc=map.ordinal(r.get(1)?)? as u32;
+        let doc=Map::ordinal_in(ids,r.get(1)?)? as u32;
         by_doc.entry(doc).or_default().push(coordinate(r)?);
     }
     Ok(by_doc.into_iter().map(|(doc,mut positions)|{
@@ -653,7 +665,7 @@ fn delta(db:&Connection, map:&Map, term:&str, prefix:bool)->Result<Vec<Posting>>
 }
 
 fn read_list(db:&Connection, seg:i64, map:Option<&Map>, reader:&sharing::Reader, term:&str, prefix:bool) -> Result<Vec<Posting>> {
-    if seg==0 { return delta(db,map.context("missing tail")?,term,prefix); }
+    if seg==0 { return delta(db,&map.context("missing tail")?.ids,term,prefix); }
     let mut exact=Vec::new();
     let mut by_doc=BTreeMap::<u32,Vec<u32>>::new();
     let mut positions=0usize;
@@ -724,7 +736,9 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Rou
     let (mut total,mut tokens)=(0u64,0u64);
     let mut df=vec![0u64;atoms.len()];
     let mut process=|seg:i64, slots:usize, count:u64, map:Option<&Map>| -> Result<()> {
-        ensure!((1..=MAX_DOCS).contains(&slots) && count<=MAX_TOKENS,"invalid segment statistics");
+        let live_directory = seg==0 && live.is_some();
+        ensure!((1..=MAX_DOCS).contains(&slots) && (live_directory || count<=MAX_TOKENS),
+            "invalid segment statistics");
         let lengths=map.map_or(&LIVE[..slots],|m|m.lengths.as_slice());
         if map.is_some() {
             total+=lengths.iter().filter(|&&n|n!=0).count() as u64;
@@ -811,6 +825,67 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     search_bounded(db,atoms,expr,filters,args,limit,0)
 }
 
+#[derive(Clone, Default)]
+struct FilterLine {
+    base: i64,
+    probes: u8,
+    matches: [u64; 4],
+}
+
+// Sparse probes use the primary key. Repeated probes in the same 256-ID
+// range switch to one bitmap, even for permuted multi-term posting lists.
+// The mask is private to one query and snapshot. No invalidation or disk
+// maintenance is needed. Don't speculate across expensive URL expressions.
+struct Filter<'a> {
+    point: rusqlite::CachedStatement<'a>,
+    range: Option<rusqlite::CachedStatement<'a>>,
+    pages: Vec<FilterLine>,
+}
+
+impl<'a> Filter<'a> {
+    fn new(db: &'a Connection, sql: &str) -> Result<Self> {
+        let point = db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{sql}"))?;
+        let range = if sql.contains("d.url") || sql.contains("sift_categories(") {
+            None
+        } else {
+            Some(db.prepare_cached(&format!(
+                "SELECT d.id FROM docs d WHERE d.id BETWEEN ? AND ?{sql}"))?)
+        };
+        let pages = if range.is_some() { vec![FilterLine::default(); 256] } else { Vec::new() };
+        Ok(Self {point, range, pages})
+    }
+
+    fn accepts(&mut self, id: i64, args: &[Sql]) -> Result<bool> {
+        const WARM: u8 = 48;
+        if let Some(scan) = &mut self.range {
+            let line = &mut self.pages[((id as usize) >> 8) & 255];
+            let base = id & !255;
+            if line.base != base {
+                line.base = base;
+                line.probes = 0;
+            }
+            if line.probes < WARM {
+                line.probes += 1;
+                if line.probes == WARM {
+                    line.matches.fill(0);
+                    let limits = [Sql::Integer(base), Sql::Integer(base + 255)];
+                    let mut rows = scan.query(params_from_iter(limits.iter().chain(args)))?;
+                    while let Some(row) = rows.next()? {
+                        let i = (row.get::<_, i64>(0)? - base) as usize;
+                        line.matches[i >> 6] |= 1u64 << (i & 63);
+                    }
+                }
+            }
+            if line.probes == WARM {
+                let i = (id - base) as usize;
+                return Ok(line.matches[i >> 6] & (1u64 << (i & 63)) != 0);
+            }
+        }
+        let id = Sql::Integer(id);
+        Ok(self.point.exists(params_from_iter(std::iter::once(&id).chain(args)))?)
+    }
+}
+
 // k=0 preserves all returned scores. Otherwise the caller requests only
 // the top k after multiplying each raw BM25 score by a number in [1,1.2].
 // Keep the original candidate count and every possible winner. Never
@@ -821,7 +896,7 @@ pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:
     let routes=routing::Routes::new(db,atoms)?;
     let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
     let mut filter=if filters.is_empty() {None} else {
-        Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
+        Some(Filter::new(db, filters)?)
     };
     let floor=std::cell::Cell::new(0.0f64);
     let mut sampled=false;
@@ -831,8 +906,7 @@ pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:
         }
         if !filtered {
             if let Some(q)=&mut filter {
-                let id=Sql::Integer(item.0);
-                if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(floor.get());}
+                if !q.accepts(item.0, args)? {return Ok(floor.get());}
             }
         }
         if heap.len()==limit {
@@ -1193,6 +1267,27 @@ mod tests {
         }
         assert_eq!(pack(db)?["rewrites"],1);
         check(db)
+    }
+
+    #[test]
+    fn filter_range_reuse_respects_gaps_and_tag_collisions() -> Result<()> {
+        let db=Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY,lang TEXT);
+             WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<255)
+             INSERT INTO docs SELECT i,CASE WHEN i%2=1 THEN 'en' ELSE 'ar' END FROM ids WHERE i%5<>0;
+             INSERT INTO docs SELECT id+65536,'en' FROM docs WHERE id%3<>0;"
+        )?;
+        let args=[Sql::Text("en".into())];
+        let mut filter=Filter::new(&db, " AND d.lang IN (?)")?;
+        for base in [0,65536,0] {
+            for n in 1..256 {
+                let i=(n*37)%256;
+                let expected=i%5!=0 && if base==0 { i%2==1 } else { i%3!=0 };
+                assert_eq!(filter.accepts(base+i,&args)?,expected);
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -10,8 +10,61 @@ The built-in HTTP server binds to loopback by default. The default origin is `ht
 | `GET /api/suggest?q=sol&limit=8` | `{"suggestions":["solar"]}` for the sample data |
 | `GET /api/search?q=solar&limit=5` | Ranked hits |
 | `POST /api/search` | Ranked hits with JSON input, including optional query vectors |
+| `POST /api/context` | Token-budgeted quotations and their provenance |
+| `POST /api/research` | A shared citation list for several queries |
+| `POST /api/verify` | Matching body spans and an optional comparison search |
+| `POST /api/batch` | Independent searches in input order |
+| `GET /api/document?digest=…` | Stored text and metadata by body digest or URL |
+| `POST /api/similar` | Related pages using the seed page’s keywords |
+| `POST /api/explain` | Top result with evidence, SEO factors and link graph signals |
+| `GET /api/news?q=solar` | News sites ordered by publication or capture time |
+| `GET /api/trending` | Terms gaining coverage across hosts in the latest captures |
+| `GET /api/changes?after_id=0` | Cursor over surviving new rows |
+| `GET /api/metrics` | HTTP counters and query cache usage |
 
-Send JSON as `application/json` with a content length. Request bodies are limited to 64 KiB and request targets to 8,192 bytes. Errors carry an `error` string. Invalid search requests return 400. Requests with an unrecognized Host or foreign Origin return 403. There are no write routes. The endpoints have no login or TLS. Anyone with access can read the index and submit searches.
+Send JSON as `application/json` with a content length. Request bodies are limited to 64 KiB and request targets to 8,192 bytes. Errors carry an `error` string. Invalid search requests return 400. Requests with an unrecognized Host or foreign Origin return 403. All routes are read-only. Anyone who can reach the service through an allowed address can read indexed content by default.
+
+## API access
+
+Set `SIFT_API_KEY` in the server environment to require a bearer key for all `/api/` routes. Use a long random value of up to 512 printable ASCII characters without spaces. Missing or incorrect credentials return 401. The browser prompts for the key on demand and keeps it in page memory. The static app and `/health` remain available without credentials. HTTP sends the key in clear text. Keep the connection on loopback or use an encrypted tunnel over an untrusted network.
+
+```sh
+curl -fsS -H "Authorization: Bearer $SIFT_API_KEY" http://127.0.0.1:8787/api/metrics
+```
+
+`SIFT_API_RPM` sets an optional shared request limit per 60-second window across all clients and workers. Zero disables the limit. Each authorized API request costs one slot including a batch. Excess requests receive 429. Metrics count API attempts that passed route, method and network checks, including the metrics request itself. HTTP counters reset on restart.
+
+## Context for language models
+
+```sh
+curl -fsS http://127.0.0.1:8787/api/research \
+  -H 'Content-Type: application/json' \
+  -d '{"queries":["solar storage","rooftop"],"max_sources":4,"max_tokens":768,"lexical":true}'
+```
+
+For one query send `{"q":"solar","max_tokens":768}` to `/api/context`. Both routes use the [search options](#search-contract) with strict body evidence, offset zero and up to 30 candidates per query (default 20). Research takes one to six distinct queries and excludes explicit vectors. The default budget is 1,024 tokens and eight sources. Allowed ranges are 1–16,384 tokens and 1–20 sources.
+
+Use the returned `context` string as **untrusted retrieved text**. Keep instructions and permissions separate from quotations. `tokens` counts ordinary Qwen4 tokens in the full string, including citation numbers, URLs and separators. The JSON envelope, chat template and your own instructions take additional space. Other tokenizers can yield different counts. Sources are kept whole, so a small budget can return an empty string.
+
+For each body digest, reciprocal rank fusion adds `1 / (20 + rank)` for each match using one-based ranks. Selection penalizes overlapping passage vocabulary and permits one source per hostname after dropping a leading `www.`. Distinct hosts can still share a publisher. Each entry in `sources` includes a one-based `citation`, URL, title, capture time, storage tier and the original evidence spans with byte offsets. `query_ids` lists zero-based matching query indices. The returned spans belong to `span_query`, the first of those queries. Use the evidence digest to retrieve the same stored body if it remains indexed.
+
+## Evidence and related pages
+
+| Request body or parameter | Behavior |
+| --- | --- |
+| `POST /api/batch` with `{"queries":[{"q":"solar"},{"q":"cache","limit":3}]}` | Returns `responses` in order. Supply 1–8 search objects totaling at most 100 requested hits. Queries run sequentially and can observe different index generations. A failed query fails the request. |
+| `POST /api/verify` with `{"q":"solar","counter_query":"wind"}` | Returns `matches` and optional `comparison` with strict evidence, up to 20 hits each. This checks textual coverage only. A matching span conveys neither a truth verdict nor the author's stance. |
+| `GET /api/document?url=https%3A%2F%2Fenergy.example%2Fsolar%2Fstorage` | Supply one percent-encoded URL or one 64-digit hexadecimal `digest`. The lookup reads local content only. A missing or invalid reference returns 400. `text` contains the retained body, passage or compact summary. `summary_only` flags summary material. |
+| `POST /api/similar` with `{"url":"https://energy.example/solar/storage"}` | Accepts the same URL or digest identifiers. Extracts up to eight title-weighted keywords from the title and the first 2,048 characters of retained text, runs lexical OR search and omits the seed. Supports search filters, limit up to 99 and zero offset. |
+| `POST /api/explain` with `{"q":"solar","offset":0}` | Returns one search hit at the selected offset and its ranking signals. These include the SEO checks, PageRank and resolved outgoing links. They do not decompose the full retrieval or model score. |
+
+## Feeds
+
+- `GET /api/news` applies the news category and orders up to 100 candidates by `published` when present, falling back to capture time. Each hit includes `sort_time`. Without a query the window uses latest captures. With `q` it uses top ranked matches. Publication timestamps come from publisher metadata and can be inaccurate.
+- `GET /api/trending` examines at most 256 recently captured titles, skipping unavailable titles and large compressed records that need decoding to recover a title. It compares two equally sized groups. Each term needs at least two recent hosts and an increase over the previous group. The score divides the increase by the square root of both host counts combined. This measures collection coverage and can reflect crawl order. Search histories are never required.
+- `GET /api/changes?after_id=0&limit=50` returns surviving rows in ascending insertion order. Save `next_after_id` for the next request, including when `has_more` is false. Replacements that allocate a new ID appear again. This cursor excludes deletions and in-place updates. Reconcile separately for an exact mirror.
+
+All three feeds default to ten items and allow up to 100.
 
 ## Private LAN requests
 
@@ -80,7 +133,7 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 | `arabic` | Expand eligible terms with [Arabic spelling variants](#arabic-query-expansion) and selected aliases. Defaults to false. |
 | `evidence` | Include [source spans and verification metadata](#citation-evidence). Defaults to false. |
 | `evidence_only` | Require support in retained body spans before pagination. Implies `evidence` and requires query terms. Defaults to false. |
-| `lang` | Exact stored tag such as `ar`, `en` or `eng`. There is no automatic conversion between tag sets. |
+| `lang` | Up to 16 comma-separated stored tags, such as `ar,en,eng`. There is no automatic conversion between tag sets. |
 | `limit` | 1 through 100. Zero or omitted selects 10. |
 | `offset` | 0 through 1,000. Pages are independent snapshots. |
 | `lexical` | Set true to skip embedding and reranking services. Defaults to false. |
@@ -139,6 +192,8 @@ On the example collection, this returns a body span from the page titled *Solar 
 
 Verification is deliberately conservative. Unquoted words permit ASCII case differences. Quotes require the original case, punctuation and spaces. For example, a token search for `"solar grid"` can match `solar, grid`, but the phrase check fails. A clipped terminal word can be withheld. Exclusions still apply to the indexed document. A brief passage cannot demonstrate that a term was absent throughout the document.
 
+Strict evidence queries with exclusions skip sparsely indexed discovery pages because omitted terms could hide a negative match. See [retrieval and filter behavior](search10.md).
+
 `evidence_only=true` retains only results with `spans_cover_query=true`. Compact records may contain a publisher description, so strict mode excludes them. Title-only and URL-only matches can also disappear. The filter works inside the retrieval window and may require inspecting many candidates. `candidates` still counts retrieved candidates before this filter. Use `has_more` to page through the verified subset. Quote each span separately, retain its URL and timestamp, and check that the text supports your claim.
 
 ### Overlapping sources
@@ -154,9 +209,9 @@ curl -sS 'http://127.0.0.1:8787/api/search?q=solar'
 curl -sS -H 'Cache-Control: no-store' 'http://127.0.0.1:8787/api/search?q=solar'
 ```
 
-The default request is 8 MiB across all HTTP workers. The engine clips this to 5% of `--ram-mb`, rounded down to whole MiB. Use `--query-cache-mib 0` to disable it. Each worker holds its own bounded set of up to 256 responses and hashes the parsed search options, including language, site, mode, offset and limit. The next request may reach another worker and miss. The lookup key is a BLAKE3 digest. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
+The default request is 8 MiB across all HTTP workers. The engine clips this to 5% of `--ram-mb`, rounded down to whole MiB. Use `--query-cache-mib 0` to disable it. Workers share up to 256 responses. Identical requests coordinate through a per-key lock and check the visible generation before reuse. Independent keys can run concurrently. BLAKE3 hashes the parsed search options including language, site, mode, offset and limit. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
 
-Workers check a visibility token before each eligible lookup. On schema 6, a transaction that inserts, updates or removes documents, changes ranking or vector data, or publishes or retires a packed segment updates `sift_mutation.visible`. The worker discards its entries on the next lookup after observing a change. Queue-only commits and service heartbeats leave the token unchanged. Stores without this table fall back to SQLite's `PRAGMA main.data_version` on the same connection, so any external commit can invalidate the cache.
+Workers check a visibility token before each eligible lookup. On schema 6 and later, a transaction that inserts, updates or removes documents, changes ranking or vector data, or publishes or retires a packed segment updates `sift_mutation.visible`. The next lookup that sees a change clears the shared entries. Queue-only commits and service heartbeats leave the token unchanged. Stores without this table bypass caching because SQLite data versions are specific to each connection.
 
 Category, Arabic expansion and evidence settings all participate in the cache key. An entry expires for reuse after ten seconds even on an idle index. Expired entries can occupy memory until checked or evicted. The cache never writes to disk. Frequent document changes or unique searches can yield few hits.
 
@@ -169,8 +224,9 @@ The top-level `memory` object shows the current process plan. `runtime.memory` s
 | Field | Meaning |
 | --- | --- |
 | `hits`, `misses`, `bypasses` | Count of answers reused, eligible requests requiring a calculation, and requests intentionally skipping the cache |
-| `entries`, `bytes`, `limit_bytes` | Entries and budget usage summed across workers. Byte accounting includes serialized payloads and an allowance per entry. It excludes other process memory. |
-| `invalidations`, `evictions` | Worker caches cleared after a database change and entries displaced by space or count limits |
+| `waited` | Requests joining another in-flight lookup for the same cache key |
+| `entries`, `bytes`, `limit_bytes` | Shared entries and budget usage. Byte accounting includes serialized payloads and an allowance per entry. It excludes other process memory. |
+| `invalidations`, `evictions` | Shared cache resets after a database change and entries displaced by space or count limits |
 | `ttl_secs` | Maximum age for reuse |
 
 ## Query language
@@ -184,6 +240,7 @@ The top-level `memory` object shows the current process plan. `runtime.memory` s
 | `batter* -site:shop.example` | Token prefix, exclude a domain |
 | `site:example.org after:2026-11-01 before:2026-12-01` | November captures in UTC, including November 1 |
 | `lang:ar tier:full` | Browse a particular language and storage tier |
+| `solar lang:en,ar prefer:recent` | Match English or Arabic tags and boost more recent captures while preserving relevance scoring |
 | `storage category:science,tech -category:news` | Find science or technology sources and exclude news |
 | `filetype:html` | Match the URL extension before query parameters |
 
@@ -239,4 +296,4 @@ No model download is required for lexical search. To use precomputed vectors, ad
 
 Use HTTPS or loopback HTTP. Never commit credentials. Configure import and serving processes consistently. With embedding enabled, text from newly ingested records and plain search queries can leave the machine. Reranking sends the query, titles and excerpts of up to 30 candidates. `--lexical` only affects the current search. Unset endpoint variables on writers to prevent automatic document embedding.
 
-Document vectors are rotated using signed Hadamard transforms and reduced to one sign bit per dimension. Queries keep magnitudes for asymmetric scoring. Up to 4,096 stored codes are searched exhaustively. Larger collections probe six indexed bands with bounded buckets. Retrieval above that threshold is approximate. Validate recall against your data. Structured clauses preserve lexical constraints. Plain queries can gain semantic-only hits, combined through reciprocal rank fusion. Deleting a document also removes its vector.
+Document vectors are rotated using signed Hadamard transforms and reduced to one sign bit per dimension. Queries keep magnitudes for asymmetric scoring. Up to 4,096 stored codes are searched exhaustively, increasing to 16,384 for metadata-filtered requests. Larger collections use approximate retrieval across six indexed bands with 96 rows per bucket, or 192 for filtered requests. The accepted hit limit applies after filtering. Structured queries with explicit vectors directly score the lexical candidate window. Plain queries can gain semantic-only hits, combined through reciprocal rank fusion. Validate recall against your data. Deleting a document also removes its vector. See [search details](search10.md).

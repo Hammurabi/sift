@@ -1,0 +1,5 @@
+{"q":"solar","grades":{"https://energy.example/storage":3,"https://field.example/shade":2,"https://grid.example/tariffs":0,"https://materials.example/lifetime":0}}
+{"q":"battery","grades":{"https://energy.example/storage":2,"https://field.example/shade":1,"https://grid.example/tariffs":0,"https://materials.example/lifetime":3}}
+{"q":"shade","grades":{"https://energy.example/storage":0,"https://field.example/shade":3,"https://grid.example/tariffs":0,"https://materials.example/lifetime":0}}
+{"q":"charging","grades":{"https://energy.example/storage":0,"https://field.example/shade":0,"https://grid.example/tariffs":3,"https://materials.example/lifetime":0}}
+{"q":"cell aging","grades":{"https://energy.example/storage":0,"https://field.example/shade":0,"https://grid.example/tariffs":0,"https://materials.example/lifetime":3}}

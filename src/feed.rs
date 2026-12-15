@@ -2,12 +2,40 @@
 use super::{checked, MAX_URL, MAX_XML_LINKS};
 use anyhow::{bail, ensure, Result};
 use quick_xml::{escape::unescape, events::Event, Reader};
-use std::{collections::HashSet, str::from_utf8};
+use std::{collections::{HashMap, HashSet}, str::from_utf8};
 use url::Url;
 
-fn admit(out: &mut Vec<String>, seen: &mut HashSet<Url>, base: &Url, raw: &str, sitemap: bool) {
+// Keep publication time separate from fetch time, feed update time and
+// sitemap lastmod. Those are different events. Reject speculative dates.
+pub(super) fn published(raw: &str) -> Option<i64> {
     let raw = raw.trim();
-    if out.len() >= MAX_XML_LINKS || raw.is_empty() || raw.len() > MAX_URL {
+    if raw.len() > 96 { return None; }
+    let value = chrono::DateTime::parse_from_rfc3339(raw)
+        .or_else(|_| chrono::DateTime::parse_from_rfc2822(raw))
+        .map(|t| t.timestamp()).ok()
+        .or_else(|| chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?
+            .and_hms_opt(0,0,0).map(|t| t.and_utc().timestamp()))?;
+    (value > 0 && value <= crate::store::now()).then_some(value)
+}
+
+#[derive(Default)]
+pub(super) struct Window {
+    pub links: Vec<String>,
+    pub dates: HashMap<String,i64>,
+    pub next: Option<u32>,
+}
+
+struct Batch {
+    window: Window,
+    seen: HashSet<Url>,
+    position: u32,
+    skip: u32,
+    limit: usize,
+}
+
+fn admit(batch: &mut Batch, base: &Url, raw: &str, sitemap: bool) {
+    let raw = raw.trim();
+    if batch.window.next.is_some() || raw.is_empty() || raw.len() > MAX_URL {
         return;
     }
     let parsed = if sitemap {
@@ -17,16 +45,32 @@ fn admit(out: &mut Vec<String>, seen: &mut HashSet<Url>, base: &Url, raw: &str, 
     };
     let Ok(parsed) = parsed else { return };
     let Ok(url) = checked(parsed) else { return };
-    if (!sitemap || url.host_str() == base.host_str()) && seen.insert(url.clone()) {
-        out.push(url.into());
+    if sitemap && url.host_str() != base.host_str() { return; }
+    if batch.window.links.len() >= batch.limit {
+        batch.window.next = Some(batch.position);
+        return;
+    }
+    batch.position += 1;
+    if batch.position > batch.skip && batch.seen.insert(url.clone()) {
+        batch.window.links.push(url.into());
     }
 }
 
-pub(super) fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
+#[derive(Clone, Copy)]
+enum Field { Location(bool), Published }
+
+#[cfg(test)]
+fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
+    Ok(window(text,base,0,MAX_XML_LINKS)?.links)
+}
+
+pub(super) fn window(text: &str, base: &Url, skip:u32, limit:usize) -> Result<Window> {
     let mut xml = Reader::from_str(text);
     xml.config_mut().expand_empty_elements = true;
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut batch = Batch { window: Window::default(), seen: HashSet::new(),
+        position: 0, skip, limit: limit.clamp(1, MAX_XML_LINKS) };
+    let mut entry = None;
+    let mut date = None;
     let mut path = Vec::<String>::new();
     let mut root = false;
     let mut capture = None;
@@ -47,14 +91,23 @@ pub(super) fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
                 capture = None;
                 let parent = path.last().map(String::as_str);
                 let first = path.first().map(String::as_str);
-                if out.len() < MAX_XML_LINKS {
+                if entry.is_none() && matches!(name,"entry" | "item" | "url") {
+                    entry = Some((path.len(),batch.window.links.len()));
+                    date = None;
+                }
+                if batch.window.next.is_none() {
                     match (first, parent, name, path.len()) {
                         (Some("urlset"), Some("url"), "loc", 2)
                         | (Some("sitemapindex"), Some("sitemap"), "loc", 2) => {
-                            capture = Some(true);
+                            capture = Some(Field::Location(true));
                         }
                         (Some("rss" | "RDF"), Some("item"), "link", _) => {
-                            capture = Some(false);
+                            capture = Some(Field::Location(false));
+                        }
+                        (Some("rss" | "RDF"), Some("item"), "pubDate", _)
+                        | (Some("feed" | "entry"), Some("entry"), "published", _)
+                        | (Some("urlset"), Some("news"), "publication_date", 3) => {
+                            capture = Some(Field::Published);
                         }
                         (Some("feed" | "entry"), Some("entry"), "link", _) => {
                             let mut href = None;
@@ -78,7 +131,7 @@ pub(super) fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
                                 }
                             }
                             if let (true, Some(href)) = (alternate, href) {
-                                admit(&mut out, &mut seen, base, &href, false);
+                                admit(&mut batch, base, &href, false);
                             }
                         }
                         _ => {}
@@ -100,13 +153,26 @@ pub(super) fn discover(text: &str, base: &Url) -> Result<Vec<String>> {
             }
             Event::End(_) => {
                 ensure!(path.pop().is_some(), "XML closing tag without opening tag");
-                if let Some(sitemap) = capture.take() {
-                    admit(&mut out, &mut seen, base, &value, sitemap);
+                match capture.take() {
+                    Some(Field::Location(sitemap)) => admit(&mut batch, base, &value, sitemap),
+                    Some(Field::Published) => date = published(&value),
+                    None => {}
+                }
+                if let Some((_,start)) = entry.filter(|(depth,_)| *depth==path.len()) {
+                    // A syndicator cannot backdate or promote another origin's article.
+                    if let Some(stamp) = date {
+                        for link in &batch.window.links[start..] {
+                            if Url::parse(link)?.origin()==base.origin() {
+                                batch.window.dates.insert(link.clone(),stamp);
+                            }
+                        }
+                    }
+                    entry=None;
                 }
             }
             Event::Eof => {
                 ensure!(root && path.is_empty(), "incomplete XML document");
-                return Ok(out);
+                return Ok(batch.window);
             }
             _ => {}
         }
@@ -136,6 +202,25 @@ mod tests {
         assert_eq!(links, vec!["https://example.org/a?x=1&y=2"]);
         assert_eq!(read("<sitemapindex><sitemap><loc>https://example.org/f.xml</loc></sitemap></sitemapindex>").unwrap(),
             vec!["https://example.org/f.xml"]);
+    }
+
+    #[test]
+    fn feed_dates_use_publication_only_and_stay_on_origin() -> Result<()> {
+        let base=Url::parse("https://example.org/feed")?;
+        let xml="<feed><entry><published>2023-01-01T00:00:00Z</published><link href='/a'/></entry>
+            <entry><link href='https://other.example/a'/><published>2023-01-01</published></entry>
+            <entry><link href='/b'/><updated>2023-01-02</updated></entry></feed>";
+        let first=window(xml,&base,0,2)?;
+        assert_eq!(first.next,Some(2));
+        assert_eq!(first.dates.len(),1);
+        assert_eq!(first.dates["https://example.org/a"],1672531200);
+        let rest=window(xml,&base,2,2)?;
+        assert_eq!(rest.links,["https://example.org/b"]);
+        assert!(rest.dates.is_empty());
+        assert!(rest.next.is_none());
+        assert_eq!(published("Sun, 01 Jan 2023 00:00:00 +0000"),Some(1672531200));
+        assert!(published("2999-01-01").is_none());
+        Ok(())
     }
 
     #[test]

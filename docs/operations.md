@@ -15,11 +15,25 @@ sift --dir ./sift-data maintain
 sift --dir ./sift-data check
 ```
 
-The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB. Explicit changes persist. Stop writers before resizing. A reduction that cannot fit the existing main file fails. To back up a store, stop all processes and copy the entire directory to a private destination with room for another copy. A live copy of the main file alone can miss committed WAL data.
+The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB. Explicit changes persist. Stop writers before resizing. A reduction that cannot fit the existing main file fails.
+
+### Snapshot and restore
+
+```sh
+sift --dir ./web backup /mnt/backups/web-2026-12-15
+sift --dir /mnt/backups/web-2026-12-15 stats
+sift --dir /mnt/backups/web-2026-12-15 check
+```
+
+Use a new destination under an existing private directory, preferably on a separate device. The online backup copies one committed SQLite snapshot, including committed WAL data, queue state, removal rules and the last recorded write history. The copy has no running collector. SIFT runs SQLite's `quick_check` and publishes `sift.sqlite3` only after flushing and closing the output. Existing destinations are refused. An interrupted attempt may leave a `snapshot.partial` file. Discard that incomplete directory after inspecting it and retry with a new path.
+
+Allow space for a full copy, including free database pages, outside the source budget. Schedule snapshots during quiet periods. Writers can continue while a snapshot holds an old generation, which can prevent WAL reuse. The copy checks source pressure between batches and aborts above the usual 90% threshold. On a very busy store, stop the collector before retrying. Copying only the main file of a live store can omit committed data.
+
+To restore, keep the original store untouched. Stop writers, copy the complete backup directory to a fresh working directory, run `check` there, and point `--dir` at the verified copy. Preserve any newer removal requests separately and replay them before serving a restored store.
 
 ### Upgrade and consolidate
 
-Stop all processes and back up the directory before the first 0.9 write. This write upgrades the schema to version 6. Upgrade every reader to 0.9 before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
+Stop all processes and back up the directory before the first write with this release. This write upgrades the schema to version 7. Upgrade every reader before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
 
 ```sh
 sift --dir ./sift-data pack
@@ -29,7 +43,7 @@ sift --dir ./sift-data stats
 
 Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
 
-Existing 0.6, 0.7 and 0.8 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
+Existing 0.6 through 0.9 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command decodes display copies in addition to validating the positional index.
 
 ### What the limit covers
 
@@ -88,7 +102,18 @@ sift --dir ./web --ram-mb 4096 --wal-mib-per-hour 512
 
 The example budgets about 512 MiB of SQLite write-ahead log payload per hour across automatic collection workers. The default of zero records activity without rate limiting. Automatic mode checks [SQLite page writes](https://sqlite.org/c3ref/c_dbstatus_options.html#sqlitedbstatuscachewrite) after work and drains the measured debt at the configured rate. When more than a minute of allowance is outstanding, SIFT holds new fetches, archive objects and scheduled maintenance. Search and pending responses can finish. Disk-pressure recovery takes priority.
 
-An in-flight archive object can exceed the allowance by a large amount. Lower `--seed-workers` to limit bursts. A restart resets the counter. Inspect `runtime.write_pacing` for `wal_page_bytes`, `wal_mib_per_hour`, `paused` and `available`. If measurement fails SIFT logs a warning, briefly backs off and retries. The rate applies only to measured writes.
+An in-flight archive object can exceed the allowance by a large amount. Lower `--seed-workers` to limit bursts. SIFT saves counters and outstanding debt in the existing service heartbeat and on graceful shutdown. Restart with the same pacing flags. Offline time drains debt at the previous rate without banking unused capacity. An abrupt exit can lose work since the last successful heartbeat. If measurement fails SIFT logs a warning, briefly backs off and retries. The rate applies only to measured writes.
+
+Inspect `runtime.write_pacing` through `stats` or `/api/stats`.
+
+| Field | What it measures |
+| --- | --- |
+| `wal_page_bytes`, `lifetime_wal_page_bytes` | Measured SQLite page writes during this run and across recorded runs |
+| `input_bytes`, `lifetime_input_bytes` | URL, title and text UTF-8 bytes committed for new and updated pages |
+| `wal_bytes_per_input_byte` | This run's WAL payload divided by accepted input, including overhead from setup, queue management and maintenance. Empty input yields `null` |
+| `debt_bytes`, `wal_bytes_per_second` | Outstanding work and effective drain rate |
+| `paused`, `available` | Whether new work is paused and whether WAL sampling is available |
+| `device.host_bytes_per_wal_byte` | Optional whole-device host writes divided by this run's measured WAL payload, including unrelated processes |
 
 The counter excludes manual commands, control heartbeats, checkpoints, filesystem metadata and SSD-internal copying. A WAL file can be reused at the same size many times. Its size alone cannot tell you how much has been written.
 
@@ -98,7 +123,7 @@ The counter excludes manual commands, control heartbeats, checkpoints, filesyste
 sift --dir ./web --ssd-tbw 1200 --ssd-written-tb 200 --ssd-target-years 10 --ssd-write-budget-gb-day 100
 ```
 
-For automatic collection, SIFT takes the lower of the daily target and the remaining rated TB written divided over the requested years. All TB and GB inputs are decimal. In the example, 1,000 TB left over 10 years is about 274 GB/day, so the 100 GB/day target wins. Half is reserved for unmetered work. Rounding down gives a WAL allowance of **1,986 MiB/h**. An explicit positive `--wal-mib-per-hour` can reduce it further. The minimum derived allowance is 1 MiB/h. Supply current usage again when restarting.
+For automatic collection, SIFT takes the lower of the daily target and the remaining rated TB written divided over the requested years. All TB and GB inputs are decimal. In the example, 1,000 TB left over 10 years is about 274 GB/day, so the 100 GB/day target wins. Half is reserved for unmetered work. Rounding down gives a WAL allowance of **1,986 MiB/h**. An explicit positive `--wal-mib-per-hour` can reduce it further. Below 1 MiB/h, the effective rate retains fractional bytes per second. Supply current drive usage again when restarting.
 
 On Linux, add `--ssd-device nvme0n1` using the actual device name without `/dev/`. SIFT samples the kernel's sector-write counter at intervals of at least five seconds. Inspect `runtime.write_pacing.device` for host bytes since startup and counter availability. With a daily target, excess writes on that device can also pause automatic collection. All applications on that device contribute. If the counter becomes unavailable, WAL accounting continues. Device counters measure host writes and cannot predict flash wear. Manual commands, in-flight jobs and restarts can exceed these targets.
 
@@ -110,6 +135,36 @@ On Linux, add `--ssd-device nvme0n1` using the actual device name without `/dev/
 - Measure host bytes written from the drive's own counters before and after a representative week. Include the busiest import day. Compare average daily writes against the remaining rated host writes divided by your desired days of service. Count other software using the drive too. A write rating cannot predict the date a device will fail.
 
 See the [write test](performance.md#write-volume) for a controlled update workload.
+
+### Low-write mode and integrity sampling
+
+```sh
+sift --dir ./web --emergency-free-bytes 150GB --integrity-interval-secs 3600
+sift --dir ./web --emergency-read-only
+```
+
+The first command pauses new automatic work when the remaining **SIFT storage budget** falls below 150 GB. It measures the database, WAL and SQLite sidecars. Check physical filesystem free space separately. Set the reserve above 10% of the budget to pause before normal pressure recovery. The threshold defaults to zero. The service still writes startup metadata and heartbeats, accepts stop requests and can finish in-flight work. Manual commands remain independent. Inspect `runtime.write_pacing.reserve_hit`. New work can resume after headroom returns.
+
+The second command is a separate launch for emergencies. It opens an existing store for HTTP search only, without creating a collector, applying upgrades, changing the budget or updating the lease. Stop any existing collector first. SQLite may need access to shared-memory sidecars. Use Ctrl+C or the process manager to stop this listener. The runtime record describes the last collector.
+
+Automatic mode probes the live counter table on first use and then every 86,400 seconds by default. Each probe compares empty/nonempty flags for documents, blocks and the queue and reads up to 16 consecutive document IDs, decoding available display text. The next probe continues from the saved cursor. The three-second service polling interval limits the shortest useful cadence. `runtime.integrity` records the last result. A failure pauses new work and retries the same range at the next interval. Inspect the service log, stop writers, preserve the directory and run `check`. Setting the interval to zero disables new probes and preserves a prior failure. These samples cannot validate all postings or guarantee detection of corruption.
+
+## Search several collections
+
+The optional coordinator uses Python 3.9+ and the standard library. It sends the same query to independent SIFT nodes. Use this for separate language collections, a topical archive and a live index, or shards on different machines. Choose endpoints that are authorized to receive the query.
+
+```sh
+python3 -I tools/federate.py --node live=http://127.0.0.1:8787 \
+  --node archive=https://archive.example --timeout 2 --limit 10 "grid storage"
+```
+
+Set `SIFT_NODE_LIVE_KEY` or `SIFT_NODE_ARCHIVE_KEY` in the coordinator's environment when a node expects its own `SIFT_API_KEY`. Each credential goes only to its named origin. Use HTTPS through a trusted reverse proxy for remote credentials. Plain HTTP accepts loopback and private IPv4 destinations and transmits credentials in clear text. The coordinator ignores proxy environment variables and declines redirects.
+
+Up to 16 nodes receive concurrent POST requests to `/api/search`. The shared network deadline defaults to three seconds. The coordinator requests three times the final limit from each node, capped at 100. `--category`, `--lang` and `--lexical` pass through to all nodes. Each response is limited to 2 MiB.
+
+Each URL earns `1 / (60 + rank)` once per node, starting at rank one. The coordinator compares URLs after normalizing the host, default port and empty path and dropping fragments. It keeps paths and queries distinct. Fused hits report `rrf`, per-node `ranks` and the `source` of the best-ranked hit. A local score belongs to its source. Overlapping replicas can overweight repeated content, so select independent collections when possible.
+
+Check `partial`, `responded` and `errors` before relying on a result. One successful response, even an empty one, gives exit code zero. If every node fails the command returns JSON and exits with code one. The coordinator only merges search results. Collection, replication and backup remain local to each node.
 
 ## Automatic collection
 
@@ -270,6 +325,8 @@ When many queued URLs belong to the same busy site, the scheduler inspects at mo
 Open **Index statistics** to compare outstanding jobs with the worker limit. Watch **Jobs/s** and **new pages/s** together. A high fetch rate with few new pages can indicate revisits, duplicates or rejected pages. Both figures measure live collection and exclude archive records. The displayed live bytes per page divide the space used by all active database pages, including queue and graph data, by the number of indexed documents. They exclude the WAL and free database pages.
 
 ### Recrawl policy
+
+Use `--news-refresh-minutes 30` in automatic mode or after `crawl` to cap the normal successful revisit interval for RSS, Atom, sitemap XML and pages published in the past 48 hours. The default of zero disables this override. Values from 5 to 1,440 minutes preserve retry schedules and site limits. See [discovery and revisits](crawl10.md).
 
 New URLs can receive a head start of up to 30 minutes. Skim samples at most four low-priority links per parent to limit pagination and calendar traps. A small rank-four model combines origin, directory and URL shape to adjust future discovery priority. Sampled word sequences give a hint that a story repeats earlier reporting. A similarity hint alone cannot remove a page. After three unproductive browser renders in a family, the worker still probes one in four eligible shells. Identical feed bodies can skip parsing at most three times in succession when the earlier discoveries fit.
 

@@ -7,6 +7,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 const DERIVED: u8 = 0xe8;
+const JOINT: u8 = 0xec;
 const GROUP: u8 = 0xe9;
 const WIDTH: usize = 8;
 const SPAN: i64 = 2 * WIDTH as i64;
@@ -39,9 +40,12 @@ fn selector(text: &str, title: &str) -> Option<u16> {
 // Avoid a circular reference: the normal codec may have encoded the body
 // relative to the title. Here a derived title requires an independent body.
 pub(crate) fn encode<'a>(text: &str, title: &'a str, url: &str) -> Result<(&'a str, Vec<u8>)> {
-    let frame = store::pack(text)?;
+    let mut frame = store::pack(text)?;
     if let Some(code) = selector(text, title) {
         let legacy = text_codec::pack(text, title, url, frame.clone())?;
+        if legacy.first()==Some(&crate::entropy::TAG) && legacy.len()<frame.len() {
+            frame.clone_from(&legacy);
+        }
         if 3 + CHECK + frame.len() < title.len() + legacy.len() {
             let mut output = Vec::with_capacity(3 + CHECK + frame.len());
             output.push(DERIVED);
@@ -53,7 +57,20 @@ pub(crate) fn encode<'a>(text: &str, title: &'a str, url: &str) -> Result<(&'a s
         }
         return Ok((title, legacy));
     }
-    Ok((title, text_codec::pack(text, title, url, frame)?))
+    let legacy = text_codec::pack(text, title, url, frame)?;
+    if crate::tokens::enabled() && !title.is_empty() && title.len() <= TITLE &&
+        title.len() + text.len() < DISPLAY {
+        // Include the byte split inside the checksum. The title may contain
+        // newlines, multilingual text or any separator a website chooses.
+        let split = char::from_u32(title.len() as u32).unwrap();
+        if let Some(mut joint) = crate::entropy::encode_trial(&format!("{split}{title}{text}")) {
+            if 1 + joint.len() < title.len() + legacy.len() {
+                joint.insert(0, JOINT);
+                return Ok(("", joint));
+            }
+        }
+    }
+    Ok((title, legacy))
 }
 
 #[derive(Debug, PartialEq)]
@@ -92,10 +109,96 @@ fn compress(cells: &[Cell]) -> Result<Vec<u8>> {
     for cell in cells { raw.extend_from_slice(&(cell.text.len() as u16).to_le_bytes()); }
     for cell in cells { raw.extend_from_slice(cell.title.as_bytes()); }
     for cell in cells { raw.extend_from_slice(cell.text.as_bytes()); }
-    let mut frame = zstd::bulk::compress(&raw, 3)?;
+    frame(&raw)
+}
+
+fn frame(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut frame = zstd::bulk::compress(raw, 3)?;
     let hash = blake3::hash(&frame);
     frame.extend_from_slice(&hash.as_bytes()[..CHECK]);
     Ok(frame)
+}
+
+// Local dictionary of two non-overlapping affixes per column. Splits can
+// bisect a Unicode scalar, so validate UTF-8 only after reconstruction.
+const SITE: u8 = 0x80;
+
+fn affixes<'a>(cells: &'a [Cell], field: fn(&Cell) -> &str) -> [&'a [u8]; 2] {
+    let first=field(&cells[0]).as_bytes();
+    let mut head=first.len();
+    let mut tail=first.len();
+    for cell in &cells[1..] {
+        let value=field(cell).as_bytes();
+        head=first.iter().zip(value).take(head).take_while(|(a,b)| a==b).count();
+        tail=first.iter().rev().zip(value.iter().rev()).take(tail)
+            .take_while(|(a,b)| a==b).count();
+    }
+    let shortest=cells.iter().map(|c|field(c).len()).min().unwrap();
+    tail=tail.min(shortest-head);
+    [&first[..head], &first[first.len()-tail..]]
+}
+
+// The group key is the first ID on initial admission. Rewrites on deletion
+// always use the legacy compressor, which carries complete surviving IDs.
+fn site_frame(cells: &[Cell]) -> Result<Option<Vec<u8>>> {
+    ensure!((2..=WIDTH).contains(&cells.len()),"bad site group size");
+    let [th,tt]=affixes(cells,|c|&c.title);
+    let [sh,st]=affixes(cells,|c|&c.text);
+    if th.len()+tt.len()+sh.len()+st.len()<8 { return Ok(None); }
+    let mut raw=vec![SITE | cells.len() as u8];
+    raw.extend_from_slice(&cells[0].id.to_le_bytes());
+    for part in [th,tt,sh,st] {
+        raw.extend_from_slice(&u16::try_from(part.len())?.to_le_bytes());
+        raw.extend_from_slice(part);
+    }
+    for c in cells {
+        ensure!(c.title.len()<=TITLE && c.text.len()<=DISPLAY, "large display cell");
+        let id=c.id.checked_sub(cells[0].id).context("invalid site offset")?;
+        ensure!((0..SPAN).contains(&id),"invalid site span");
+        raw.push(id as u8);
+        for (value,head,tail) in [(c.title.as_bytes(),th,tt),(c.text.as_bytes(),sh,st)] {
+            let middle=&value[head.len()..value.len()-tail.len()];
+            raw.extend_from_slice(&(middle.len() as u16).to_le_bytes());
+            raw.extend_from_slice(middle);
+        }
+    }
+    ensure!(raw.len()<=MAX_GROUP,"large site group");
+    Ok(Some(frame(&raw)?))
+}
+
+fn expand_site(mut raw:&[u8],group:i64,n:usize)->Result<Vec<Cell>> {
+    fn part<'a>(input:&mut &'a [u8])->Result<&'a [u8]> {
+        let (header,body)=input.split_at_checked(2).context("missing site length")?;
+        let (bytes,rest)=body.split_at_checked(u16::from_le_bytes(header.try_into()?) as usize)
+            .context("short site field")?;
+        *input=rest;
+        Ok(bytes)
+    }
+    fn field(input:&mut &[u8],head:&[u8],tail:&[u8],cap:usize)->Result<String> {
+        let middle=part(input)?;
+        ensure!(head.len()+middle.len()+tail.len()<=cap,"large site field");
+        Ok(String::from_utf8([head,middle,tail].concat())?)
+    }
+    ensure!(group>0 && (2..=WIDTH).contains(&n),"invalid site header");
+    let (key,rest)=raw.split_at_checked(8).context("missing site key")?;
+    ensure!(i64::from_le_bytes(key.try_into()?)==group,"incorrect site key");
+    raw=rest;
+    let (th,tt)=(part(&mut raw)?,part(&mut raw)?);
+    let (sh,st)=(part(&mut raw)?,part(&mut raw)?);
+    let mut cells=Vec::with_capacity(n);
+    let mut previous=0;
+    for i in 0..n {
+        let (&offset,rest)=raw.split_first().context("missing site offset")?;
+        raw=rest;
+        let id=group.checked_add(i64::from(offset)).context("site id overflow")?;
+        ensure!(id>previous && i64::from(offset)<SPAN && (i>0 || offset==0),"invalid site id");
+        previous=id;
+        let title=field(&mut raw,th,tt,TITLE)?;
+        let text=field(&mut raw,sh,st,DISPLAY)?;
+        cells.push(Cell{id,title,text});
+    }
+    ensure!(raw.is_empty(),"trailing site data");
+    Ok(cells)
 }
 
 fn expand(data: &[u8], group: i64) -> Result<Vec<Cell>> {
@@ -103,7 +206,9 @@ fn expand(data: &[u8], group: i64) -> Result<Vec<Cell>> {
     let (frame, check) = data.split_at(data.len() - CHECK);
     ensure!(&blake3::hash(frame).as_bytes()[..CHECK] == check, "display group checksum");
     let raw = zstd::bulk::decompress(frame, MAX_GROUP)?;
-    let n = *raw.first().context("missing display group size")? as usize;
+    let tag = *raw.first().context("missing display group size")?;
+    if tag&SITE!=0 { return expand_site(&raw[1..],group,(tag & !SITE) as usize); }
+    let n=tag as usize;
     ensure!((1..=WIDTH).contains(&n) && raw.len() >= 1 + n * 12, "invalid display header");
     let mut titles = 1 + n * 12;
     let length = |column: usize, i: usize| {
@@ -147,16 +252,27 @@ const STAGED: [u8; 9] = [0xea; 9];
 pub(crate) struct Batch {
     enabled: bool,
     cells: Vec<Cell>,
-    frames: Vec<Vec<u8>>,
+    frames: Vec<(bool,Vec<u8>)>,
+    sites: bool,
+    host: Option<String>,
 }
 
 impl Batch {
     pub(crate) fn for_docs(docs: &[store::Document]) -> Self {
         let mut batch = Self::default();
         if docs.len() >= WIDTH {
+            batch.sites=crate::tokens::enabled();
             let mut seen = std::collections::HashSet::with_capacity(32);
             batch.enabled = docs.iter().take(32).filter_map(|d| d.text.as_bytes().get(64..112))
                 .any(|sample| !seen.insert(sample));
+            if batch.sites && !batch.enabled {
+                // A site suffix can recur even when each body is unique.
+                seen.clear();
+                batch.enabled=docs.iter().take(32).filter_map(|d| {
+                    let title=d.title.as_bytes();
+                    title.get(title.len().checked_sub(12)?..)
+                }).any(|sample| !seen.insert(sample));
+            }
         }
         batch
     }
@@ -167,18 +283,25 @@ impl Batch {
 
     // Insert the final pointer-sized value now. Writing the entire excerpt
     // and shrinking it later would strand space in SQLite's earlier pages.
-    pub(crate) fn stage<'a>(&self, title: &'a str, text: &str, packed: &'a [u8]) -> (&'a str, &'a [u8]) {
-        if self.eligible(title, text) { ("", &STAGED) } else { (title, packed) }
+    pub(crate) fn stage<'a>(&self, title: &str, stored: &'a str, text: &str, packed: &'a [u8])
+        -> (&'a str, &'a [u8]) {
+        if self.eligible(if self.sites { title } else { stored }, text) { ("", &STAGED) }
+        else { (stored, packed) }
     }
 
-    pub(crate) fn add(&mut self, db: &Connection, id: i64, title: &str,
-                      text: &str, frame: Vec<u8>) -> Result<()> {
-        if !self.eligible(title, text) { return Ok(()); }
+    pub(crate) fn add(&mut self, db: &Connection, id: i64, titles: (&str,&str),
+                      text: &str, frame: Vec<u8>, host:&str) -> Result<()> {
+        let (title,stored)=titles;
+        if !self.eligible(if self.sites { title } else { stored }, text) { return Ok(()); }
         if self.cells.first().is_some_and(|c| id - c.id >= SPAN) {
             self.finish(db)?;
         }
+        if self.sites {
+            if self.cells.is_empty() { self.host=Some(host.to_owned()); }
+            else if self.host.as_deref()!=Some(host) { self.host=None; }
+        }
         self.cells.push(Cell { id, title: title.into(), text: text.into() });
-        self.frames.push(frame);
+        self.frames.push((!stored.is_empty(),frame));
         if self.cells.len() == WIDTH { self.finish(db)?; }
         Ok(())
     }
@@ -189,9 +312,15 @@ impl Batch {
         let frames = std::mem::take(&mut self.frames);
         let first = cells[0].id;
         let last = cells.last().unwrap().id;
-        let bytes: usize = cells.iter().zip(&frames).map(|(c, f)| c.title.len() + f.len()).sum();
+        let bytes: usize = cells.iter().zip(&frames)
+            .map(|(c,(plain,f))| if *plain { c.title.len()+f.len() } else { f.len() }).sum();
         if cells.len() >= 4 {
-            let data = compress(&cells)?;
+            let mut data = compress(&cells)?;
+            if self.host.is_some() {
+                if let Some(site)=site_frame(&cells)?.filter(|v| v.len()<data.len()) {
+                    data=site;
+                }
+            }
             // Include the pointer cost and a group-table overhead allowance.
             // Avoid large overflow records and changes for marginal savings.
             if data.len() <= 3600 && 4 * (data.len() + 128 + cells.len() * 9) <= 3 * bytes {
@@ -213,8 +342,9 @@ impl Batch {
         }
         // Unprofitable groups and partial replacements stay independent.
         let mut stmt = db.prepare_cached("UPDATE docs SET title=?,body=? WHERE id=? AND body=?")?;
-        for (c, data) in cells.into_iter().zip(frames) {
-            stmt.execute(params![c.title, data, c.id, &STAGED[..]])?;
+        for (c, (plain,data)) in cells.into_iter().zip(frames) {
+            let stored = if plain { c.title.as_str() } else { "" };
+            stmt.execute(params![stored, data, c.id, &STAGED[..]])?;
         }
         Ok(())
     }
@@ -232,12 +362,22 @@ impl Reader {
     pub(crate) fn decode(&mut self, db: &Connection, id: i64, packed: &[u8],
                          title: &str, url: &str) -> Result<(String, String)> {
         match packed.first() {
+            Some(&JOINT) => {
+                ensure!(title.is_empty(), "unexpected joint title");
+                let both = crate::entropy::decode(&packed[1..])?;
+                let split = both.chars().next().context("missing field boundary")?;
+                let n = split as usize;
+                let data = &both[split.len_utf8()..];
+                ensure!((1..=TITLE).contains(&n) && data.is_char_boundary(n), "invalid joint title");
+                Ok((data[..n].to_owned(), data[n..].to_owned()))
+            }
             Some(&DERIVED) => {
                 ensure!(title.is_empty() && packed.len() > CHECK + 3, "bad derived title");
                 let (data, hash) = packed.split_at(packed.len() - CHECK);
                 ensure!(&blake3::hash(data).as_bytes()[..CHECK] == hash,
                         "derived display checksum");
-                let text = store::unpack(&data[3..])?;
+                let text = if data[3]==crate::entropy::TAG { crate::entropy::decode(&data[3..])? }
+                           else { store::unpack(&data[3..])? };
                 let title = match u16::from_le_bytes([data[1],data[2]]) {
                     u16::MAX => first_line(&text),
                     0 => store::clean(&text, 120),
@@ -406,6 +546,26 @@ mod tests {
         let reopened = Store::open(tmp.path(), None)?;
         assert_eq!(reopened.stats()?["documents"], 12);
         reopened.check()
+    }
+
+    #[test]
+    fn site_dictionary_roundtrips_unicode_and_bounds_every_field() -> Result<()> {
+        // The Arabic letters share a UTF-8 leading byte. The common prefix
+        // deliberately finishes between the bytes of the character.
+        let cells: Vec<_>=(0..WIDTH).map(|i| Cell {
+            id: 40+i as i64*2,
+            title: format!("Station {}{i} | Research desk", if i%2==0 {"ع"} else {"غ"}),
+            text: format!("{} {i} {}", "Latest survey ".repeat(12), "آخر الأخبار".repeat(8)),
+        }).collect();
+        let site=site_frame(&cells)?.unwrap();
+        assert_eq!(expand(&site,40)?,cells);
+        assert!(expand(&site,41).is_err());
+        let raw=zstd::bulk::decompress(&site[..site.len()-CHECK],MAX_GROUP)?;
+        for cut in 1..raw.len() {
+            assert!(expand_site(&raw[1..cut],40,WIDTH).is_err());
+        }
+        assert_eq!(expand(&compress(&cells[1..])?,40)?,cells[1..]);
+        Ok(())
     }
 
     #[test]

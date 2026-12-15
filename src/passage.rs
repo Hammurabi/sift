@@ -151,7 +151,10 @@ fn best_span(text: &str, terms: &[String]) -> (usize, usize) {
 }
 
 pub(crate) fn excerpt(text: &str, terms: &[String]) -> String {
-    let range = excerpt_range(text, terms);
+    render(text, excerpt_range(text, terms))
+}
+
+pub(crate) fn render(text: &str, range: std::ops::Range<usize>) -> String {
     let mut out = String::with_capacity(range.len() + 6);
     if !text[..range.start].trim().is_empty() { out.push('…'); }
     out.push_str(&text[range.clone()]);

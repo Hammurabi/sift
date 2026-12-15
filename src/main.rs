@@ -31,6 +31,18 @@ struct Cli {
     #[arg(long, global=true, visible_alias="ram-mib", value_name="MB", default_value_t=1024,
           value_parser=clap::value_parser!(u32).range(32..=1_048_576))]
     ram_mb: u32,
+    /// Try lossless Qwen4 and SIFT token frames on new display fields.
+    #[arg(long, global = true)]
+    token_compression: bool,
+    /// Store selected positions on new automatic-tier pages. Reduces phrase recall.
+    #[arg(long, global = true)]
+    discovery: bool,
+    /// Soft mean size for discovery pages, including index and database overhead.
+    #[arg(long, global=true, requires="discovery", value_parser=clap::value_parser!(u32).range(256..=8192))]
+    target_page_bytes: Option<u32>,
+    /// Target share of discovery bytes reserved for full positional pages.
+    #[arg(long, global=true, requires="discovery", value_parser=clap::value_parser!(u8).range(0..=100))]
+    premium_percent: Option<u8>,
     #[command(flatten)]
     auto: runtime::Config,
     #[command(subcommand)]
@@ -120,6 +132,8 @@ enum Action {
     Remove { url: String },
     /// Allow a removed URL to be indexed again. Does not fetch it.
     Unblock { url: String },
+    /// Take a consistent SQLite snapshot in a new destination directory.
+    Backup { destination: PathBuf },
     /// Show live page counts, tiers, queue and bytes.
     Stats,
     /// Check SQLite, FTS, ID coverage and foreign keys.
@@ -194,6 +208,13 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
 
 fn run() -> Result<Value> {
     let args = Cli::parse();
+    ensure!(!args.auto.emergency_read_only || args.action.is_none(),
+            "--emergency-read-only starts its own listener and cannot be combined with commands");
+    sift::tokens::configure(args.token_compression || args.discovery);
+    if args.discovery {
+        sift::store::density::configure(args.target_page_bytes.unwrap_or(640),
+            args.premium_percent.unwrap_or(3))?;
+    }
     if let Some(target) = args.display_budget_bytes {
         sift::memory::set_display_budget(target);
     }
@@ -225,6 +246,7 @@ fn run() -> Result<Value> {
     let read = matches!(
         &action,
         Action::Search { .. } | Action::Suggest { .. } | Action::Bench { .. } | Action::Stats
+        | Action::Backup { .. }
     );
     let mut store = if matches!(&action, Action::Init {compact_urls:true}) {
         Store::open_compact(&dir, args.budget_bytes)?
@@ -235,6 +257,7 @@ fn run() -> Result<Value> {
     };
     match action {
         Action::Stop => unreachable!("handled before opening a store"),
+        Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;
             info["site_seeds"]=sift::seeds::stats(&store.db)?;

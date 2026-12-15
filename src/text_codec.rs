@@ -1,7 +1,8 @@
 //! Independent display records. Reuse a matching title or URL prefix in
 //! the same row, then choose a literal, Zstd or byte-rANS tail by stored
-//! size. The original Zstd frame wins ties and remains the only encoding
-//! for long documents. No mutable dictionary or cross-row reference.
+//! size. Optional entropy frames can win on complete short records.
+//! The original Zstd frame wins ties and remains the only encoding for
+//! long documents. No mutable dictionary or cross-row reference.
 use crate::store;
 use anyhow::{ensure, Context, Result};
 
@@ -191,6 +192,15 @@ pub(crate) fn pack(text: &str, title: &str, url: &str, baseline: Vec<u8>) -> Res
             payload = std::borrow::Cow::Owned(bytes);
         }
     }
+    let incumbent = baseline.len().min(HEADER + payload.len());
+    // Reading is unconditional, creation requires an opted-in writer.
+    // Skip negligible records and text already compressed to under 20%.
+    if text.len() >= 16 && incumbent > HEADER && 5 * incumbent >= text.len()
+        && crate::tokens::enabled() {
+        if let Some(frame) = crate::entropy::encode_trial(text) {
+            if frame.len() < incumbent { return Ok(frame); }
+        }
+    }
     if HEADER + payload.len() >= baseline.len() { return Ok(baseline); }
     let mut out = Vec::with_capacity(HEADER + payload.len());
     out.extend_from_slice(&[TAG, VERSION | source | mode]);
@@ -201,6 +211,9 @@ pub(crate) fn pack(text: &str, title: &str, url: &str, baseline: Vec<u8>) -> Res
 }
 
 pub(crate) fn unpack(bytes: &[u8], title: &str, url: &str) -> Result<String> {
+    if bytes.first() == Some(&crate::entropy::TAG) {
+        return crate::entropy::decode(bytes);
+    }
     if bytes.first() != Some(&TAG) { return store::unpack(bytes); }
     ensure!(bytes.len() >= HEADER && bytes[1] & 0xf0 == VERSION, "invalid short body");
     let len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
