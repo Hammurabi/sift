@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [hybrid]
+        task: [hybrid, wet]
     env:
       OPENBLAS_NUM_THREADS: 1
       OMP_NUM_THREADS: 1
@@ -31,7 +31,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/base.tar.gz" -C target/old
           tar xzf "$RUNNER_TEMP/rc12.tar.gz"
           lscpu | head -24
-      - name: Evaluation 4
+      - name: Evaluation 5
         run: |
           set -euo pipefail
           old=target/old/target/release/sift
@@ -40,7 +40,7 @@ jobs:
           "$new" --version
           case "${{ matrix.task }}" in
             wet)
-              python3 -I benchmarks/validation12.py --old "$old" --new "$new" --full-object --output "$RUNNER_TEMP/wet.json";;
+              python3 -I benchmarks/validation12.py --old "$old" --new "$new" --full-object --sweep --output "$RUNNER_TEMP/wet.json";;
             quality)
               python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/qweb" --limit 18000
               python3 -I benchmarks/suite/corpus.py arabic "$RUNNER_TEMP/qar"

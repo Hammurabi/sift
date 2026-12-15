@@ -52,12 +52,20 @@ def configurations(old, new, sweep=False):
     }
 
 
+def posting_env(name):
+    if name == "0.12-exact":
+        return {"SIFT_IMPACT_POSTINGS_BYTES":"0"}
+    if name.startswith("0.12-postings-"):
+        return {"SIFT_IMPACT_POSTINGS_BYTES":str(int(name.rsplit("-", 1)[1]))}
+    return {}
+
+
 def ingest(root, plans, stores, full):
     launchers, options = [], []
     for name, (binary, flags, direct) in plans.items():
         command = ["/usr/bin/time", "-f", "%M %O", "-o", str(root / f"io-{name}"), str(binary)]
-        if name == "0.12-exact":
-            command[-1:] = ["env", "SIFT_IMPACT_POSTINGS_BYTES=0", str(binary)]
+        if settings := posting_env(name):
+            command[-1:] = ["env", *(f"{k}={v}" for k,v in settings.items()), str(binary)]
         if name.startswith(("0.11-", "0.12-")) and not direct:
             command.append("--staged")
         launcher = root / f"run-{name}"
@@ -138,7 +146,7 @@ def trial(root, old, new, full, sweep=False, *, custom=None, versions=("0.10", "
     for name, (binary, flags, _) in plans.items():
         store = stores[name]
 
-        env = {**ENV, "SIFT_IMPACT_POSTINGS_BYTES": "0"} if name == "0.12-exact" else ENV
+        env = ENV | posting_env(name)
 
         def call(*args):
             return json.loads(subprocess.check_output([binary, "--dir", store, *args],

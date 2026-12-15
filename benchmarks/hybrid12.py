@@ -12,8 +12,9 @@ from threading import Thread
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent/"tools")]
+sys.path.insert(0, str(HERE.parent/"tools"))
 from crosslingual import encoder, embed
+sys.path.append(str(HERE))
 from discovery import stream, ENV, compare
 
 
