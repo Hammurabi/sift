@@ -1,0 +1,61 @@
+name: Storage and retrieval replays
+on:
+  push:
+    paths: ['.github/workflows/extras11.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [wet, graph, synthetic, versions]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TRIAL: ${{ matrix.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore 0.10 and 0.11 binaries
+        run: |
+          set -euo pipefail
+          gh run download 49465921546 -n baseline10 -D "$RUNNER_TEMP"
+          gh run download 49467264431 -n candidate11 -D "$RUNNER_TEMP"
+          mkdir -p target/old
+          tar xzf "$RUNNER_TEMP/baseline.tar.gz" -C target/old
+          tar xzf "$RUNNER_TEMP/candidate.tar.gz"
+          sha256sum target/{old/target/,}release/sift
+          lscpu | head -22
+      - uses: actions/setup-java@v4
+        if: matrix.run == 'synthetic'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Resolve Apache Lucene Core from Maven Central
+        if: matrix.run == 'synthetic'
+        run: |
+          set -euo pipefail
+          java -version
+          python3 --version
+          mvn -B --no-transfer-progress --strict-checksums \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
+            -Dartifact=org.apache.lucene:lucene-core:9.12.3 -Dtransitive=false
+          cp "$HOME/.m2/repository/org/apache/lucene/lucene-core/9.12.3/lucene-core-9.12.3.jar" "$RUNNER_TEMP/lucene-core.jar"
+          sha256sum "$RUNNER_TEMP/lucene-core.jar"
+      - name: Validate
+        run: |
+          set -euo pipefail
+          old=target/old/target/release/sift
+          new=target/release/sift
+          case "$TRIAL" in
+            wet)
+              python3 -I benchmarks/validation11.py --old "$old" --new "$new" --full-object > "$RUNNER_TEMP/wet.json"
+              python3 -I -c 'import json,sys; data=json.load(open(sys.argv[1]));print("WETMETA", json.dumps({k:v for k,v in data.items() if k!="runs"}));[print("WETROW",json.dumps([k,v],separators=(",",":"))) for k,v in data["runs"].items()]' "$RUNNER_TEMP/wet.json" ;;
+            graph) python3 -I benchmarks/graph11.py "$old" "$new" ;;
+            versions) python3 -I .github/check_versions.py "$old" "$new" ;;
+            synthetic) python3 -I benchmarks/engines.py "$new" "$RUNNER_TEMP/lucene-core.jar" ;;
+          esac
