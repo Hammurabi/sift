@@ -3,7 +3,7 @@
 //! using actual encoded bytes. Never mix approximate and exact operands.
 use crate::{matcher::{self, Atom, Expr}, packed, reference::Corpus};
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -226,8 +226,56 @@ pub(crate) fn evaluate(db:&Connection, atoms:&[Atom], expr:&Expr, model:&Corpus)
     matcher::evaluate_with(atoms,expr,&model.lens[1..],
         |_,_| bail!("unexpected joint phrase"), |atom| {
             let idx=atoms.iter().position(|a|a==atom).context("unbound joint term")?;
+            if let Some(rows)=&model.terms[idx].phrase { return Ok(Some(rows.clone())); }
             Ok(Some(read(db,model,idx,&atom.terms[0])?))
         })
+}
+
+// A pair is a different coordinate from an AND. Only adjacent ordinals
+// in the same indexed field contribute. Keep a direct, self-contained
+// list for each selected pair so there is no query-time positional join.
+fn phrase_key(a:&str,b:&str)->String { format!("^{a} {b}") }
+
+pub(crate) fn phrases(teacher:&Connection, db:&Connection, terms:&[(String,u64)],
+                      gen:i64, universe:usize, budget:usize)->Result<Value> {
+    let max=u32::try_from(universe)?;
+    let limit=(budget/29).min(32768);
+    let mut write=db.prepare("INSERT INTO packed_champions VALUES(?1,?2,?3,?4)")?;
+    let (mut spent,mut pairs,mut postings)=(0usize,0usize,0usize);
+    if limit>0 {
+        for ((a,b),rows) in packed::frequent_pairs(teacher,terms,limit)? {
+            if spent+29>budget { break; }
+            let name=phrase_key(&terms[a].0,&terms[b].0);
+            let data=encode(&rows,max,false)?;
+            let cost=20+data.len()+name.len();
+            if spent+cost>budget { continue; }
+            ensure!(decode(&data,max)?==rows,"phrase round trip");
+            let mut blob=b"RPH1".to_vec();
+            let digest=tag(gen,max,&name,&blob,&data,&rows);
+            blob.extend_from_slice(&digest);
+            blob.extend(data);
+            write.execute(params![name,max,gen,blob])?;
+            spent+=cost;
+            pairs+=1;
+            postings+=rows.len();
+        }
+    }
+    Ok(json!({"pairs":pairs,"postings":postings,"payload_bytes":spent,"budget_bytes":budget}))
+}
+
+pub(crate) fn phrase(db:&Connection, model:&Corpus, words:&[String])->Result<Option<Vec<Row>>> {
+    let name=phrase_key(&words[0],&words[1]);
+    let row:Option<(u32,i64,Vec<u8>)>=db.prepare_cached(
+        "SELECT c.universe,c.generation,c.payload FROM packed_champions c JOIN sift_mutation m
+            ON m.visible=c.generation AND m.id=1 WHERE c.term=?")?
+        .query_row([&name],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let Some((max,gen,blob))=row else { return Ok(None); };
+    ensure!(max as usize+1==model.lens.len() && blob.len()>=29 && blob.starts_with(b"RPH1") &&
+            blob[20]&1==0,"invalid phrase record");
+    let rows=decode(&blob[20..],max)?;
+    ensure!(!rows.is_empty() && rows.iter().all(|&(d,_)|model.lens[d as usize+1]>0) &&
+            tag(gen,max,&name,&blob[..4],&blob[20..],&rows)==blob[4..20],"phrase verification failed");
+    Ok(Some(rows))
 }
 
 #[cfg(test)]

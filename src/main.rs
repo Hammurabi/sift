@@ -96,6 +96,9 @@ enum Action {
         /// Compressed byte budget for verified body excerpts.
         #[arg(long,default_value_t=0,requires="reference_scores")]
         evidence_bytes: usize,
+        /// Extra payload for exact ordered pairs mined from the positional index.
+        #[arg(long,default_value_t=0,requires="reference_scores")]
+        phrase_bytes: usize,
     },
     /// Create a store or set its persistent budget.
     Init {
@@ -387,8 +390,8 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
-        Action::Champions { source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes } =>
-            sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes),
+        Action::Champions { source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes } =>
+            sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes),
         Action::Pack => store.pack(),
         Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {

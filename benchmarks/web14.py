@@ -80,18 +80,23 @@ def trial(root,binary):
         ("small",["--joint-bytes","1200000"]),
         ("joint",["--joint-bytes","12000000"]),
         ("proofs",["--joint-bytes","12000000","--evidence-bytes","3145728"]),
+        ("phrases",["--joint-bytes","12000000","--phrase-bytes","750000","--evidence-bytes","3145728"]),
+        ("lean",["--joint-bytes","12000000","--phrase-bytes","250000","--evidence-bytes","524288"]),
+        ("wide",["--joint-bytes","12000000","--phrase-bytes","750000","--evidence-bytes","3145728"]),
     ):
         env=ENV | {"SIFT_CHAMPIONS":"1"}
         start=time.monotonic()
-        compiled=call("champions",stores["full"],"--terms","4096","--keep","32",
+        term_count="8192" if variant=="wide" else "4096"
+        keep="2" if variant in ("lean","wide") else "32"
+        compiled=call("champions",stores["full"],"--terms",term_count,"--keep",keep,
                       "--reference-scores",*opts)
         compiled["seconds"]=time.monotonic()-start
-        for key in ["joint","proofs"]:
+        for key in ["joint","proofs","phrases"]:
             if compiled[key]:
                 assert compiled[key]["payload_bytes"]<=compiled[key]["budget_bytes"]
         before=rankings(call)
         assert before["strict"]==hits["impact512"]["strict"]
-        if variant in ("joint","proofs"):
+        if variant not in ("prior","small"):
             env=env | {"SIFT_PROOFS":"1"}
         record(variant,compiled)
         assert before["lexical"]==hits[variant]["lexical"]
@@ -99,7 +104,7 @@ def trial(root,binary):
             assert hits["joint"]["lexical"]==hits["proofs"]["lexical"]
             env=ENV
             assert rankings(call)==hits["impact512"]
-    print("WEB14_VERIFIED",json.dumps(runs,separators=(",",":")),flush=True)
+    print("WEB14_VERIFIED",len(runs),flush=True)
     # Refuse to re-index incomplete excerpts as complete originals.
     snap=root/"tensor"
     guard=subprocess.run([binary,"--dir",snap,"tensor","build",stores["full"]],

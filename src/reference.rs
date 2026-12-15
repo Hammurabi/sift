@@ -22,6 +22,7 @@ pub(crate) struct Term {
     pub(crate) df:Option<u64>,
     pub(crate) weights:BTreeMap<i64,u32>,
     pub(crate) joint:Option<Vec<u8>>,
+    pub(crate) phrase:Option<Vec<(u32,u32)>>,
     membership:Vec<u8>,
 }
 
@@ -158,7 +159,7 @@ impl Corpus {
             ensure!(value>0 && weights.insert(id,u32::try_from(value)?).is_none(),"bad reference entry");
         }
         ensure!(input.is_empty(),"trailing reference data");
-        let t=Term{df:Some(df),weights,membership,joint:None};
+        let t=Term{df:Some(df),weights,membership,joint:None,phrase:None};
         if !t.membership.is_empty() {
             ensure!(t.membership.iter().map(|b|u64::from(b.count_ones())).sum::<u64>()==df &&
                 t.weights.keys().all(|&id|t.contains(id)),"inconsistent membership");
@@ -189,6 +190,14 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Resul
     };
     let Some((max,blob))=fetch("")? else {return Ok(None)};
     let mut model=Corpus::decode(max as usize,&blob)?;
+    if atoms.len()==1 && matches!(expr,Expr::Atom(0)) && atoms[0].terms.len()==2 &&
+       !atoms[0].prefix && atoms[0].field.is_none() {
+        if let Some(rows)=crate::joint::phrase(db,&model,&atoms[0].terms)? {
+            model.joint=true;
+            model.terms.push(Term{df:Some(rows.len() as u64),phrase:Some(rows),..Term::default()});
+            return Ok(Some(model));
+        }
+    }
     let mut pos=Vec::new();
     let mut neg=Vec::new();
     let expandable=unquoted && match expr {

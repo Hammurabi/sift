@@ -10,6 +10,9 @@ use std::{cell::RefCell, cmp::Ordering, collections::{BTreeMap, BinaryHeap}, rc:
 
 #[path = "pruning.rs"]
 mod pruning;
+#[path = "bigrams.rs"]
+mod bigrams;
+pub(crate) use bigrams::frequent_pairs;
 #[path = "overlay.rs"]
 mod overlay;
 use overlay::Overlay;

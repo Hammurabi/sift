@@ -166,8 +166,34 @@ def test(root, exe):
     call("badproof", "search", "--lexical", "--evidence-only", "--", "zephyr",
          flags=PROOFS, fail=True)
 
+    # Compile a position-sensitive view after testing the default fallback.
+    built = call("compact", *build, "--joint-bytes", "500000", "--phrase-bytes", "150000",
+                 "--evidence-bytes", "400000")
+    assert built["phrases"]["pairs"] > 0
+    assert built["phrases"]["payload_bytes"] <= 150000
+    for q in ('"violet indigo"', '"indigo indigo"', '"مطر غيوم"', '"نسيم zephyr"'):
+        page = search(q, CHAMPIONS)
+        expected_phrase = search(q, store="teacher")
+        assert urls(page) and urls(page) == urls(expected_phrase), (q, urls(page), urls(expected_phrase))
+        for left, right in zip(page["results"], expected_phrase["results"]):
+            assert math.isclose(left["score"], right["score"], rel_tol=1e-7)
+    # Reversed order occurs in a single document and cannot be inferred
+    # from the cached forward pair, even though AND has multiple hits.
+    assert len(urls(search('"indigo violet"', store="teacher"))) == 1
+    assert not urls(search('"indigo violet"', CHAMPIONS))
+    assert not urls(search('intitle:"violet indigo"', CHAMPIONS))
+    assert not urls(search('"violet indigo" site:fixture.example', CHAMPIONS))
+    quoted = search('"نسيم zephyr"', PROOFS, strict=True)
+    assert urls(quoted) == urls(search('"نسيم zephyr"', store="teacher", strict=True))
+    for hit in quoted["results"]:
+        assert hit["evidence"]["exact_phrase_verified"]
+        assert hit["evidence"]["source"] == "reference_passage"
+    damage("badphrase", "^")
+    call("badphrase", "search", "--lexical", "--", '"violet indigo"', flags=CHAMPIONS, fail=True)
+
     call("compact", "remove", winner)
     assert not urls(search(either, CHAMPIONS))
+    assert not urls(search('"violet indigo"', CHAMPIONS))
     assert not urls(search("zephyr", PROOFS, strict=True))
     call("compact", *build, fail=True)
     assert call("compact", "check")["integrity"] == "ok"

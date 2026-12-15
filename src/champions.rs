@@ -39,10 +39,10 @@ fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
 }
 
 pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_scores:bool,membership_bytes:usize,
-             joint_bytes:usize,evidence_bytes:usize)->Result<Value> {
-    ensure!(joint_bytes<=64<<20 && evidence_bytes<=64<<20 &&
-            (reference_scores || (joint_bytes==0 && evidence_bytes==0)),
-            "joint and evidence budgets require reference scores and at most 64 MiB each");
+             joint_bytes:usize,evidence_bytes:usize,phrase_bytes:usize)->Result<Value> {
+    ensure!(phrase_bytes<=64<<20 && joint_bytes<=64<<20 && evidence_bytes<=64<<20 &&
+            (reference_scores || (joint_bytes==0 && evidence_bytes==0 && phrase_bytes==0)),
+            "joint, phrase and evidence budgets require reference scores and at most 64 MiB each");
     ensure!((1..=16_384).contains(&terms) && (1..=256).contains(&keep),
             "terms must be 1..16384 and keep must be 1..256");
     ensure!(membership_bytes<=64<<20 && (membership_bytes==0 || reference_scores),
@@ -145,14 +145,17 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
     let proofs=if evidence_bytes>0 {
         crate::proofs::build(&reader,&tx,&words,gen,universe,evidence_bytes)?
     } else {Value::Null};
-    for report in [&joint,&proofs] {
+    let phrases=if phrase_bytes>0 {
+        crate::joint::phrases(&reader,&tx,&words,gen,universe,phrase_bytes)?
+    } else {Value::Null};
+    for report in [&joint,&proofs,&phrases] {
         payload+=report["payload_bytes"].as_u64().unwrap_or(0) as usize;
     }
     let used=store::used(&tx)?;
     ensure!(used<=budget*9/10,"champions exceed the storage reserve");
     tx.commit()?;
     Ok(json!({"documents":n,"terms":words.len(),"postings":entries,"payload_bytes":payload,
-        "joint":joint,"proofs":proofs,"membership_terms":verified_terms,"membership_bytes":spent,"database_used_bytes":used,"reference_scores":reference_scores,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
+        "joint":joint,"proofs":proofs,"phrases":phrases,"membership_terms":verified_terms,"membership_bytes":spent,"database_used_bytes":used,"reference_scores":reference_scores,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
 }
 
 type Hits=Vec<(i64,f64)>;

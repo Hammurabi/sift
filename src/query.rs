@@ -804,12 +804,12 @@ fn strict_lexical(db: &Connection, plan: &Plan, display: &mut Display<'_, '_>,
     // A strict exclusion may bypass the discovery guard only if the
     // complete Boolean expression can be checked against exact operands.
     if std::env::var("SIFT_PROOFS").as_deref()==Ok("1") &&
-       (plan.filters.is_empty() || (plan.has_exclusions && plan.filters==" AND d.discovery<>1")) &&
-       plan.literals.iter().all(|l| !l.quoted) {
+       (plan.filters.is_empty() || (plan.has_exclusions && plan.filters==" AND d.discovery<>1")) {
         let atoms=plan.atoms()?;
-        if atoms.iter().all(|a|a.field.is_none() && !a.prefix && a.terms.len()==1) {
-            if let Some(model)=crate::reference::load(db,&atoms,expr,true)? {
-                if model.joint || (!plan.has_exclusions && model.terms.iter().all(|t|t.df.is_some())) {
+        let plain=plan.literals.iter().all(|l| !l.quoted);
+        if atoms.iter().all(|a|a.field.is_none() && !a.prefix) {
+            if let Some(model)=crate::reference::load(db,&atoms,expr,plain)? {
+                if model.joint || (plain && !plan.has_exclusions && model.terms.iter().all(|t|t.df.is_some())) {
                     let hits=packed::frozen_scores(db,&atoms,expr,WINDOW,&model)?;
                     let mut meta=db.prepare_cached(&format!(
                         "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
