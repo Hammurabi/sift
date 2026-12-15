@@ -45,7 +45,7 @@ pub(crate) fn init(db: &Connection, cfg: &Config) -> Result<()> {
                        [cfg.seed_files])?;
         }
     }
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(())
 }
 
@@ -123,7 +123,7 @@ fn finish(db:&mut Connection,source:usize,i:usize,count:u64)->Result<()> {
                 "cannot finish CCI with unplaced URLs");
         tx.execute("DELETE FROM cci_cursor WHERE shard=?", [i as i64])?;
     }
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(())
 }
 
@@ -179,7 +179,7 @@ fn accept_batch(db:&mut Connection, shard:usize, offset:usize, urls:&[String],
         tx.prepare_cached("INSERT INTO cci_waiting(shard,offset,url) VALUES(?,?,?)")?
             .execute(params![shard as i64,(offset+pos) as i64,url])?;
     }
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     if count<urls.len() { return Err(FrontierFull.into()); }
     Ok(())
 }
@@ -246,7 +246,7 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
             if !urls.is_empty() {
                 let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 crawl::seed_urls(&tx,&urls,(max_queue/4).max(1))?;
-                tx.commit()?;
+                crate::store::commit_auxiliary(tx)?;
             }
             Ok(())
         })?;
@@ -313,7 +313,7 @@ pub(crate) fn run(
             if waiting(&store.db)? && crawl::queue_len(&store.db)?<max_queue {
                 let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 drain(&tx,max_queue,64)?;
-                tx.commit()?;
+                crate::store::commit_auxiliary(tx)?;
             }
             if waiting(&store.db)? {
                 // Park only CDXJ transfers. A mixed plan can keep indexing WET.

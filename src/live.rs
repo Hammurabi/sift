@@ -169,6 +169,9 @@ fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()>
             stage.join(".sift-stage").symlink_metadata()?.is_file(),"invalid worker stage");
         let result={
             let _guard=lock(&stage.join("worker.lock"))?;
+            // A previous supervisor may have retired this stage between
+            // the initial path check and acquiring the worker lock.
+            ensure!(stage.join(".sift-stage").symlink_metadata()?.is_file(),"retired worker stage");
             // Reopen the read connection for each request. Idle workers
             // hold neither a WAL snapshot nor a handle to retired runs.
             (if bucket < 0 { draft19::build(dir,bucket,&stage,allowance) }
@@ -307,13 +310,39 @@ impl Slot {
 fn slots()->Vec<Slot> {(0..workers()).map(|_|Slot::default()).collect()}
 
 fn remove_stage(root:&Path,name:&str) ->Result<()> {
+    if !generation(name) {return Ok(());}
     let path=root.join(name);
-    if generation(name) && path.symlink_metadata().is_ok_and(|m|m.is_dir()) &&
-       path.join(".sift-stage").is_file() {
-        if let Ok(guard)=lock(&path.join("worker.lock")) {
-            drop(guard);
-            fs::remove_dir_all(path)?;
+    if !path.try_exists()? {return Ok(());}
+    ensure!(path.symlink_metadata()?.is_dir(),"invalid Atlas generation directory");
+    let marker=path.join(".sift-stage");
+    if !marker.try_exists()? {
+        // Never delete an unmarked generation. A pre-upgrade crash could
+        // have deleted the marker before its payload. Keep the reservation
+        // until the operator has accounted for any such files.
+        for item in fs::read_dir(&path)? {
+            let item=item?;
+            let info=item.path().symlink_metadata()?;
+            ensure!(item.file_name()=="worker.lock" && info.is_file() && info.len()==0,
+                "unmarked Atlas generation {name} has files, retaining its reservation");
         }
+        return Ok(());
+    }
+    ensure!(marker.symlink_metadata()?.is_file(),"invalid Atlas stage marker");
+    let worker=path.join("worker.lock");
+    if let Ok(guard)=lock(&worker) {
+        // Persist the removal of all data before removing the ownership
+        // marker. A crash during recursive deletion leaves a retryable stage.
+        for item in fs::read_dir(&path)? {
+            let item=item?;
+            if item.file_name()==".sift-stage" || item.file_name()=="worker.lock" {continue;}
+            if item.file_type()?.is_dir() {fs::remove_dir_all(item.path())?;}
+            else {fs::remove_file(item.path())?;}
+        }
+        sync_dir(&path)?;
+        fs::remove_file(marker)?;
+        drop(guard);
+        fs::remove_file(worker)?;
+        fs::remove_dir(&path)?;
     }
     Ok(())
 }
@@ -1017,6 +1046,30 @@ mod tests {
         m.recount();
         m.layers=10;
         assert!(m.defer());
+    }
+
+    #[test]
+    fn retirement_requires_ownership_and_an_idle_worker()->Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let root=tmp.path();
+        let name=format!("gen-{:032x}",8);
+        let stage=root.join(&name);
+        let payload=stage.join("0000/atlas.sft");
+        fs::create_dir_all(payload.parent().unwrap())?;
+        fs::write(&payload,b"old snapshot")?;
+        assert!(clean(root,&HashSet::new()).is_err());
+        assert_eq!(fs::read(&payload)?,b"old snapshot");
+        File::create_new(stage.join(".sift-stage"))?;
+        let active=lock(&stage.join("worker.lock"))?;
+        assert!(clean(root,&HashSet::new()).is_err());
+        assert!(payload.exists());
+        drop(active);
+        // Simulate interruption after deleting part of the old payload.
+        fs::remove_file(&payload)?;
+        clean(root,&HashSet::new())?;
+        assert!(!stage.exists());
+        clean(root,&HashSet::new())?;
+        Ok(())
     }
 
     #[test]

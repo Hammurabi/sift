@@ -873,6 +873,12 @@ fn insert_url(db: &Connection, u: &Url, depth: u16, hops: u8,
 /// Add bootstrap candidates without resetting existing retries or revisits.
 /// The caller may include this in its own checkpoint transaction.
 pub fn seed_urls(db: &Connection, urls: &[String], max_queue: usize) -> Result<usize> {
+    if db.is_autocommit() && crate::draft19::dynamic(db)? {
+        let tx = db.unchecked_transaction()?;
+        let added = seed_urls(&tx, urls, max_queue)?;
+        crate::store::commit_auxiliary(tx)?;
+        return Ok(added);
+    }
     let room = max_queue.saturating_sub(queue_len(db)?);
     let mut added = 0;
     for raw in urls {
@@ -1026,7 +1032,9 @@ fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
 
 fn restore_gates(db: &Connection) -> Result<Network> {
     let mut network = Network::default();
-    db.execute("DELETE FROM skim_gate WHERE until_ms<=?1", [millis()])?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM skim_gate WHERE until_ms<=?1", [millis()])?;
+    crate::store::commit_auxiliary(tx)?;
     let mut stmt = db.prepare("SELECT k,until_ms FROM skim_gate")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -1067,7 +1075,7 @@ fn save_gates(net: &Network, db: &Connection) -> Result<()> {
             if *until > t { upsert.execute(params![k, until])?; }
         }
     }
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     let mut gates = net.gates.lock().unwrap();
     if cleanup { gates.cleanup = t + 1000; }
     for (key, until) in changed {
@@ -1322,7 +1330,7 @@ impl Session {
         tx.execute("DELETE FROM skim_queue WHERE url IN (SELECT url FROM blocked)", [])?;
         ensure!(queue_len(&tx)? <= cfg.max_queue, "existing frontier exceeds max-queue");
         seed_urls(&tx, &cfg.urls, cfg.max_queue)?;
-        tx.commit()?;
+        crate::store::commit_auxiliary(tx)?;
         let mut pool = Pool::new(cfg);
         pool.model.restore(store);
         Ok(Self { net: Arc::new(net), pool, dir: store.dir.clone() })
@@ -1480,7 +1488,7 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
             }
         }
     }
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(retired)
 }
 
@@ -1551,23 +1559,26 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     eprintln!("Skim fetch deferred: {e}");
                     // Do not hold capacity forever for never-indexed URLs
                     // which have already exhausted several backoff intervals.
+                    let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                     if continuous && j.failures >= 3 && j.digest.is_none()
-                        && store.db.execute(
+                        && tx.execute(
                             concat!("DELETE FROM skim_queue WHERE url=?1
                              AND NOT EXISTS (SELECT 1 FROM docs WHERE ", crate::store::urls::predicate!("?3"), ")
                              AND (SELECT n_queue FROM live_counts WHERE id=1)>=?2"),
                             params![j.url, (cfg.max_queue - cfg.max_queue / 10) as i64,
-                                    crate::store::urls::key(&store.db, &j.url, false)?],
+                                    crate::store::urls::key(&tx, &j.url, false)?],
                         )? > 0
                     {
+                        crate::store::commit_auxiliary(tx)?;
                         retired += 1;
                         continue;
                     }
                     let delay = 60_i64 << j.failures.min(10);
-                    store.db.execute(
+                    tx.execute(
                         "UPDATE skim_queue SET due=?1,failures=min(10,failures+1) WHERE url=?2",
                         params![now() + delay, j.url],
                     )?;
+                    crate::store::commit_auxiliary(tx)?;
                     continue;
                 }
             };

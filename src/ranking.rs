@@ -138,7 +138,7 @@ pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
     if db.is_autocommit() {
         let tx = db.unchecked_transaction()?;
         record(&tx, id, d)?;
-        tx.commit()?;
+        crate::store::commit_auxiliary(tx)?;
         return Ok(());
     }
     let source = Url::parse(&d.url)?;
@@ -226,7 +226,7 @@ fn rebuild_with_cap(db: &mut Connection, iterations: u32, cap: usize) -> Result<
         }
         let order = graph.publication_order();
         updates += graph.write_scores(&tx, &mass, &order)?;
-        tx.commit()?;
+        crate::store::commit_auxiliary(tx)?;
         report["updated"] = json!(updates);
         report["scratch"] = json!("memory");
         return Ok(report);
@@ -313,7 +313,7 @@ fn rebuild_with_cap(db: &mut Connection, iterations: u32, cap: usize) -> Result<
         ), params![base, DAMPING])?
     };
     tx.execute_batch("DROP TABLE rank_work_a; DROP TABLE rank_work_b;")?;
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(json!({"documents":n, "edges":edges, "iterations":steps, "damping":DAMPING,
               "updated":updates, "scratch":"database",
               "dangling":dangling, "l1_delta":delta}))
@@ -474,7 +474,7 @@ impl Graph {
             // rebuilds are checked by the write predicate.
             updates += self.write_scores(&tx, mass, order)?;
             running(halt)?;
-            tx.commit()?;
+            crate::store::commit_auxiliary(tx)?;
         }
         Ok(updates)
     }
@@ -518,9 +518,11 @@ fn refresh_with_cap(db: &mut Connection, iterations: u32, cap: usize, halt: &Ato
         // Advance the cursor only after publication. It is safe to replay a
         // window if the service exits between the final batch and this save.
         running(halt)?;
-        db.execute("INSERT INTO rank_cursor(id,before_id) VALUES(1,?)
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO rank_cursor(id,before_id) VALUES(1,?)
                     ON CONFLICT(id) DO UPDATE SET before_id=excluded.before_id
                     WHERE before_id<>excluded.before_id", [cursor])?;
+        crate::store::commit_auxiliary(tx)?;
         report["next_before_id"] = json!(cursor);
     }
     Ok(report)

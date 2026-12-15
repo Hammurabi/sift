@@ -444,7 +444,11 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         let cap=size/2;
         let pressure=if elastic {dynamic_room(db,&s.dir,size)?<(size/16).min(256<<20)}
             else {active>=cap-cap/8};
-        if append && compacted==0 && (pressure || compact) && db.prepare("SELECT 1 FROM draft_dead LIMIT 1")?.exists([])? {
+        // The old split could reclaim a full range in its second slot.
+        // A shared budget can fit a small replacement even when it cannot
+        // hold two copies of that range. Publish accepted edits first.
+        if !elastic && append && compacted==0 && (pressure || compact)
+            && db.prepare("SELECT 1 FROM draft_dead LIMIT 1")?.exists([])? {
             append=false;
         }
         let mut replacing=Vec::new();
@@ -452,6 +456,10 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         let epoch:i64=db.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
         let tail=maintenance && !pressure && !compact;
         if !append {
+            // A best-effort pressure merge must never turn a successful
+            // edit into a failed refresh. Explicit compaction still reports
+            // insufficient workspace after publishing the pending edits.
+            if elastic && pressure && !compact && compiled>0 {break;}
             if maintenance && (compacted>0 || (!pressure && !compact &&
                 db.prepare("SELECT 1 FROM docs WHERE id>? LIMIT 1")?.exists([high])?)) {break;}
             let runs=files(db)?;

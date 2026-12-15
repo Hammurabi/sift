@@ -78,7 +78,7 @@ pub(crate) fn resume(db: &mut Connection, cap: usize) -> Result<usize> {
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let n = drain(&tx,cap,256)?;
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(n)
 }
 
@@ -117,7 +117,7 @@ pub fn install(db:&mut Connection, files:&[PathBuf], starter:bool, starts:&[Stri
     let mut report=stats(&tx)?;
     report["new"]=json!(added);
     report["queued"]=json!(queued);
-    tx.commit()?;
+    crate::store::commit_auxiliary(tx)?;
     Ok(report)
 }
 
@@ -125,6 +125,32 @@ pub fn install(db:&mut Connection, files:&[PathBuf], starter:bool, starts:&[Stri
 mod tests {
     use super::*;
     use crate::store::Store;
+    #[test]
+    fn snapshot_reservation_rolls_back_seed_and_frontier_writes() -> Result<()> {
+        let temp=tempfile::tempdir()?;
+        let root=temp.path().join("store");
+        let s=Store::open(&root,Some(16<<20))?;
+        crate::atlas_feed::initialize(&s.db,true,true)?;
+        drop(s);
+        let mut s=Store::publisher(&root)?;
+        let urls=vec!["https://example.org/a".to_owned(),"https://example.org/b".to_owned()];
+        assert_eq!(install(&mut s.db,&[],false,&urls,1)?["waiting"],1);
+        s.db.execute("DELETE FROM skim_queue",[])?;
+        // Simulate overlapping old data and a new stage using all headroom.
+        s.db.execute("UPDATE atlas_clock SET bytes=12582912",[])?;
+        s.db.execute("UPDATE draft_space SET reserved=4194304",[])?;
+        assert!(resume(&mut s.db,1).is_err());
+        assert_eq!(stats(&s.db)?["waiting"],1);
+        assert!(crawl::seed_urls(&s.db,&urls,1).is_err());
+        assert!(install(&mut s.db,&[],false,&["https://example.org/c".to_owned()],1).is_err());
+        assert_eq!(stats(&s.db)?["registered"],2);
+        assert_eq!(crawl::queue_len(&s.db)?,0);
+        s.db.execute("UPDATE draft_space SET reserved=0",[])?;
+        assert_eq!(resume(&mut s.db,1)?,1);
+        assert_eq!(stats(&s.db)?["waiting"],0);
+        Ok(())
+    }
+
     #[test]
     fn frontier_survives_without_rewinding() -> Result<()> {
         let dir=tempfile::tempdir()?;

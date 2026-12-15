@@ -217,6 +217,19 @@ pub(crate) fn occupied(db: &Connection, dir: &Path) -> Result<u64> {
     Ok(file_bytes(dir)?.saturating_add(crate::atlas_feed::published_bytes(db)?))
 }
 
+/// Frontier, seed and rank writers share the same disk budget as the
+/// publisher. Check after their SQL changes, before SQLite can commit
+/// the batch or advance its cursor. In-memory staging has its own cap.
+pub(crate) fn commit_auxiliary(tx: rusqlite::Transaction<'_>) -> Result<()> {
+    if crate::draft19::dynamic(&tx)? && !crate::draft19::memory_stage(&tx)? {
+        let dir = tx.path().and_then(|path| Path::new(path).parent())
+            .context("cannot identify snapshot directory for budget check")?;
+        crate::draft19::commit_room(&tx, dir, crate::draft19::reserved(&tx)?)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn db_path(dir: &Path) -> Result<PathBuf> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = dir.join(format!("{DB}{suffix}"));
