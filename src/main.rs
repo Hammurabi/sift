@@ -42,6 +42,16 @@ enum Action {
     Import(ingest::Import),
     /// Stream a bounded sample of November 2026 from data.commoncrawl.org.
     Seed(ingest::Seed),
+    /// Register website lists without starting the crawler. With no inputs, show counts.
+    Seeds {
+        /// UTF-8 files with one website per line.
+        files: Vec<PathBuf>,
+        /// Include SIFT's built-in list of public sites.
+        #[arg(long)]
+        starter_sites: bool,
+        #[arg(long,default_value_t=100_000)]
+        max_queue: usize,
+    },
     /// Discover, fetch and refresh public web pages with Skim.
     Crawl(crawl::Crawl),
     /// Propagate PageRank over the currently indexed public links.
@@ -62,6 +72,18 @@ enum Action {
         lang: String,
         #[arg(long, default_value = "")]
         site: String,
+        /// Restrict site types, for example news,science or research.
+        #[arg(long,default_value="")]
+        category: String,
+        /// Expand unquoted Arabic terms.
+        #[arg(long)]
+        arabic: bool,
+        /// Include excerpt support and source digest.
+        #[arg(long)]
+        evidence: bool,
+        /// Require retained body evidence.
+        #[arg(long)]
+        evidence_only: bool,
         /// Suppress model endpoints for this query.
         #[arg(long)]
         lexical: bool,
@@ -201,7 +223,15 @@ fn run() -> Result<Value> {
     };
     match action {
         Action::Stop => unreachable!("handled before opening a store"),
-        Action::Init | Action::Stats => store.stats(),
+        Action::Init | Action::Stats => {
+            let mut info=store.stats()?;
+            info["site_seeds"]=sift::seeds::stats(&store.db)?;
+            Ok(info)
+        }
+        Action::Seeds { files, starter_sites, max_queue } => {
+            if files.is_empty() && !starter_sites { sift::seeds::stats(&store.db) }
+            else { sift::seeds::install(&mut store.db,&files,starter_sites,&[],max_queue) }
+        }
         Action::Import(opts) => ingest::import(&mut store, &opts),
         Action::Seed(opts) => ingest::seed(&mut store, &opts),
         Action::Crawl(opts) => crawl::run(&mut store, &opts),
@@ -213,6 +243,7 @@ fn run() -> Result<Value> {
             offset,
             site,
             lang,
+            category, arabic, evidence, evidence_only,
             lexical,
             explore,
             vector,
@@ -228,6 +259,7 @@ fn run() -> Result<Value> {
                     offset,
                     lang,
                     site,
+                    category, arabic, evidence, evidence_only,
                     lexical,
                     explore,
                     vector,

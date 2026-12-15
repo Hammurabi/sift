@@ -4,5 +4,7 @@
 !Cargo.lock
 !src/
 !src/**
+!seeds/
+!seeds/starter.txt
 !docker/
 !docker/entrypoint.sh

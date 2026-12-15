@@ -1,4 +1,5 @@
-//! Thread-local, exact term-to-segment directory on clean read snapshots.
+//! Exact term-to-segment directory over the immutable runs in a snapshot.
+//! Membership precedes retirement masks. The live overlay adds its own DFs.
 //! A cold search records the dictionary hits it was already going to read.
 //! No scores, document IDs, filter choices or result pages enter this cache.
 //! Publication and compaction give the whole directory a new layout token.
@@ -177,8 +178,7 @@ impl Snapshot {
             return Ok(None);
         }
         let Some((store, layout)) = db.prepare_cached(
-            "SELECT store,layout FROM sift_epoch WHERE id=1 AND length(store)=16
-             AND EXISTS (SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0)"
+            "SELECT store,layout FROM sift_epoch WHERE id=1 AND length(store)=16"
         )?.query_row([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))).optional()?
         else { return Ok(None) };
         let Ok(store) = store.try_into() else { return Ok(None) };
@@ -414,7 +414,9 @@ mod tests {
         tx.execute_batch("UPDATE sift_epoch SET store=randomblob(16)")?;
         assert_eq!(run()?, [12]);
         tx.execute_batch("UPDATE packed_state SET stale=1")?;
-        assert!(Routes::with_budget(&tx, &words, 65536)?.hot.is_none());
+        assert_eq!(run()?, [1]);
+        tx.execute_batch("UPDATE packed_state SET pending=15")?;
+        assert_eq!(run()?, [1]);
         Ok(())
     }
 

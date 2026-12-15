@@ -153,7 +153,8 @@ pub fn index(db: &Connection, id: i64, v: &[f32]) -> Result<()> {
     population(db, &model, v.len())?.context("missing vector metadata")?;
     db.execute(
         "INSERT INTO vector_codes(id,code) VALUES(?1,?2)
-         ON CONFLICT(id) DO UPDATE SET code=excluded.code",
+         ON CONFLICT(id) DO UPDATE SET code=excluded.code
+         WHERE vector_codes.code<>excluded.code",
         params![id, code],
     )?;
     Ok(())

@@ -23,7 +23,10 @@ pub fn init(db: &Connection) -> Result<()> {
             signals INTEGER NOT NULL,
             links BLOB CHECK(length(links)<=272 AND length(links)%17=0)
         );
-        CREATE INDEX IF NOT EXISTS rank_sources ON ranks(id) WHERE links IS NOT NULL;",
+        CREATE INDEX IF NOT EXISTS rank_sources ON ranks(id) WHERE links IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS rank_cursor(
+            id INTEGER PRIMARY KEY CHECK(id=1), before_id INTEGER NOT NULL
+        );",
     )?;
     Ok(())
 }
@@ -113,7 +116,9 @@ pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
     let key = fingerprint(source.as_str());
     db.prepare_cached(
         "INSERT INTO ranks(id,seo,pagerank,identity,signals,links)
-         VALUES(?,?,0,?,?,?)",
+         VALUES(?,?,0,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET seo=excluded.seo,signals=excluded.signals,links=excluded.links
+         WHERE seo<>excluded.seo OR signals<>excluded.signals OR links IS NOT excluded.links",
     )?.execute(params![id, seo, &key[..], signals, outgoing(d, &source)])?;
     Ok(())
 }
@@ -291,12 +296,17 @@ struct Node {
     id: i64,
     key: [u8; 16],
     connected: bool,
+    prior: f64,
 }
 
 #[derive(Default)]
 struct Graph {
     nodes: Vec<Node>,
     sources: Vec<(usize, Vec<(usize, f64)>)>,
+    // Remember source links for an optimistic check when publishing. A
+    // metadata-only update may now retain the document ID.
+    observed: Vec<Option<Vec<u8>>>,
+    next_cursor: Option<i64>,
 }
 
 fn running(halt: &AtomicBool) -> Result<()> {
@@ -306,38 +316,55 @@ fn running(halt: &AtomicBool) -> Result<()> {
 
 impl Graph {
     fn load(db: &Connection, total: usize, cap: usize, halt: &AtomicBool) -> Result<Self> {
+        Self::load_window(db, total, cap, None, halt)
+    }
+
+    fn load_window(db: &Connection, total: usize, cap: usize, before: Option<i64>,
+                   halt: &AtomicBool) -> Result<Self> {
         let mut graph = Self::default();
         let mut by_key = HashMap::new();
-        let mut links = Vec::new();
-        // Recently indexed link sources, not a scan over the WET corpus.
-        // For small stores include isolated pages to clear obsolete scores.
+        // The complete solver always starts from the newest row. In a
+        // partial refresh reserve one quarter of the budget for new sources
+        // and walk older sources by key, wrapping once at the lower end.
         let mut read = db.prepare(if total <= cap {
-            "SELECT id,identity,links FROM ranks WHERE id<?1 ORDER BY id DESC LIMIT ?2"
+            "SELECT id,identity,links,pagerank FROM ranks
+             WHERE id<?1 AND id>=?3 ORDER BY id DESC LIMIT ?2"
         } else {
-            "SELECT id,identity,links FROM ranks INDEXED BY rank_sources
-             WHERE links IS NOT NULL AND id<?1 ORDER BY id DESC LIMIT ?2"
+            "SELECT id,identity,links,pagerank FROM ranks INDEXED BY rank_sources
+             WHERE links IS NOT NULL AND id<?1 AND id>=?3 ORDER BY id DESC LIMIT ?2"
         })?;
-        let mut cursor = i64::MAX;
-        while graph.nodes.len() < cap {
-            running(halt)?;
-            let limit = LIVE_BATCH.min(cap - graph.nodes.len());
-            let mut rows = read.query(params![cursor, limit as i64])?;
-            let start = graph.nodes.len();
-            while let Some(row) = rows.next()? {
-                cursor = row.get(0)?;
-                let key: [u8; 16] = row.get_ref(1)?.as_blob()?.try_into()?;
-                let idx = graph.nodes.len();
-                by_key.insert(key, Some(idx));
-                graph.nodes.push(Node { id: cursor, key, connected: false });
-                if let Some(blob) = row.get::<_, Option<Vec<u8>>>(2)? {
-                    links.push((idx, blob));
+        let mut batch = |mut cursor: i64, floor: i64, until: usize| -> Result<i64> {
+            while graph.nodes.len() < until {
+                running(halt)?;
+                let limit = LIVE_BATCH.min(until - graph.nodes.len());
+                let mut rows = read.query(params![cursor, limit as i64, floor])?;
+                let start = graph.nodes.len();
+                while let Some(row) = rows.next()? {
+                    cursor = row.get(0)?;
+                    let key: [u8; 16] = row.get_ref(1)?.as_blob()?.try_into()?;
+                    if by_key.contains_key(&key) { continue; }
+                    by_key.insert(key, Some(graph.nodes.len()));
+                    graph.nodes.push(Node { id: cursor, key, connected: false, prior: row.get(3)? });
+                    graph.observed.push(row.get(2)?);
                 }
+                // A short page means the oldest row in this range was read.
+                if graph.nodes.len() - start < limit { break; }
             }
-            // Drop rows between pages so readers never pin WAL for a full pass.
-            if graph.nodes.len() - start < limit { break; }
+            Ok(cursor)
+        };
+        if let Some(pivot) = before {
+            let head = batch(i64::MAX, 1, cap / 4)?;
+            let start = pivot.min(head);
+            batch(start, 1, cap)?;
+            // This is a no-op if the previous batch already filled the window.
+            batch(head, start, cap)?;
+            graph.next_cursor = graph.nodes.last().map(|node| node.id);
+        } else {
+            batch(i64::MAX, 1, cap)?;
         }
-        let mut lookup = db.prepare("SELECT id FROM ranks WHERE identity=?")?;
-        for (source, blob) in links.into_iter().rev() {
+        let mut lookup = db.prepare("SELECT id,pagerank FROM ranks WHERE identity=?")?;
+        for (source, value) in graph.observed.iter().enumerate().rev() {
+            let Some(blob) = value else { continue; };
             running(halt)?;
             let mut targets = Vec::with_capacity(blob.len() / EDGE);
             let mut weight = 0.0;
@@ -347,10 +374,11 @@ impl Graph {
                 let target = if let Some(found) = by_key.get(&key) {
                     *found
                 } else {
-                    let id: Option<i64> = lookup.query_row([&key[..]], |r| r.get(0)).optional()?;
-                    let found = id.map(|id| {
+                    let result: Option<(i64,f64)> = lookup.query_row([&key[..]], |r|
+                        Ok((r.get(0)?,r.get(1)?))).optional()?;
+                    let found = result.map(|(id,prior)| {
                         let idx = graph.nodes.len();
-                        graph.nodes.push(Node { id, key, connected: false });
+                        graph.nodes.push(Node { id, key, connected: false, prior });
                         idx
                     });
                     by_key.insert(key, found);
@@ -384,13 +412,17 @@ impl Graph {
 
     fn write_scores(&self, db: &Connection, mass: &[f64], order: &[usize]) -> Result<usize> {
         let mut write = db.prepare_cached(
-            "UPDATE ranks SET pagerank=?1 WHERE id=?2 AND identity=?3 AND pagerank<>?1"
+            "UPDATE ranks SET pagerank=?1 WHERE id=?2 AND identity=?3
+             AND abs(pagerank-?1)>?4 AND pagerank=?5 AND (?6=0 OR links IS ?7)"
         )?;
         let mut updates = 0;
         for &idx in order {
             let node = &self.nodes[idx];
             let score = if node.connected { 1.0 - 1.0 / (1.0 + mass[idx]) } else { 0.0 };
-            updates += write.execute(params![score, node.id, &node.key[..]])?;
+            let epsilon = if self.next_cursor.is_some() && score > 0.0 { 1e-9 } else { 0.0 };
+            let observed = self.observed.get(idx);
+            updates += write.execute(params![score, node.id, &node.key[..], epsilon, node.prior,
+                observed.is_some(), observed.and_then(|links| links.as_deref())])?;
         }
         Ok(updates)
     }
@@ -406,8 +438,8 @@ impl Graph {
                 ensure!(crate::store::file_bytes(dir)? <= budget as u64 * 9 / 10,
                     "storage pressure during graph refresh");
             }
-            // Documents use AUTOINCREMENT. A replacement with the same URL
-            // has a new row id and must wait until the next refresh.
+            // Replacements, concurrent link edits and explicit score
+            // rebuilds are checked by the write predicate.
             updates += self.write_scores(&tx, mass, order)?;
             running(halt)?;
             tx.commit()?;
@@ -420,17 +452,106 @@ impl Graph {
 /// have no outgoing mass in this approximation and keep their stored scores.
 /// No SQLite transaction spans the CPU work or multiple publication batches.
 pub fn refresh(db: &mut Connection, iterations: u32, halt: &AtomicBool) -> Result<Value> {
+    refresh_with_cap(db, iterations, crate::memory::rank_sources().clamp(1, LIVE_SOURCES), halt)
+}
+
+fn refresh_with_cap(db: &mut Connection, iterations: u32, cap: usize, halt: &AtomicBool)
+    -> Result<Value> {
     ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
     running(halt)?;
     let total: i64 = db.query_row(
         "SELECT n_full+n_passage+n_compact FROM live_counts WHERE id=1", [], |r| r.get(0),
     )?;
     let total = usize::try_from(total)?;
-    let graph = Graph::load(db, total, LIVE_SOURCES, halt)?;
+    let partial = total > cap && db.prepare_cached(
+        "SELECT 1 FROM ranks INDEXED BY rank_sources WHERE links IS NOT NULL LIMIT 1 OFFSET ?"
+    )?.exists([cap as i64])?;
+    let before = if partial {
+        Some(db.query_row("SELECT before_id FROM rank_cursor WHERE id=1", [],
+            |r| r.get::<_,i64>(0)).optional()?.unwrap_or(i64::MAX))
+    } else { None };
+    let graph = Graph::load_window(db, total, cap, before, halt)?;
     let n = total.max(graph.nodes.len());
-    let (mass, mut report) = solve(&graph, n, iterations, halt)?;
+    let (mass, mut report) = if partial {
+        solve_residual(&graph, n, iterations, halt)?
+    } else {
+        // Preserve the exact iteration semantics of a complete rebuild.
+        solve(&graph, n, iterations, halt)?
+    };
     report["updated"] = json!(graph.publish(db, &mass, halt)?);
+    report["partial"] = json!(partial);
+    if let Some(cursor) = graph.next_cursor {
+        // Advance the cursor only after publication. It is safe to replay a
+        // window if the service exits between the final batch and this save.
+        running(halt)?;
+        db.execute("INSERT INTO rank_cursor(id,before_id) VALUES(1,?)
+                    ON CONFLICT(id) DO UPDATE SET before_id=excluded.before_id
+                    WHERE before_id<>excluded.before_id", [cursor])?;
+        report["next_before_id"] = json!(cursor);
+    }
     Ok(report)
+}
+
+// Recover the previous mean-one masses from x/(1+x), with a uniform
+// prior for new pages. Nodes outside the window are treated as dangling.
+// The first pass measures r = T(x)-x. Each following pass sends only the
+// change, D*(Pᵀr - sum(r_sources)/N), including the uniform correction
+// for dangling mass. At most 1e-12 mass per source is skipped per pass.
+fn solve_residual(graph: &Graph, n: usize, iterations: u32, halt: &AtomicBool)
+    -> Result<(Vec<f64>, Value)> {
+    if n == 0 { return solve(graph, n, iterations, halt); }
+    let outside = (n - graph.nodes.len()) as f64;
+    let mut mass: Vec<f64> = graph.nodes.iter().map(|node| {
+        if node.prior > 0.0 && node.prior < 1.0 {
+            (node.prior / (1.0 - node.prior)).min(n as f64)
+        } else { 1.0 }
+    }).collect();
+    let tracked = mass.iter().sum::<f64>();
+    // At equilibrium, an unobserved dangling node's mass is exactly the
+    // common base in [1-d,1]. Recover it by conservation when a previous
+    // window can supply a valid prior, otherwise fall back to uniform.
+    let prior_base = if outside > 0.0 && graph.nodes.iter().all(|node| node.prior > 0.0) {
+        ((n as f64 - tracked) / outside).clamp(1.0 - DAMPING, 1.0)
+    } else { 1.0 };
+    let scale = n as f64 / (outside * prior_base + tracked);
+    for m in &mut mass { *m *= scale; }
+    let mut residual = mass.clone();
+    let mut next = vec![0.0; mass.len()];
+    let mut steps = 0;
+    let mut delta = 0.0;
+    let mut visits = 0usize;
+    let edges: usize = graph.sources.iter().map(|(_, targets)| targets.len()).sum();
+    for step in 1..=iterations {
+        running(halt)?;
+        let mut sent = 0.0;
+        next.fill(0.0);
+        for (src, targets) in &graph.sources {
+            let change = residual[*src];
+            if step > 1 && change.abs() < 1e-12 { continue; }
+            sent += change;
+            visits += targets.len();
+            for (dest, weight) in targets {
+                next[*dest] += DAMPING * change * weight;
+            }
+        }
+        let shift = -DAMPING * sent / n as f64;
+        let exterior = if step == 1 { 1.0 + shift - prior_base * scale } else { shift };
+        let mut diff = outside * exterior.abs();
+        for (x, correction) in mass.iter_mut().zip(&mut next) {
+            *correction += if step == 1 { 1.0 + shift - *x } else { shift };
+            *x += *correction;
+            diff += correction.abs();
+        }
+        std::mem::swap(&mut next, &mut residual);
+        steps = step;
+        delta = diff / n as f64;
+        // Normalize the stop test by active nodes so billions of unobserved
+        // pages cannot make a large local error appear converged.
+        if diff < 1e-9 * mass.len().max(1) as f64 { break; }
+    }
+    Ok((mass, json!({"documents":n,"sampled":graph.nodes.len(),
+        "edges":edges,"iterations":steps,"damping":DAMPING,"residual_edge_visits":visits,
+        "dangling":n-graph.sources.len(),"l1_delta":delta})))
 }
 
 fn solve(graph: &Graph, n: usize, iterations: u32, halt: &AtomicBool) -> Result<(Vec<f64>, Value)> {
@@ -504,6 +625,88 @@ mod tests {
             links: links.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn rotating_history_reaches_old_sources_after_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let halt = AtomicBool::new(false);
+        let target = "https://destination.example/page";
+        s.put(page(target, "Target", &[]))?;
+        for i in 0..8 {
+            let url = format!("https://source.example/{i}");
+            s.put(page(&url, &format!("Source {i}"), &[target]))?;
+        }
+        let score = |db: &Connection, i: u32| -> Result<f64> {
+            Ok(inspect(db, &format!("https://source.example/{i}"))?["pagerank"]
+                .as_f64().unwrap())
+        };
+        let first = refresh_with_cap(&mut s.db, 20, 4, &halt)?;
+        assert_eq!(first["partial"], true);
+        assert_eq!(first["edges"], 4);
+        assert_eq!(score(&s.db, 0)?, 0.0);
+        assert!(score(&s.db, 7)? > 0.0);
+        drop(s);
+        let mut s = Store::open(tmp.path(), None)?;
+        for _ in 0..2 {
+            let report = refresh_with_cap(&mut s.db, 20, 4, &halt)?;
+            assert_eq!(report["edges"], 4);
+            assert!(report["residual_edge_visits"].as_u64().unwrap() >= 4);
+        }
+        for i in 0..8 { assert!(score(&s.db, i)? > 0.0); }
+        halt.store(true, Ordering::Relaxed);
+        let cursor: i64 = s.db.query_row("SELECT before_id FROM rank_cursor", [], |r| r.get(0))?;
+        assert!(refresh_with_cap(&mut s.db, 20, 4, &halt).is_err());
+        assert_eq!(s.db.query_row("SELECT before_id FROM rank_cursor", [], |r| r.get::<_,i64>(0))?, cursor);
+        Ok(())
+    }
+
+    #[test]
+    fn residual_mass_matches_dense_iteration_and_uses_saved_prior() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let halt = AtomicBool::new(false);
+        let a = "https://author.example/source";
+        let b = "https://target.example/dest";
+        let c = "https://author.example/related";
+        s.put(page(a, "A", &[b,c]))?;
+        s.put(page(b, "B", &[]))?;
+        s.put(page(c, "C", &[a]))?;
+        s.put(page("https://other.example/", "D", &[]))?;
+        // Include dangling mass outside the sampled nodes.
+        let graph = Graph::load(&s.db, 4, 2, &halt)?;
+        let (reference, _) = solve(&graph, 4, 60, &halt)?;
+        let (incremental, report) = solve_residual(&graph, 4, 60, &halt)?;
+        for (x, y) in reference.iter().zip(&incremental) { assert!((x-y).abs() < 1e-8); }
+        graph.publish(&mut s.db, &incremental, &halt)?;
+        let warm = Graph::load(&s.db, 4, 2, &halt)?;
+        let (repeated, again) = solve_residual(&warm, 4, 60, &halt)?;
+        for (x, y) in reference.iter().zip(&repeated) { assert!((x-y).abs() < 1e-8); }
+        assert!(again["iterations"].as_u64().unwrap() < report["iterations"].as_u64().unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn changing_links_preserves_published_authority_and_guards_inflight_scores() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let halt = AtomicBool::new(false);
+        let a = "https://source.example/source";
+        let b = "https://target.example/dest";
+        s.put(page(a, "Source", &[b]))?;
+        s.put(page(b, "Target", &[]))?;
+        rebuild(&mut s.db, 20)?;
+        let prior = inspect(&s.db, a)?;
+        let graph = Graph::load(&s.db, 2, 4, &halt)?;
+        let id = prior["id"].as_i64().unwrap();
+        record(&s.db, id, &page(a, "Source", &[]))?;
+        graph.publish(&mut s.db, &[1.0,1.0], &halt)?;
+        assert_eq!(inspect(&s.db, a)?["pagerank"], prior["pagerank"]);
+        assert_eq!(inspect(&s.db, a)?["outlinks"], 0);
+        refresh(&mut s.db, 20, &halt)?;
+        assert_eq!(inspect(&s.db, a)?["pagerank"], 0.0);
+        Ok(())
     }
 
     #[test]

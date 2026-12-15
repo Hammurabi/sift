@@ -13,6 +13,10 @@ use crate::{matcher::{Atom, Expr}, packed, passage::excerpt, store, tokenize, ve
 
 #[path = "bounds.rs"]
 mod bounds;
+#[path = "categories.rs"]
+mod categories;
+#[path = "evidence.rs"]
+mod evidence;
 pub use bounds::{bound_stats, reset_bound_stats};
 
 const MAX_OFFSET: usize = 1000;
@@ -29,6 +33,10 @@ pub struct Search {
     pub offset: usize,
     pub lang: String,
     pub site: String,
+    pub category: String,
+    pub arabic: bool,
+    pub evidence: bool,
+    pub evidence_only: bool,
     pub vector: Option<Vec<f32>>,
     pub lexical: bool,
     pub explore: bool,
@@ -50,6 +58,7 @@ struct Literal {
     text: String,
     field: Option<u32>,
     prefix: bool,
+    quoted: bool,
 }
 
 #[derive(Default)]
@@ -136,6 +145,10 @@ impl Plan {
                     THEN substr(d.url,instr(d.url,'://')+3,CAST(substr(d.host,2) AS INTEGER))
                     ELSE d.host END AS h) WHERE h=? OR substr(h,-length(?))=?)"
             }
+            "category" => {
+                self.args.push(Sql::Integer(categories::mask(value)?));
+                "(sift_categories(d.url) & ?) != 0"
+            }
             "lang" | "tier" => {
                 let v = value.to_ascii_lowercase();
                 ensure!(
@@ -196,7 +209,8 @@ impl Plan {
             "invalid or oversized query"
         );
         let mut plan = Self::default();
-        for (name, val) in [("lang", &options.lang), ("site", &options.site)] {
+        for (name, val) in [("lang", &options.lang), ("site", &options.site),
+                            ("category", &options.category)] {
             if !val.trim().is_empty() {
                 plan.filter(name, val.trim(), false)?;
             }
@@ -254,7 +268,7 @@ impl Plan {
                 match key.as_str() {
                     "intitle" => field = Some(1),
                     "inurl" => field = Some(2),
-                    "site" | "lang" | "tier" | "after" | "before" | "filetype" => {
+                    "site" | "lang" | "tier" | "after" | "before" | "filetype" | "category" => {
                         filter = Some(key)
                     }
                     _ => {}
@@ -296,7 +310,7 @@ impl Plan {
                 plan.terms.push(word.to_lowercase());
             }
             tokens.push(Token::Atom(plan.literals.len()));
-            plan.literals.push(Literal { text: word, field, prefix });
+            plan.literals.push(Literal { text: word, field, prefix, quoted });
         }
         ensure!(depth == 0, "unclosed group");
         if !tokens.is_empty() {
@@ -304,14 +318,39 @@ impl Plan {
                 tokens: &tokens,
                 pos: 0,
             };
-            plan.expression = Some(parser.expression()?);
+            let mut expr = parser.expression()?;
             ensure!(parser.peek().is_none(), "unexpected query operator");
+            if options.arabic { expand_arabic(&mut expr, &mut plan.literals); }
+            plan.expression = Some(expr);
         }
         ensure!(
             plan.expression.is_some() || !plan.filters.is_empty() || options.vector.is_some(),
             "enter a search query"
         );
         Ok(plan)
+    }
+}
+
+// Expand only positive, unquoted terms. Explicit spellings, URL filters,
+// wildcard prefixes and the right side of NOT keep their original meaning.
+fn expand_arabic(expr: &mut Expr, literals: &mut Vec<Literal>) {
+    match expr {
+        Expr::Atom(i) => {
+            let literal = &literals[*i];
+            if literal.quoted || literal.prefix || literal.field == Some(2) { return; }
+            let field = literal.field;
+            let mut choices = vec![Expr::Atom(*i)];
+            for text in tokenize::arabic_variants(&literal.text) {
+                if literals.len() >= 64 { break; }
+                choices.push(Expr::Atom(literals.len()));
+                literals.push(Literal { text, field, prefix: false, quoted: false });
+            }
+            if choices.len() > 1 { *expr = Expr::Or(choices); }
+        }
+        Expr::And(v) | Expr::Or(v) => {
+            for e in v { expand_arabic(e, literals); }
+        }
+        Expr::Not(positive, _) => expand_arabic(positive, literals),
     }
 }
 
@@ -447,7 +486,8 @@ fn candidates(
         let expr = plan.expression.as_ref().context("missing lexical plan")?;
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
-        let hits = packed::search(db, &plan.atoms()?, expr, &plan.filters, &plan.args, WINDOW)?;
+        let hits = packed::search_bounded(db, &plan.atoms()?, expr, &plan.filters, &plan.args,
+            WINDOW, if vector.is_none() { end.min(WINDOW) } else { 0 })?;
         let mut meta = db.prepare_cached(&format!(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;
@@ -607,34 +647,58 @@ struct Hit {
     seo: f64,
     pagerank: f64,
     snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<evidence::Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_group: Option<usize>,
 }
 
-fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<Hit>> {
+fn load(db: &Connection, ranked: &[Candidate], terms: &[String],
+        inspection: Option<&Plan>, evidence_limit: Option<usize>) -> Result<Vec<Hit>> {
     let mut display = crate::columns::Reader::default();
-    let mut stmt =
-        db.prepare_cached("SELECT url,title,lang,tier,body,description FROM docs WHERE id=?")?;
-    let mut output = Vec::with_capacity(ranked.len());
+    // Fetch the content digest only on request. It is the stored hash of
+    // the whitespace-normalized body, never a digest of raw downloaded HTML.
+    let sql = if inspection.is_some() {
+        "SELECT url,title,lang,tier,body,description,lower(hex(digest)) FROM docs WHERE id=?"
+    } else {
+        "SELECT url,title,lang,tier,body,description FROM docs WHERE id=?"
+    };
+    let mut stmt = db.prepare_cached(sql)?;
+    let mut output = Vec::with_capacity(ranked.len().min(evidence_limit.unwrap_or(usize::MAX)));
     for item in ranked {
         let mut rows = stmt.query([item.id])?;
         let r = rows.next()?.context("missing indexed document")?;
+        // A compact display may only be a publisher description. Strict
+        // body verification should not pay for decoding those rows.
+        if evidence_limit.is_some() && r.get_ref(3)?.as_str()? == "compact" { continue; }
         let packed = r.get_ref(4)?.as_blob()?;
         let (title, text) = if packed.is_empty() {
             (r.get(1)?, r.get(5)?)
         } else {
             display.decode(db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
         };
+        let url: String = r.get(0)?;
+        let tier: String = r.get(3)?;
+        let evidence = if let Some(plan) = inspection {
+            let item = evidence::inspect(plan, terms, &title, &url, &text, &tier, r.get(6)?);
+            if evidence_limit.is_some() && !item.spans_cover_query { continue; }
+            Some(item)
+        } else { None };
         output.push(Hit {
             id: item.id,
-            url: r.get(0)?,
+            url,
             title,
             lang: r.get(2)?,
-            tier: r.get(3)?,
+            tier,
             timestamp: item.timestamp,
             score: item.score,
             seo: item.seo,
             pagerank: item.pagerank,
             snippet: excerpt(&text, terms),
+            source_group: None,
+            evidence,
         });
+        if Some(output.len()) == evidence_limit { break; }
     }
     Ok(output)
 }
@@ -646,7 +710,8 @@ fn diversify(query: &str, hits: &mut [Hit]) -> Result<()> {
         .iter()
         .map(|h| (h.title.as_str(), h.snippet.as_str(), h.url.as_str()))
         .collect();
-    let order = crate::explore::order(query, &views);
+    let (order, groups) = crate::explore::order_with_groups(query, &views);
+    for (hit, group) in hits.iter_mut().zip(groups) { hit.source_group = group; }
     ensure!(
         order.len() == hits.len() && order.first() == Some(&0),
         "invalid exploration order"
@@ -718,6 +783,9 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "lexical mode excludes query vectors"
     );
     let plan = Plan::parse(options)?;
+    if plan.filters.contains("sift_categories(") { categories::install(db)?; }
+    ensure!(!options.evidence_only || plan.expression.is_some(),
+            "evidence_only requires search terms");
     let prompt = plan.terms.join(" ");
     let mut warnings = vec![];
     let embedded =
@@ -749,15 +817,23 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     // the caller requests just one result at a time.
     let explore = options.explore && options.offset < RERANK && !prompt.is_empty();
     let reorder = rerank || explore;
-    let begin = if reorder { 0 } else { options.offset };
+    let begin = if reorder || options.evidence_only { 0 } else { options.offset };
     let end = (options.offset + limit).max(if reorder { RERANK } else { 0 });
-    let (mut ranked, candidate_count) = candidates(db, &plan, v, end, tx.is_some())?;
-    order_prefix(&mut ranked, end);
-    let window = &ranked[begin.min(ranked.len())..end.min(ranked.len())];
+    // Strict evidence filtering runs *before* pagination. A high ranked
+    // URL without retained evidence must not spend a visible result slot.
+    let depth = if options.evidence_only { usize::MAX } else { end };
+    let (mut ranked, candidate_count) = candidates(db, &plan, v, depth, tx.is_some())?;
+    order_prefix(&mut ranked, depth);
+    let window = &ranked[begin.min(ranked.len())..depth.min(ranked.len())];
     let mut anchors = plan.terms.clone();
+    if options.arabic {
+        anchors.extend(plan.literals.iter().map(|l| l.text.to_lowercase()));
+    }
     anchors.sort_by_key(|s| std::cmp::Reverse(s.len()));
     // The passage selector skips duplicate and empty anchors before its cap.
-    let mut hits = load(db, window, &anchors)?;
+    let inspection = (options.evidence || options.evidence_only).then_some(&plan);
+    let mut hits = load(db, window, &anchors, inspection, options.evidence_only.then_some(end + 1))?;
+    let page_count = if options.evidence_only { hits.len() } else { candidate_count };
     if let Some(tx) = tx {
         tx.commit()?;
     }
@@ -788,7 +864,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         let n = hits.len().min(RERANK);
         diversify(&prompt, &mut hits[..n])?;
     }
-    let more = candidate_count > options.offset + limit;
+    let more = page_count > options.offset + limit;
     let mut visible = Vec::with_capacity(limit);
     // Inference can be slow. Drop pages withdrawn or replaced while the
     // external reranker was working. AUTOINCREMENT prevents stale ID reuse.
@@ -977,7 +1053,7 @@ mod tests {
         let rows = full["results"].as_array().unwrap();
         assert_eq!(rows.len(), 35);
         assert_eq!(full["explore"], true);
-        assert_eq!(rows[0], normal["results"][0]);
+        assert_eq!(rows[0]["id"], normal["results"][0]["id"]);
         assert_eq!(&rows[30..], &normal["results"].as_array().unwrap()[30..]);
         opts.limit = 7;
         for offset in (0..35).step_by(7) {
@@ -1176,6 +1252,130 @@ mod tests {
         let (shortlist, _) = candidates(&s.db, &plan, Some(&v), 1, true)?;
         assert_eq!(shortlist.len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn category_applies_before_limits_and_also_to_vector_only_hits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        for (i,address) in ["https://news.example.org/one","https://arxiv.org/abs/1",
+                "https://hobby.example/reuters.com/page","https://www.nasa.gov/articles/",
+                "https://dev.example/tech/three"].into_iter().enumerate() {
+            s.put(Document { url: address.into(), text: format!("coastal record {i}"),
+                quality: 0.9 - i as f64 / 10.0, embedding: Some(vec![1.0;256]),
+                ..Default::default() })?;
+        }
+        let verify = |db: &Connection| -> Result<()> {
+            let mut q = lexical("coastal category:SCIENCE,news -category:research");
+            q.limit = 1;
+            let first = search(db, &q)?;
+            assert_eq!(first["candidates"], 2);
+            assert_eq!(first["has_more"], true);
+            q.offset = 1;
+            let next = search(db, &q)?;
+            assert_ne!(first["results"][0]["id"], next["results"][0]["id"]);
+            assert_eq!(search(db,&lexical("category:news"))?["candidates"], 1);
+            assert_eq!(search(db,&lexical("coastal category:publication"))?["candidates"], 1);
+            let vector = Search { vector: Some(vec![1.0;256]), category: "tech".into(),
+                ..Default::default() };
+            assert_eq!(search(db,&vector)?["candidates"], 1);
+            assert!(search(db,&lexical("coastal category:news,,research")).is_err());
+            assert!(search(db,&lexical("category:unrecognized")).is_err());
+            Ok(())
+        };
+        verify(&s.db)?;
+        s.pack()?;
+        let reader = Store::reader(dir.path())?;
+        verify(&reader.db)
+    }
+
+    #[test]
+    fn arabic_expansion_keeps_original_spelling_and_exact_quotes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        for (i,body) in ["بغداد ٢٠٢٦ تقنية", "كتاب اربيل", "أين الكتاب", "Baghdad field notes"].into_iter().enumerate() {
+            s.put(Document { url: format!("https://example.org/n/{i}"), text: body.into(),
+                title: "guide".into(), ..Default::default() })?;
+        }
+        let verify = |db: &Connection| -> Result<()> {
+            let count = |q| -> Result<usize> {
+                let mut opts = lexical(q);
+                opts.arabic = true;
+                Ok(search(db,&opts)?["results"].as_array().unwrap().len())
+            };
+            assert_eq!(count("baghdad 2026")?,1);
+            assert_eq!(count("بَغْدَاد")?,2);
+            assert_eq!(count("الكتاب")?,2);
+            assert_eq!(count("أربيل")?,1);
+            assert_eq!(count("وين")?,1);
+            assert_eq!(count("\"الكتاب\"")?,1);
+            assert_eq!(count("baghdad -بغداد")?,1);
+            assert_eq!(search(db,&lexical("baghdad"))?["candidates"],1);
+            Ok(())
+        };
+        verify(&s.db)?;
+        s.pack()?;
+        verify(&s.db)
+    }
+
+    #[test]
+    fn evidence_checks_contiguous_text_and_filters_before_paging() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let long = format!("  الشمس solar grid {} battery  ", "زيت ".repeat(260));
+        for (i,(title,body,tier)) in [
+            ("solar grid","title alone","full"),
+            ("compact entry","compact solar grid","compact"),
+            ("archive",long.as_str(),"full"),
+            ("report","second solar grid","passage"),
+            ("punctuation","solar, grid","full"),
+        ].into_iter().enumerate() {
+            s.put(Document { url: format!("https://example.org/d/{i}"), title: title.into(), text: body.into(),
+                tier: tier.into(), description: "solar grid".into(), timestamp: 4_000_000_000,
+                ..Default::default() })?;
+        }
+        let verify = |db:&Connection| -> Result<()> {
+            let mut q = lexical("\"solar grid\"");
+            q.evidence = true;
+            let all = search(db,&q)?;
+            let rows = all["results"].as_array().unwrap();
+            assert_eq!(rows.len(),5);
+            let proof = |i: i64| &rows.iter().find(|r| r["id"] == i).unwrap()["evidence"];
+            assert_eq!(proof(1)["match_field"],"title");
+            assert_eq!(proof(2)["match_field"],"summary");
+            assert_eq!(proof(3)["exact_phrase_verified"],true);
+            assert_eq!(proof(4)["body_digest"].as_str().unwrap().len(),64);
+            assert_eq!(proof(5)["exact_phrase_verified"],false);
+            q.evidence_only = true;
+            q.limit = 1;
+            q.evidence = false;
+            let first = search(db,&q)?;
+            assert_eq!(first["has_more"],true);
+            q.offset = 1;
+            let last = search(db,&q)?;
+            assert_eq!(last["has_more"],false);
+            assert_ne!(first["results"][0]["id"],last["results"][0]["id"]);
+            for reply in [first,last] {
+                assert_eq!(reply["results"][0]["evidence"]["match_field"],"body");
+            }
+            q.offset = 0;
+            q.q = "solar battery".into();
+            let page = search(db,&q)?;
+            let e = &page["results"][0]["evidence"];
+            assert_eq!(e["excerpt_contains_match"],false);
+            assert_eq!(e["spans_cover_query"],true);
+            let spans = e["spans"].as_array().unwrap();
+            assert_eq!(spans.len(),2);
+            for span in spans {
+                let start = span["start_byte"].as_u64().unwrap() as usize;
+                let end = span["end_byte"].as_u64().unwrap() as usize;
+                assert_eq!(span["text"].as_str().unwrap(), &long[start..end]);
+            }
+            Ok(())
+        };
+        verify(&s.db)?;
+        s.pack()?;
+        verify(&s.db)
     }
 
     #[test]

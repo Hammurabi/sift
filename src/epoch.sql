@@ -23,3 +23,63 @@ END;
 CREATE TRIGGER IF NOT EXISTS sift_segments_dropped AFTER DELETE ON packed_segments BEGIN
     UPDATE sift_epoch SET layout=random() WHERE id=1;
 END;
+
+-- Keep queue-only commits and service heartbeats out of search caches.
+-- Corpus also covers packed layout changes, since a seal retires FTS rows.
+CREATE TABLE IF NOT EXISTS sift_mutation(
+    id INTEGER PRIMARY KEY CHECK(id=1), corpus INTEGER NOT NULL, visible INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO sift_mutation VALUES(1,random(),random());
+CREATE TRIGGER IF NOT EXISTS sift_revision_docs_insert AFTER INSERT ON docs
+BEGIN
+    UPDATE sift_mutation SET corpus=random(), visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_docs_delete AFTER DELETE ON docs
+BEGIN
+    UPDATE sift_mutation SET corpus=random(), visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_docs_update AFTER UPDATE ON docs
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_ranks_insert AFTER INSERT ON ranks
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_ranks_delete AFTER DELETE ON ranks
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_ranks_update AFTER UPDATE OF seo,pagerank ON ranks
+WHEN old.seo<>new.seo OR old.pagerank<>new.pagerank BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_packed_segments_insert AFTER INSERT ON packed_segments
+BEGIN
+    UPDATE sift_mutation SET corpus=random(), visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_packed_segments_delete AFTER DELETE ON packed_segments
+BEGIN
+    UPDATE sift_mutation SET corpus=random(), visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_vector_codes_insert AFTER INSERT ON vector_codes
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_vector_codes_delete AFTER DELETE ON vector_codes
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_revision_vector_codes_update AFTER UPDATE ON vector_codes
+BEGIN
+    UPDATE sift_mutation SET visible=random() WHERE id=1;
+END;
+
+-- A pending seed must not outlive an explicit removal request.
+CREATE TABLE IF NOT EXISTS site_seeds(
+    id INTEGER PRIMARY KEY, key BLOB UNIQUE NOT NULL, url TEXT
+);
+CREATE INDEX IF NOT EXISTS waiting_seeds ON site_seeds(id) WHERE url IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS seed_withdraw AFTER INSERT ON blocked BEGIN
+    UPDATE site_seeds SET url=NULL WHERE url IS NOT NULL AND url=new.url;
+END;

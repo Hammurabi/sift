@@ -151,9 +151,21 @@ fn best_span(text: &str, terms: &[String]) -> (usize, usize) {
 }
 
 pub(crate) fn excerpt(text: &str, terms: &[String]) -> String {
-    let text = text.trim();
+    let range = excerpt_range(text, terms);
+    let mut out = String::with_capacity(range.len() + 6);
+    if !text[..range.start].trim().is_empty() { out.push('…'); }
+    out.push_str(&text[range.clone()]);
+    if !text[range.end..].trim().is_empty() { out.push('…'); }
+    out
+}
+
+/// Return UTF-8 byte offsets in the retained source. Decorations such as
+/// leading and trailing ellipses are never part of a cited text span.
+pub(crate) fn excerpt_range(raw: &str, terms: &[String]) -> std::ops::Range<usize> {
+    let offset = raw.len() - raw.trim_start().len();
+    let text = raw.trim();
     if text.len() <= LEN || text.chars().nth(LEN).is_none() {
-        return text.to_owned();
+        return offset..offset + text.len();
     }
     let (first, last) = best_span(text, terms);
     // Spend a third of the spare context before the evidence. Near the end
@@ -167,11 +179,9 @@ pub(crate) fn excerpt(text: &str, terms: &[String]) -> String {
         left = text.char_indices().rev().nth(LEN - 1).unwrap().0;
         text.len()
     };
-    let mut out = String::with_capacity(right - left + 6);
-    if left > 0 { out.push('…'); }
-    out.push_str(text[left..right].trim());
-    if right < text.len() { out.push('…'); }
-    out
+    let raw_span = &text[left..right];
+    let start = offset + left + raw_span.len() - raw_span.trim_start().len();
+    start..start+raw_span.trim().len()
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
-//! One bounded in-memory cache per search reader. Readers never write. A
-//! connection's SQLite data_version changes when another connection commits.
-//! Compare it only on that same connection, never across workers.
+//! Per-reader response cache. Use a transactionally updated visibility token
+//! on v6+ stores. Fragmentary legacy stores fall back to SQLite data_version.
 use crate::query::{self, Search};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -141,8 +140,14 @@ impl Cache {
         let key = *blake3::hash(&serde_json::to_vec(options)?).as_bytes();
         // Read before search. A concurrent commit between this read and
         // completing a miss invalidates the entry on the very next lookup.
-        let version = db.prepare_cached("PRAGMA main.data_version")?
-            .query_row([], |r| r.get::<_, i64>(0))?;
+        let version = if db.prepare_cached(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sift_mutation'"
+        )?.exists([])? {
+            db.prepare_cached("SELECT visible FROM sift_mutation WHERE id=1")?
+                .query_row([], |r| r.get::<_,i64>(0))?
+        } else {
+            db.prepare_cached("PRAGMA main.data_version")?.query_row([], |r|r.get::<_,i64>(0))?
+        };
         if let Some(prefix) = self.lookup(&key, version, start) {
             return reply(prefix, &options.q, start, true);
         }

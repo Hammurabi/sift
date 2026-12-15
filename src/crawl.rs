@@ -10,9 +10,9 @@
 //! In continuous mode, a bounded session model adjusts new priorities using
 //! observed useful pages and body changes per decoded response cost.
 //! A parent contributes at most four low-priority trap candidates per fetch.
-//! Stored pages start at the configured refresh interval. Each 304 or identical
-//! indexed body doubles the next interval, a changed body halves it. The
-//! multiplier stays in [1/4, 8]. With the default, that is 42 hours to 56 days.
+//! Revisit scheduling blends per-page exponential backoff with an online
+//! family change-rate estimate after four observed intervals. The multiplier
+//! stays in [1/4, 8]. With the default, that is 42 hours to 56 days.
 //! A new base affects future schedules on completion, not pending deadlines.
 //!
 //! PageRank receives followed hyperlinks from indexable documents, including
@@ -87,7 +87,8 @@ pub fn init(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS skim_queue(
             url TEXT PRIMARY KEY, origin TEXT NOT NULL, depth INTEGER NOT NULL,
             hops INTEGER NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
-            etag TEXT, modified TEXT, refresh_step INTEGER NOT NULL DEFAULT 0);
+            etag TEXT, modified TEXT, refresh_step INTEGER NOT NULL DEFAULT 0,
+            last_good INTEGER NOT NULL DEFAULT 0, feed_stamp BLOB);
          CREATE INDEX IF NOT EXISTS skim_due ON skim_queue(due,depth);
          CREATE TABLE IF NOT EXISTS skim_gate(k TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)
          WITHOUT ROWID;",
@@ -100,6 +101,15 @@ pub fn init(db: &Connection) -> Result<()> {
     )?;
     if !adaptive {
         db.execute("ALTER TABLE skim_queue ADD COLUMN refresh_step INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    for (column, migration) in [
+        ("last_good", "ALTER TABLE skim_queue ADD COLUMN last_good INTEGER NOT NULL DEFAULT 0"),
+        ("feed_stamp", "ALTER TABLE skim_queue ADD COLUMN feed_stamp BLOB"),
+    ] {
+        if !db.prepare("SELECT 1 FROM pragma_table_info('skim_queue') WHERE name=?")?
+            .exists([column])? {
+            db.execute(migration, [])?;
+        }
     }
     Ok(())
 }
@@ -334,6 +344,10 @@ struct Page {
     candidate: bool,
     render: Option<Box<render::Input>>,
     status: render::Status,
+    predicted_skip: bool,
+    similar: bool,
+    feed_stamp: Option<Vec<u8>>,
+    feed_unchanged: bool,
     doc: Option<Document>,
     // Includes metadata-only discovery hints, never passed to PageRank as-is.
     links: Vec<String>,
@@ -508,7 +522,24 @@ fn extract_html(base: &Url, text: &str, token: &str, mut rules: Restrictions, in
     Ok(page)
 }
 
-fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: Arc<robots::Rules>) -> Result<Page> {
+// The stamp describes a successfully parsed, fully submitted site map or
+// feed. Always re-fetch and respect header policies, but avoid parsing an
+// identical XML response up to three times before forcing fresh discovery.
+// Incomplete schedules must not publish a stamp.
+fn feed_page(body: &[u8], u: &Url, previous: Option<&[u8]>) -> Result<Page> {
+    let hash = blake3::hash(body);
+    let digest = &hash.as_bytes()[..16];
+    let skips = previous.filter(|p| p.len() == 17 && &p[..16] == digest && p[16] < 3)
+        .map_or(0, |p| p[16] + 1);
+    let mut stamp = digest.to_vec();
+    stamp.push(skips);
+    let links = if skips > 0 { vec![] } else { feed::discover(std::str::from_utf8(body)?, u)? };
+    Ok(Page { links, feed_stamp: Some(stamp), feed_unchanged: skips > 0,
+        response_bytes: body.len(), ..Page::default() })
+}
+
+fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: Arc<robots::Rules>,
+              previous_feed: Option<&[u8]>) -> Result<Page> {
     let mime = value(&res, "content-type").split(';').next().unwrap_or("")
         .trim().to_ascii_lowercase();
     let gzip = matches!(mime.as_str(), "application/gzip" | "application/x-gzip" | "application/octet-stream")
@@ -521,7 +552,7 @@ fn parse_body(u: &Url, res: Response, cfg: &Crawl, rules: Restrictions, policy: 
         if body.starts_with(&[0x1f, 0x8b]) {
             body = bounded(flate2::read::MultiGzDecoder::new(body.as_slice()), MAX_XML)?;
         }
-        return Ok(Page { links: feed::discover(std::str::from_utf8(&body)?, u)?, ..Page::default() });
+        return feed_page(&body, u, previous_feed);
     }
     if !matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "text/plain") {
         return Ok(Page::default());
@@ -602,6 +633,8 @@ struct Job {
     modified: Option<String>,
     digest: Option<Vec<u8>>,
     refresh_step: i64,
+    last_good: i64,
+    feed_stamp: Option<Vec<u8>>,
 }
 
 enum Change {
@@ -656,7 +689,7 @@ fn fetch(net: &Network, j: &Job, cfg: &Crawl) -> Result<(Change, Vec<String>)> {
             };
             // An explicit header exclusion supersedes an extraction error.
             let exclude = rules.exclude;
-            let page = match parse_body(&u, res, cfg, rules, policy) {
+            let page = match parse_body(&u, res, cfg, rules, policy, j.feed_stamp.as_deref()) {
                 Err(_) if exclude => return Ok((Change::Remove, maps)),
                 result => result?,
             };
@@ -766,6 +799,11 @@ pub fn seed_urls(db: &Connection, urls: &[String], max_queue: usize) -> Result<u
     Ok(added)
 }
 
+fn seeds_waiting(db: &Connection) -> Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM site_seeds WHERE url IS NOT NULL LIMIT 1")?
+        .exists([])?)
+}
+
 // On a full frontier, rotate an unproductive schedule only when its
 // replacement is both unseen and eligible. Keep the indexed page and all
 // unrelated deadlines. The caller already holds the SQLite write lock.
@@ -782,6 +820,11 @@ fn rotate_schedule(db: &Connection, source: &str, depth: u16, max_queue: usize,
         }
         if db.execute("DELETE FROM skim_queue WHERE url=?1", [source])? == 0 {
             break;
+        }
+        // Only claim a slot after ordinary rotation policy already chose
+        // to retire this schedule. A waiting seed cannot force retirement.
+        if seeds_waiting(db)? && crate::seeds::drain(db, max_queue, 1)? == 1 {
+            return Ok(1);
         }
         ensure!(insert_url(db, u, depth, 0, max_queue, *score)? == 1,
             "unable to replace a stale crawl schedule");
@@ -818,7 +861,7 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
     )?;
     let mut rows = query.query(params![due, depth, rowid, now(), budget as i64])?;
     let mut details = db.prepare_cached(
-        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,d.digest,q.refresh_step
+        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,d.digest,q.refresh_step,q.last_good,q.feed_stamp
          FROM skim_queue q LEFT JOIN docs d ON d.url=q.url WHERE q.rowid=?"
     )?;
     let t = millis();
@@ -842,7 +885,7 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
                 hops: r.get(1)?, failures: r.get(2)?,
                 etag: if exists { r.get(3)? } else { None },
                 modified: if exists { r.get(4)? } else { None },
-                digest, refresh_step: r.get(6)?,
+                digest, refresh_step: r.get(6)?, last_good: r.get(7)?, feed_stamp: r.get(8)?,
             })
         })?;
         out.push(job);
@@ -928,6 +971,7 @@ fn validate(cfg: &Crawl) -> Result<()> {
 }
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct StageCounts {
     structured: u64,
     candidates: u64,
@@ -935,12 +979,19 @@ pub(crate) struct StageCounts {
     no_gain: u64,
     failed: u64,
     deferred: u64,
+    predicted_skips: u64,
+    feed_unchanged: u64,
+    similar_pages: u64,
+    learned_revisits: u64,
 }
 
 impl StageCounts {
     fn observe(&mut self, page: &Page) {
         self.structured += u64::from(page.structured);
         self.candidates += u64::from(page.candidate);
+        self.predicted_skips += u64::from(page.predicted_skip);
+        self.feed_unchanged += u64::from(page.feed_unchanged);
+        self.similar_pages += u64::from(page.similar);
         match page.status {
             render::Status::Rendered => self.rendered += 1,
             render::Status::NoGain => self.no_gain += 1,
@@ -957,6 +1008,10 @@ impl StageCounts {
         self.no_gain += v.no_gain;
         self.failed += v.failed;
         self.deferred += v.deferred;
+        self.predicted_skips += v.predicted_skips;
+        self.feed_unchanged += v.feed_unchanged;
+        self.similar_pages += v.similar_pages;
+        self.learned_revisits += v.learned_revisits;
     }
 }
 
@@ -1066,9 +1121,33 @@ impl Pool {
         // A rendering origin stays reserved but immediately returns its
         // network slot. Slow JS cannot occupy the native fetch pool.
         if self.settings.render_socket.is_some() {
+            for (job, result) in &mut done {
+                let Ok((Change::Page(page, ..), _)) = result else { continue };
+                // Never speculate on a known page or a loading placeholder.
+                // Already dispatched render jobs have no pending render input.
+                if page.render.is_some() && job.digest.is_none() && !page.rules.exclude
+                    && !page.rules.nofollow && !page.loading_shell() && self.model.skip_render(&job.url)
+                {
+                    page.render = None;
+                    page.predicted_skip = true;
+                }
+            }
             done = self.browser.route(done, net, &self.settings, &self.report);
         }
-        for (job, _) in &done { self.pending.remove(&job.origin); }
+        for (job, result) in &mut done {
+            self.pending.remove(&job.origin);
+            let Ok((Change::Page(page, ..), _)) = result else { continue };
+            match page.status {
+                render::Status::NoGain => self.model.render_result(&job.url, false),
+                render::Status::Rendered => self.model.render_result(&job.url, true),
+                _ => {}
+            }
+            // A near duplicate is a discovery hint only. Its text, outgoing
+            // votes, withdrawal rules and admission checks are unchanged.
+            if job.digest.is_none() && !page.rules.exclude && !page.keep_previous(false) {
+                if let Some(doc) = &page.doc { page.similar = self.model.similar(&doc.text); }
+            }
+        }
         self.probe = Instant::now();
         Ok(done)
     }
@@ -1162,6 +1241,8 @@ struct Schedule {
     hops: u8,
     due: i64,
     step: i64,
+    last_good: i64,
+    feed_stamp: Option<Vec<u8>>,
     etag: Option<String>,
     modified: Option<String>,
     expendable: bool,
@@ -1177,20 +1258,37 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
     if pending.is_empty() { return Ok(0); }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut retired = 0;
+    let mut waiting = continuous && seeds_waiting(&tx)?;
+    let mut credit = 256;
     for entry in pending.drain(..) {
         let Schedule { url, depth, hops, due, step, etag, modified, expendable,
-                       revalidate, target, choices } = entry;
+                       revalidate, target, choices, last_good, feed_stamp } = entry;
         let count = queue_len(&tx)?;
         let mut room = cfg.max_queue.saturating_sub(count);
-        if continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10 {
+        let retire = continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10;
+        if retire {
             // A retired job needs no rewrite of its due index or validators.
             if tx.execute("DELETE FROM skim_queue WHERE url=?1", [&url])? == 0 { continue; }
             retired += 1;
             room = cfg.max_queue.saturating_sub(queue_len(&tx)?);
-        } else {
+        }
+        // An explicit redirect can continue its existing chain. Waiting
+        // seeds then take precedence over newly discovered links. Drain
+        // within this same commit so a failed schedule also retries seeds.
+        let slots = room.saturating_sub(usize::from(target.is_some())).min(credit);
+        if waiting && slots > 0 {
+            room -= crate::seeds::drain(&tx, cfg.max_queue, slots)?;
+            credit -= slots;
+            waiting = seeds_waiting(&tx)?;
+        }
+        if !retire {
+            // Every discovery must fit in the transaction before a stamp
+            // can suppress a later XML walk. Be conservative for duplicates.
+            let stamp = feed_stamp.filter(|_| !waiting && depth < cfg.max_depth && choices.len() <= room);
             let scheduled = tx.prepare_cached(
-                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5"
-            )?.execute(params![due, etag, modified, step, url])?;
+                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4,
+                 last_good=?5,feed_stamp=?6 WHERE url=?7"
+            )?.execute(params![due, etag, modified, step, last_good, stamp, url])?;
             if scheduled == 0 { continue; }
         }
         if let Some(raw) = target {
@@ -1203,7 +1301,7 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
             retired += rotate_schedule(&tx, &url, depth + 1, cfg.max_queue, &choices)?;
         }
         for (u, score) in choices {
-            if room == 0 { break; }
+            if room == 0 || waiting { break; }
             room -= insert_url(&tx, &u, depth + 1, 0, cfg.max_queue, score)?;
         }
     }
@@ -1298,12 +1396,15 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let mut retry_render = false;
             let mut changed = None;
             let mut observation = None;
+            let mut last_good = j.last_good;
+            let mut feed_stamp = None;
             let mut expendable = matches!(&change, Change::Remove | Change::Redirect(_));
             let revalidate = matches!(&change, Change::Revalidate);
             match change {
                 Change::Same => {
                     changed = Some(false);
                     observation = Some((false, 0));
+                    last_good = now();
                     unchanged += 1;
                     etag = j.etag;
                     modified = j.modified;
@@ -1314,6 +1415,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     stages.observe(&page);
                     retry_render = matches!(page.status, render::Status::Busy | render::Status::Failed);
                     let keep = batched.is_none() && page.keep_previous(j.digest.is_some());
+                    feed_stamp = page.feed_stamp;
                     links = page.links;
                     if keep {
                         // Never replace a previously useful representation with a
@@ -1345,7 +1447,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                         // unrelated to a URL family's usefulness.
                         if !retry_render {
                             observation = match outcome {
-                                Outcome::Indexed => Some((true, page.response_bytes)),
+                                Outcome::Indexed => Some((!page.similar, page.response_bytes)),
                                 Outcome::Updated => changed.map(|yes| (yes, page.response_bytes)),
                                 Outcome::Duplicate => Some((false, page.response_bytes)),
                                 Outcome::Full | Outcome::Blocked => None,
@@ -1354,21 +1456,33 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                         // Only send validators for a representation actually
                         // committed. A rejected update may leave its old body.
                         if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                            last_good = now();
                             etag = tag;
                             modified = date;
                         }
                     } else { purge = true; }
                 }
             }
-            if purge && store.remove(&j.url)? { removed += 1; }
-            let (step, delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
+            if purge {
+                last_good = 0;
+                if store.remove(&j.url)? { removed += 1; }
+            }
+            let (step, mut delay) = next_refresh(cfg.refresh_hours, j.refresh_step, changed);
+            if let (Some(live), Some((useful, bytes))) = (pool.as_deref_mut(), observation) {
+                live.model.observe(&j.url, j.digest.is_some(), useful, bytes);
+                if let Some(change) = changed.filter(|_| j.last_good > 0) {
+                    let elapsed = last_good.saturating_sub(j.last_good);
+                    if let Some(seconds) = live.model.interval(&j.url, change, elapsed,
+                                                              cfg.refresh_hours, delay, bytes) {
+                        stages.learned_revisits += 1;
+                        delay = seconds;
+                    }
+                }
+            }
             let due = if revalidate { now() }
                 else if retry_render {
                     now() + delay.min(900 + i64::from(blake3::hash(j.url.as_bytes()).as_bytes()[0]))
                 } else { now() + delay };
-            if let (Some(live), Some((useful, bytes))) = (pool.as_deref_mut(), observation) {
-                live.model.observe(&j.url, j.digest.is_some(), useful, bytes);
-            }
             // Parse outside the transaction. New seeds may arrive while
             // fetching, so calculate remaining space under the write lock.
             let choices = if j.depth < cfg.max_depth {
@@ -1377,7 +1491,7 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             links_held += choices.len();
             pending.push(Schedule {
                 url: j.url, depth: j.depth, hops: j.hops, due, step, etag, modified,
-                expendable, revalidate, target, choices,
+                expendable, revalidate, target, choices, last_good, feed_stamp,
             });
             if !continuous || pending.len() >= COMMIT_PAGES || links_held >= MAX_LINKS {
                 retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
@@ -1481,6 +1595,53 @@ mod tests {
     }
 
     #[test]
+    fn feed_stamp_ignores_only_identical_bodies_and_periodically_rechecks() -> Result<()> {
+        let url = Url::parse("https://news.example/rss.xml")?;
+        let old = b"<rss><item><link>/story</link></item></rss>";
+        let mut page = feed_page(old, &url, None)?;
+        assert_eq!(page.links.len(), 1);
+        for _ in 0..3 {
+            page = feed_page(old, &url, page.feed_stamp.as_deref())?;
+            assert!(page.links.is_empty() && page.feed_unchanged);
+        }
+        assert_eq!(feed_page(old, &url, page.feed_stamp.as_deref())?.links.len(), 1);
+        let changed = b"<rss><item><link>/new</link></item></rss>";
+        let next = feed_page(changed, &url, page.feed_stamp.as_deref())?;
+        assert_eq!(next.links, ["https://news.example/new"]);
+        assert!(feed_page(b"<rss>", &url, page.feed_stamp.as_deref()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_sitemap_placement_never_suppresses_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        let url = Url::parse("https://news.example/map.xml")?;
+        let input = b"<urlset><url><loc>https://news.example/press</loc></url></urlset>";
+        seed_urls(&store.db, &[url.to_string()], 1)?;
+        for capacity in [1, 2] {
+            cfg.max_queue = capacity;
+            let page = feed_page(input, &url, None)?;
+            let mut pending = vec![Schedule {
+                url: url.to_string(), depth: 0, hops: 0, due: 1, step: 0, last_good: 0,
+                etag: None, modified: None, expendable: false, revalidate: false,
+                target: None, feed_stamp: page.feed_stamp,
+                choices: discoveries(page.links.into_iter(), None),
+            }];
+            commit_schedules(&mut store.db, &cfg, false, &mut pending)?;
+            let job = ready(&store.db, 1)?.pop().unwrap();
+            assert_eq!(job.feed_stamp.is_some(), capacity == 2);
+            assert_eq!(queue_len(&store.db)?, capacity);
+        }
+        drop(store);
+        let reopened = Store::open(dir.path(), None)?;
+        let job = ready(&reopened.db, 1)?.pop().unwrap();
+        assert!(feed_page(input, &url, job.feed_stamp.as_deref())?.feed_unchanged);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_frontier_migrates_once_and_retains_deadlines() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
@@ -1496,8 +1657,10 @@ mod tests {
         assert_eq!((step, due, tag.as_str()), (0, 222, "old"));
         db.execute("UPDATE skim_queue SET refresh_step=2", [])?;
         init(&db)?;
-        let persisted: i64 = db.query_row("SELECT refresh_step FROM skim_queue", [], |r| r.get(0))?;
-        assert_eq!(persisted, 2);
+        let persisted: (i64, i64, Option<Vec<u8>>) = db.query_row(
+            "SELECT refresh_step,last_good,feed_stamp FROM skim_queue", [],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        assert_eq!(persisted, (2, 0, None));
         Ok(())
     }
 
@@ -1669,7 +1832,7 @@ mod tests {
                 let mut pending = chunk.iter().map(|url| Schedule {
                     url: url.clone(), depth: 0, hops: 0, due, step: 1,
                     etag: None, modified: None, expendable: false, revalidate: false,
-                    target: None, choices: vec![],
+                    target: None, choices: vec![], last_good: 0, feed_stamp: None,
                 }).collect();
                 assert_eq!(commit_schedules(&mut s.db, &cfg, true, &mut pending)?, 0);
             }
@@ -1859,6 +2022,29 @@ mod tests {
         assert_eq!(insert_url(&s.db, &candidate, 1, 0, 1, 60)?, 0);
         assert_eq!(queue_len(&s.db)?, 1);
         assert_eq!(ready(&s.db, 1)?[0].url, "https://example.org/path");
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_seed_precedes_sitemap_links_without_resetting_a_live_host() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.max_queue = 2;
+        let source = "https://source.example/map.xml";
+        let seed = "https://priority.example/";
+        seed_urls(&s.db, &[source.into()], 2)?;
+        s.db.execute("INSERT INTO site_seeds(key,url) VALUES(randomblob(16),?)", [seed])?;
+        let mut pending = vec![Schedule {
+            url: source.into(), depth: 0, hops: 0, due: 4000000000, step: -1, last_good: 0,
+            etag: None, modified: None, expendable: false, revalidate: false, target: None,
+            feed_stamp: Some(vec![0;17]), choices: vec![(Url::parse("https://source.example/a")?, 40)],
+        }];
+        assert_eq!(commit_schedules(&mut s.db, &cfg, true, &mut pending)?, 0);
+        assert!(!seeds_waiting(&s.db)?);
+        assert_eq!(ready(&s.db, 1)?[0].url, seed);
+        assert_eq!(s.db.query_row("SELECT due FROM skim_queue WHERE url=? AND feed_stamp IS NULL",
+            [source], |r| r.get::<_,i64>(0))?, 4000000000);
         Ok(())
     }
 

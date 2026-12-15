@@ -81,6 +81,92 @@ pub(crate) fn words(text: &str) -> Result<Vec<String>> {
     })
 }
 
+/// Query-side alternatives fit the existing Unicode61 vocabulary, so old
+/// indexes stay searchable. This is a bounded light stemmer and a small
+/// entity/dialect lexicon, not an attempt at general translation.
+pub(crate) fn arabic_variants(original: &str) -> Vec<String> {
+    if original.len() > 128 || original.is_empty() { return vec![]; }
+    let mut out = Vec::new();
+    let mut add = |s: String| {
+        if out.len() < 9 && !s.is_empty() && s != original && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    let mut key = String::new();
+    for c in original.chars() {
+        key.push(match c {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ى' => 'ي',
+            'ک' => 'ك',
+            'ی' => 'ي',
+            '٠'..='٩' => (b'0' + (c as u32 - '٠' as u32) as u8) as char,
+            '۰'..='۹' => (b'0' + (c as u32 - '۰' as u32) as u8) as char,
+            '\u{0640}' | '\u{064b}'..='\u{065f}' | '\u{0670}' => continue,
+            c if c.is_alphanumeric() => c.to_ascii_lowercase(),
+            _ => return vec![],
+        });
+    }
+    if key.chars().all(|c| c.is_ascii_digit()) {
+        add(key.clone());
+        for zero in ['٠', '۰'] {
+            add(key.bytes().filter_map(|b| char::from_u32(zero as u32 + u32::from(b-b'0'))).collect());
+        }
+        return out;
+    }
+
+    let aliases: &[&str] = match key.as_str() {
+        "iraq" | "عراق" | "العراق" => &["العراق", "عراق", "iraq"],
+        "baghdad" | "بغداد" => &["بغداد", "baghdad"],
+        "basra" | "basrah" | "البصرة" | "بصرة" => &["البصرة", "بصرة", "basra", "basrah"],
+        "mosul" | "الموصل" | "موصل" => &["الموصل", "موصل", "mosul"],
+        "erbil" | "اربيل" | "hawler" => &["أربيل", "اربيل", "erbil", "hawler"],
+        "عربي" | "العربية" | "عربية" | "arabic" => &["عربي", "العربية", "عربية", "arabic"],
+        "تكنولوجيا" | "تقنية" | "التقنية" | "technology" => &["تقنية", "التقنية", "تكنولوجيا", "technology"],
+        "اكو" | "يوجد" => &["يوجد", "اكو", "أكو"],
+        "ماكو" => &["لا يوجد", "ليس هناك"],
+        "شلون" | "كيف" => &["كيف", "شلون"],
+        "وين" | "اين" => &["أين", "اين", "وين"],
+        "هسه" | "هسة" | "الان" => &["الآن", "الان", "هسه", "هسة"],
+        "شكد" | "كم" => &["كم", "شكد"],
+        _ => &[],
+    };
+    for a in aliases {
+        if !original.eq_ignore_ascii_case(a) { add((*a).to_owned()); }
+    }
+    if !key.chars().all(|c| matches!(c, 'ء'..='ي')) { return out; }
+    add(key.clone());
+    let mut stem = key.as_str();
+    for clitic in ["وال", "فال", "بال", "كال", "لل", "ال"] {
+        if let Some(s) = stem.strip_prefix(clitic) {
+            if s.chars().count() >= 3 { stem = s; break; }
+        }
+    }
+    if stem.chars().count() >= 3 {
+        add(stem.to_owned());
+        add(format!("ال{stem}"));
+        if let Some(rest) = stem.strip_prefix('ا') {
+            for h in ['أ','إ','آ'] {
+                add(format!("{h}{rest}"));
+                add(format!("ال{h}{rest}"));
+            }
+        }
+        if let Some(base) = stem.strip_suffix('ي') {
+            add(format!("{base}ى"));
+        }
+        for suffix in ["ات","ون","ين","ها","هم","نا"] {
+            if let Some(base) = stem.strip_suffix(suffix) {
+                if base.chars().count() >= 3 {
+                    add(base.to_owned());
+                    add(format!("ال{base}"));
+                    if suffix == "ات" { add(format!("{base}ة")); }
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

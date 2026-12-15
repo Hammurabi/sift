@@ -129,7 +129,7 @@ struct Job {
 type Manifest=Option<Vec<String>>;
 
 fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
-           stop:&AtomicBool)->Result<Manifest> {
+           stop:&AtomicBool, direct:bool)->Result<Manifest> {
     let Some((i,path))=&job.object else {
         return Ok(Some(if job.source==CCI {cci::manifest(client)?}
                        else {ingest::wet_manifest(client)?}));
@@ -153,14 +153,26 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
         scheduled
     } else {
         let mut sampled=0;
-        ingest::stream_wet(client,path,|batch:Vec<Document>| {
+        let mut staging=Vec::new();
+        let mut bytes=0usize;
+        let cap=(crate::memory::tape_bytes()/4).clamp(512*1024,2*1024*1024);
+        let count=ingest::stream_wet(client,path,|batch:Vec<Document>| {
             guard()?;
             // Give WET-only plans and sparse URL-index samples a small path
             // into the live frontier. Reserve most space for discovery.
             let urls:Vec<_>=batch.iter().take(8_usize.saturating_sub(sampled))
                 .map(|d|d.url.clone()).collect();
             sampled+=urls.len();
-            store.admit_batch(batch)?;
+            if direct {
+                for doc in batch {
+                    bytes+=doc.url.len()+doc.title.len()+doc.text.len()+doc.description.len();
+                    staging.push(doc);
+                    if bytes>=cap || staging.len()>=4*crate::memory::batch_docs() {
+                        store.admit_direct_batch(std::mem::take(&mut staging))?;
+                        bytes=0;
+                    }
+                }
+            } else { store.admit_batch(batch)?; }
             crate::wear::collect(&store.db);
             if !urls.is_empty() {
                 let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -168,7 +180,12 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
                 tx.commit()?;
             }
             Ok(())
-        })?
+        })?;
+        if !staging.is_empty() {
+            guard()?;
+            store.admit_direct_batch(staging)?;
+        }
+        count
     };
     // Failure, cancellation or partial output leaves this bit unset. A later
     // replay is safe because admission checks URL, capture time and content.
@@ -183,7 +200,7 @@ fn ensure_running(stop:&AtomicBool)->Result<()> {
 }
 
 pub(crate) fn run(
-    dir: PathBuf, workers: usize, max_queue:usize, state:Arc<Mutex<Progress>>,stop:Arc<AtomicBool>,
+    dir: PathBuf, workers: usize, max_queue:usize, state:Arc<Mutex<Progress>>,stop:Arc<AtomicBool>,direct:bool,
 ) -> Result<()> {
     let mut store=Store::open(&dir,None)?;
     let mut jobs=BinaryHeap::new();
@@ -230,7 +247,7 @@ pub(crate) fn run(
             let name=format!("sift-seed-{}",active+1);
             thread::Builder::new().name(name).spawn(move || {
                 let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                    perform(&job,&client,&root,max_queue,&halt)))
+                    perform(&job,&client,&root,max_queue,&halt,direct)))
                     .unwrap_or_else(|_|Err(anyhow!("archive worker panic")));
                 let _=out.send((job,attempt,result));
             })?;
@@ -322,7 +339,7 @@ mod tests {
         assert_eq!(summary(&db.db,&Progress::default(),7)?["documents"],55);
         drop(db);
         let state=Arc::new(Mutex::new(Progress::default()));
-        run(root.path().to_owned(),7,10,state.clone(),Arc::new(AtomicBool::new(false)))?;
+        run(root.path().to_owned(),7,10,state.clone(),Arc::new(AtomicBool::new(false)),false)?;
         assert_eq!(state.lock().unwrap().state,"complete");
         Ok(())
     }

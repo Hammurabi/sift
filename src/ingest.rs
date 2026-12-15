@@ -47,6 +47,9 @@ pub struct Import {
     /// This is opt-in and never applies to stdin or JSON Lines.
     #[arg(long)]
     pub discard_wet: bool,
+    /// Build segments from memory in each batch, bypassing disk FTS staging.
+    #[arg(long)]
+    pub direct_pack: bool,
 }
 
 #[derive(Args, Debug)]
@@ -65,6 +68,9 @@ pub struct Seed {
     /// Maximum eligible documents submitted to the index, including duplicates.
     #[arg(long, default_value_t = 10_000)]
     pub limit: u64,
+    /// Build segments from memory in each batch, bypassing disk FTS staging.
+    #[arg(long)]
+    pub direct_pack: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -84,6 +90,7 @@ struct Stats {
     archive_retries: u32,
     discarded_wet: bool,
     non_wet_records: u64,
+    direct_pack: bool,
 }
 
 enum Destination<'a> {
@@ -131,6 +138,7 @@ impl<'a> Sink<'a> {
         let batch = std::mem::take(&mut self.pending);
         self.bytes = 0;
         let outcomes = match &mut self.destination {
+            Destination::Index(store) if self.stats.direct_pack => store.put_direct_batch(batch)?,
             Destination::Index(store) => store.put_batch(batch)?,
             Destination::Producer(emit) => return emit(batch),
         };
@@ -212,7 +220,12 @@ impl<'a> Sink<'a> {
             + doc.embedding.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<f32>());
         // Never queue an oversized batch, even when the next record is a
         // half-megabyte page. A blocked callback applies backpressure here.
-        if self.bytes + bytes > BATCH_BYTES {
+        let max_bytes = if self.stats.direct_pack {
+            // Leave room for the FTS working set, packing buffers and a
+            // maximum-sized input row. Producer callbacks stay at 2 MiB.
+            (crate::memory::tape_bytes()/4).clamp(MIB, 8*MIB)
+        } else { BATCH_BYTES };
+        if self.bytes + bytes > max_bytes {
             self.flush()?;
             if !self.stats.stop.is_empty() {
                 return Ok(());
@@ -227,10 +240,11 @@ impl<'a> Sink<'a> {
         // Archive workers have their own bounded channels. Only the single
         // CLI writer increases its batch size to amortize WAL commits.
         let batch = match &self.destination {
+            Destination::Index(_) if self.stats.direct_pack => 8 * crate::memory::batch_docs(),
             Destination::Index(_) => crate::memory::batch_docs(),
             Destination::Producer(_) => BATCH_DOCS,
         };
-        if self.pending.len() >= batch || self.bytes >= BATCH_BYTES || !self.stats.stop.is_empty() {
+        if self.pending.len() >= batch || self.bytes >= max_bytes || !self.stats.stop.is_empty() {
             self.flush()?;
         }
         Ok(())
@@ -464,6 +478,7 @@ fn same_source(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 
 pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
     let mut out = Sink::new(store, opts.tier.as_deref(), opts.limit)?;
+    out.stats.direct_pack = opts.direct_pack;
     let name = opts.path.to_string_lossy().to_ascii_lowercase();
     let suffix = name.strip_suffix(".gz").unwrap_or(&name);
     let wet = match opts.format.as_str() {
@@ -713,6 +728,7 @@ pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
     ensure!((1..=32).contains(&opts.files), "expected 1..=32 files");
     let budget = opts.input_mib * MIB as u64;
     let mut out = Sink::new(store, Some(&opts.tier), opts.limit)?;
+    out.stats.direct_pack = opts.direct_pack;
     let client = archive_client()?;
     let raw = fetch(&client, MANIFEST, budget, &mut out.stats)?
         .context("manifest exceeds input budget")?;
@@ -768,11 +784,33 @@ mod tests {
             tier: None,
             limit: 100,
             discard_wet: false,
+            direct_pack: false,
         }
     }
 
     fn wire(bytes: &[u8]) -> io::Take<&[u8]> {
         bytes.take(bytes.len() as u64)
+    }
+
+    #[test]
+    fn direct_wet_keeps_no_fts_tail_or_completed_input() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let path = dir.path().join("direct.wet.gz");
+        let mut bytes = member("warcinfo", "info", b"metadata")?;
+        bytes.extend(member("conversion", "proof", b"An indexed story about efficient search.")?);
+        std::fs::write(&path, bytes)?;
+        let mut options = opts(path.clone());
+        options.direct_pack = true;
+        options.discard_wet = true;
+        let stats = import(&mut s, &options)?;
+        assert_eq!(stats["indexed"], 1);
+        assert_eq!(stats["direct_pack"], true);
+        assert_eq!(stats["discarded_wet"], true);
+        assert!(!path.exists());
+        assert_eq!(s.stats()?["index"]["packed_documents"], 1);
+        assert_eq!(s.stats()?["index"]["pending_documents"], 0);
+        s.check()
     }
 
     #[test]

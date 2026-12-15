@@ -11,6 +11,7 @@ pub(super) const TAG: &[u8] = &[3, 255, 7];
 pub(crate) const WIDTH: usize = 512;
 const HEADER: usize = 13;
 const BLOCKED: u8 = 16;
+const FACTORED: u8 = 32;
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -19,6 +20,7 @@ struct Layout {
     ids: Code,
     dense: bool,
     positions: [Code; 2],
+    factor: Option<u32>,
 }
 
 fn bits(data: &[u8]) -> Reader<'_> {
@@ -63,7 +65,35 @@ fn describe(old:&[u8]) -> Result<Layout> {
         if common!=1 {first=r.take(6)?;}
     }
     if common!=1 {positions[1]=Code::read(&mut r,SHIFT,first)?;}
-    Ok(Layout{common,singles,ids,dense,positions})
+    Ok(Layout{common,singles,ids,dense,positions,factor:None})
+}
+
+// For a term that appears once in one field per matching document, the
+// document x position incidence matrix is often a common column plus a
+// sparse residual. A majority vote proposes the column in constant space.
+// Every exception still carries its original offset. Never infer a match.
+fn factor_column(posts: &[Posting], shape: Layout, ordinary: usize) -> Option<Vec<u8>> {
+    if !shape.singles || !shape.common.is_power_of_two() || ordinary < 64 { return None; }
+    let mut candidate = 0;
+    let mut votes = 0;
+    for row in posts {
+        let value = row.positions[0] & OFFSET;
+        if votes == 0 { candidate = value; }
+        if value == candidate { votes += 1; } else { votes -= 1; }
+    }
+    if votes == 0 ||
+        posts.iter().filter(|r| r.positions[0]&OFFSET == candidate).count()*2 <= posts.len()
+    { return None; }
+    let code = shape.positions[usize::from(shape.common != 1)];
+    let mut writer = Writer::default();
+    code.put(&mut writer, candidate);
+    for row in posts {
+        let value = row.positions[0] & OFFSET;
+        writer.put(u32::from(value != candidate), 1);
+        if value != candidate { code.put(&mut writer, value); }
+    }
+    let encoded = writer.finish();
+    (encoded.len() + ordinary/8 < ordinary).then_some(encoded)
 }
 
 type Point=(u32,u32);
@@ -187,7 +217,13 @@ fn encode_split(posts:&[Posting], lengths:&[u32], layout:Layout, blocked:bool) -
     }
     let n=out.len() as u32;
     out[9..HEADER].copy_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(&pos.finish());
+    let plain = pos.finish();
+    if let Some(factored) = factor_column(posts, layout, plain.len()) {
+        out[3] |= FACTORED;
+        out.extend_from_slice(&factored);
+    } else {
+        out.extend_from_slice(&plain);
+    }
     out
 }
 
@@ -208,14 +244,16 @@ pub(crate) fn adapt(posts:&[Posting],old:&[u8],lengths:&[u32])->Result<Option<Ve
 }
 
 fn header(data:&[u8],docs:usize)->Result<(Layout,usize,usize)> {
-    ensure!(data.len()>=HEADER && data[3]<32,"invalid stream header");
+    ensure!(data.len()>=HEADER && data[3]<64,"invalid stream header");
+    ensure!(data[3]&FACTORED == 0 ||
+        (data[3]&8 != 0 && (data[3]&7).is_power_of_two()), "invalid position factor");
     let n=1+usize::from(u16::from_le_bytes([data[4],data[5]]));
     let end=u32::from_le_bytes(data[9..HEADER].try_into()?) as usize;
     ensure!(n<=docs && (HEADER..=data.len()).contains(&end),"invalid stream size");
     let dense=data[6]==255;
     let ids=if dense {Code::Fixed(0)} else {from_byte(data[6],16)?};
     Ok((Layout{common:u32::from(data[3]&7),singles:data[3]&8!=0,dense,ids,
-        positions:[from_byte(data[7],30)?,from_byte(data[8],30)?]},n,end))
+        positions:[from_byte(data[7],30)?,from_byte(data[8],30)?],factor:None},n,end))
 }
 
 struct Block<'a> {
@@ -301,7 +339,9 @@ fn visit<const POSITIONS:bool>(
                 positions.reserve_exact(freq);
                 let mut next=0u32;
                 for _ in 0..freq {
-                    let v=next+code.get(pos)?;
+                    let v=if let Some(common)=shape.factor {
+                        if pos.take(1)?==0 {common} else {code.get(pos)?}
+                    } else {next+code.get(pos)?};
                     ensure!(v<=OFFSET,"offset overflow");
                     positions.push((field<<SHIFT)|v);
                     next=v+1;
@@ -319,8 +359,13 @@ fn visit<const POSITIONS:bool>(
 pub(super) fn unpack<const POSITIONS:bool,T>(
     data:&[u8], docs:usize, weights:[u32;3], mut emit:impl FnMut(u32,Vec<u32>,u32)->T,
 )->Result<Vec<T>> {
-    let (shape,n,end)=header(data,docs)?;
+    let (mut shape,n,end)=header(data,docs)?;
     let mut pos=bits(&data[end..]);
+    if POSITIONS && data[3]&FACTORED!=0 {
+        let common = shape.positions[usize::from(shape.common != 1)].get(&mut pos)?;
+        ensure!(common<=OFFSET,"bad common position");
+        shape.factor = Some(common);
+    }
     let mut out=Vec::with_capacity(n);
     let mut push=|doc,p,tf| { out.push(emit(doc,p,tf)); Ok(()) };
     let mut left=MAX_HITS;
@@ -343,6 +388,13 @@ pub(crate) fn impacts(data:&[u8])->Result<Option<&[u8]>> {
     if !data.starts_with(TAG) {return Ok(None);}
     let (_,_,end)=header(data,MAX_DOCS)?;
     Ok((data[3]&BLOCKED!=0).then_some(&data[..end]))
+}
+
+// All split streams carry standalone frequency information, including
+// unblocked lists and virtual placements. Only blocked ones carry bounds.
+pub(crate) fn split_at(data:&[u8])->Result<Option<usize>> {
+    if !data.starts_with(TAG) {return Ok(None);}
+    Ok(Some(header(data,MAX_DOCS)?.2))
 }
 
 pub(crate) struct Impact<'a> {
@@ -392,6 +444,27 @@ impl<'a> Blocks<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn common_position_factor_retains_sparse_exceptions() -> Result<()> {
+        for field in 0u32..3 {
+            let posts:Vec<_> = (0..4096u32).map(|doc| {
+                let offset = if doc%13==0 {doc%983} else {721};
+                Posting {doc,positions: vec![(field<<SHIFT)|offset]}
+            }).collect();
+            let ordinary = encode(&posts)?;
+            let compact = encode_ordered(&posts, &vec![1024;4096])?;
+            assert_ne!(compact[3]&FACTORED, 0);
+            assert!(compact.len()*2 < ordinary.len());
+            assert_eq!(decode(&compact,4096)?,posts);
+            let end = split_at(&compact)?.unwrap();
+            for f in [None, Some(0), Some(1), Some(2)] {
+                assert_eq!(frequencies(&ordinary,4096,f)?, frequencies(&compact[..end],4096,f)?);
+            }
+            assert!(decode(&compact[..end],4096).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn exact_crossovers_retain_all_possible_winners() {

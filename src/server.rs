@@ -65,6 +65,10 @@ fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params
                 "lang" => s.lang = v.into_owned(),
                 "limit" => s.limit = v.parse()?,
                 "offset" => s.offset = v.parse()?,
+                "category" => s.category = v.to_string(),
+                "arabic" => s.arabic = v.parse()?,
+                "evidence" => s.evidence = v.parse()?,
+                "evidence_only" => s.evidence_only = v.parse()?,
                 "lexical" => s.lexical = v.parse()?,
                 "explore" => s.explore = v.parse()?,
                 _ => {}
@@ -75,6 +79,7 @@ fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params
         "/api/stats" => {
             let mut stats = store.stats()?;
             stats["query_cache"] = cache.stats();
+            stats["site_seeds"] = crate::seeds::stats(&store.db)?;
             stats
         }
         "/api/suggest" => json!({

@@ -9,6 +9,7 @@ mod passage;
 pub mod query;
 pub mod ranking;
 pub mod runtime;
+pub mod seeds;
 pub mod server;
 pub mod store;
 pub mod vector;

@@ -1,0 +1,82 @@
+# news
+https://www.reuters.com/
+https://apnews.com/
+https://www.bbc.com/news
+https://www.aljazeera.com/
+https://www.aljazeera.net/
+https://www.bbc.com/arabic
+https://ina.iq/
+https://www.france24.com/ar/
+https://news.un.org/
+# research
+https://arxiv.org/
+https://www.semanticscholar.org/
+https://www.ncbi.nlm.nih.gov/pmc/
+https://pubmed.ncbi.nlm.nih.gov/
+https://openreview.net/
+https://aclanthology.org/
+https://zenodo.org/
+https://www.nber.org/
+# publication
+https://www.nature.com/
+https://www.science.org/
+https://www.pnas.org/
+https://www.thelancet.com/
+https://journals.plos.org/
+https://www.frontiersin.org/
+https://www.crossref.org/
+# science
+https://www.nasa.gov/
+https://www.esa.int/
+https://home.cern/
+https://www.noaa.gov/
+https://www.newscientist.com/
+https://www.scientificamerican.com/
+https://www.sciencenews.org/
+https://www.natureasia.com/
+# tech
+https://developer.mozilla.org/
+https://docs.rs/
+https://www.rust-lang.org/
+https://docs.python.org/
+https://www.kernel.org/
+https://www.w3.org/
+https://www.sqlite.org/
+https://www.rfc-editor.org/
+https://arstechnica.com/
+https://www.theverge.com/
+# education
+https://ocw.mit.edu/
+https://www.khanacademy.org/
+https://www.edx.org/
+https://www.stanford.edu/
+https://uobaghdad.edu.iq/
+https://en.wikipedia.org/
+https://ar.wikipedia.org/
+# government
+https://www.gov.uk/
+https://www.usa.gov/
+https://www.canada.ca/
+https://europa.eu/
+https://www.un.org/
+https://ur.gov.iq/
+# health
+https://www.who.int/
+https://www.nih.gov/
+https://www.nhs.uk/
+https://medlineplus.gov/
+# business
+https://www.worldbank.org/
+https://www.imf.org/
+https://www.oecd.org/
+https://www.ft.com/
+# sports
+https://www.fifa.com/
+https://www.olympics.com/
+https://www.espn.com/
+# culture
+https://www.unesco.org/
+https://www.gutenberg.org/
+https://www.si.edu/
+https://www.loc.gov/
+https://www.metmuseum.org/

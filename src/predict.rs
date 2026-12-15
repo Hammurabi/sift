@@ -1,6 +1,8 @@
 //! Session-local discovery priorities. Learn how often a URL family yields
 //! a new page or a changed body, and the decoded response cost of trying.
-//! No model state, URL strings or new schedule columns go to disk.
+//! Keep model parameters, sketches, and family counters in RAM only.
+#[path = "discovery.rs"]
+mod discovery;
 use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hash, Hasher},
@@ -55,6 +57,7 @@ struct Bucket {
 pub(super) struct Predictor {
     hash: RandomState,
     slots: Vec<Bucket>,
+    signals: discovery::Signals,
 }
 
 impl Predictor {
@@ -83,6 +86,7 @@ impl Predictor {
         }
         let counts = if revisit { &mut slot.revisit } else { &mut slot.initial };
         counts.add(useful, bytes);
+        if !revisit { self.signals.train(&self.hash, &url, useful, bytes); }
     }
 
     pub(super) fn score(&self, url: &Url, base: i64) -> i64 {
@@ -99,7 +103,8 @@ impl Predictor {
         }
         // Evergreen pages can be valuable even with mostly unchanged visits.
         // Let the new-document history dominate the smaller freshness signal.
-        (base + slot.initial.adjustment(12) + slot.revisit.adjustment(4)).clamp(25, 60)
+        let shape = if slot.initial.seen >= 4 { self.signals.adjust(&self.hash, url) } else { 0 };
+        (base + slot.initial.adjustment(12) + slot.revisit.adjustment(4) + shape).clamp(25, 60)
     }
 }
 

@@ -80,10 +80,33 @@ fn intersect(starts: &mut Vec<Posting>, next: &[Posting], offset: u32) {
     });
 }
 
-fn frequencies(atom: &Atom, lengths: &[u32],
+// Plan a phrase by actual local document frequency. Posting lists in
+// memory are capped by the worker's staging share; if a phrase exceeds it,
+// keep the rarest anchor seen so far and stream the remaining checks. The
+// transformed anchor stores phrase-start coordinates, never relative fields.
+fn anchor(start:&mut Vec<Posting>, offset:u32, lengths:&[u32], field:Option<u32>) {
+    start.retain_mut(|p| {
+        if lengths[p.doc as usize]==0 { return false; }
+        p.positions.retain_mut(|x| {
+            let f=*x>>FIELD;
+            if field.is_some_and(|wanted|wanted!=f) || (*x & ((1u32<<FIELD)-1))<offset {
+                return false;
+            }
+            *x-=offset;
+            true
+        });
+        !p.positions.is_empty()
+    });
+}
+
+pub(crate) fn frequencies(atom: &Atom, lengths: &[u32],
                loader: &mut impl FnMut(&str, bool) -> Result<Vec<Posting>>) -> Result<Frequencies> {
     ensure!(atom.field.is_none_or(|f| f < 3), "invalid search field");
     let mut starts = Vec::new();
+    let mut buffered=Vec::new();
+    let mut bytes=0usize;
+    let budget=crate::memory::scoring_bytes().min(2<<20);
+    let mut streaming=false;
     let mut i = 0;
     while i < atom.terms.len() {
         let prefix = atom.prefix && i + 1 == atom.terms.len();
@@ -93,20 +116,31 @@ fn frequencies(atom: &Atom, lengths: &[u32],
         let mut rows = loader(&atom.terms[i], prefix)?;
         ensure!(rows.last().is_none_or(|p| (p.doc as usize) < lengths.len()),
                 "posting outside document directory");
+        if rows.is_empty() { return Ok(Vec::new()); }
         if end > i + 1 {
             for p in &mut rows { run_starts(&mut p.positions, end - i); }
         }
-        if i == 0 {
-            starts = rows;
-            if end < atom.terms.len() {
-                starts.retain_mut(|p| {
-                    if lengths[p.doc as usize] == 0 { return false; }
-                    if let Some(f) = atom.field { p.positions.retain(|x| x >> FIELD == f); }
-                    !p.positions.is_empty()
-                });
-            }
-        } else {
+        if i==0 && end==atom.terms.len() {
+            starts=rows;
+            break;
+        }
+        if streaming {
             intersect(&mut starts, &rows, u32::try_from(i)?);
+        } else {
+            bytes+=rows.capacity()*std::mem::size_of::<Posting>()+
+                rows.iter().map(|p|4*p.positions.capacity()).sum::<usize>();
+            buffered.push((u32::try_from(i)?,rows));
+            if bytes<budget && end<atom.terms.len() { i=end; continue; }
+            buffered.sort_unstable_by_key(|(offset,rows)|(rows.len(),*offset));
+            let mut entries=buffered.drain(..);
+            let (offset,rows)=entries.next().unwrap();
+            starts=rows;
+            anchor(&mut starts,offset,lengths,atom.field);
+            for (offset,rows) in entries {
+                if starts.is_empty() {break;}
+                intersect(&mut starts,&rows,offset);
+            }
+            streaming=true;
         }
         if starts.is_empty() { break; }
         i = end;
@@ -329,6 +363,19 @@ mod tests {
             hit(64, &[(0, 5), (1, 5), (2, 5)]), hit(65, &[(2, 5)]),
             hit(65535, &[(0, 5), (1, 5)]),
         ]);
+        Ok(())
+    }
+
+    #[test]
+    fn middle_anchor_never_crosses_field_boundaries() -> Result<()> {
+        let title=1u32<<FIELD;
+        let phrase=atom("common middle end",None,false);
+        let result=evaluate(&[phrase],&Expr::Atom(0),&[20,20,20],|word,_| {
+            if word=="middle" {return Ok(vec![row(1,&[0,3,title,title+4])]);}
+            let locations=if word=="common" {[2,title-1,title+3]} else {[4,title+1,title+5]};
+            Ok((0..3).map(|i|row(i,&locations)).collect())
+        })?;
+        assert_eq!(result.hits,[hit(1,&[(0,30)])]);
         Ok(())
     }
 

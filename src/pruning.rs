@@ -1,4 +1,4 @@
-//! Exact block-max scoring for flat AND / OR plans on a clean snapshot.
+//! Exact block-max scoring for flat AND / OR plans on a single read snapshot.
 //! Document frequencies are global. Only already admitted, filtered hits
 //! can raise the cutoff. Equal scores must still pass through the ID tie break.
 use super::*;
@@ -14,18 +14,17 @@ const SLACK:f64 = 1.0 + 64.0 * f64::EPSILON;
 // common, both the incoming score threshold and the envelope are expressed
 // as unscaled saturation. The caller adds every segment's full DF.
 pub(super) fn single(db:&Connection, seg:i64, slots:usize, data:&[u8],
-                     expected:u32, avg:f64, mut offer:impl FnMut(Ranked)->Result<f64>)->Result<bool> {
+                     expected:u32, avg:f64, cutoff:f64, mut offer:impl FnMut(Ranked)->Result<f64>)->Result<bool> {
     let Some(prefix)=streams::impacts(data)? else {return Ok(false);};
     let m=Map::immutable(db,seg,true)?;
     ensure!(m.ids.len()==slots,"invalid sealed map");
-    walk_single(&m,prefix,expected,avg,&mut offer)?;
+    walk_single(&m,prefix,expected,avg,cutoff,&mut offer)?;
     Ok(true)
 }
 
-fn walk_single(m:&Map, prefix:&[u8], expected:u32, avg:f64,
+fn walk_single(m:&Map, prefix:&[u8], expected:u32, avg:f64, mut cutoff:f64,
                offer:&mut impl FnMut(Ranked)->Result<f64>)->Result<usize> {
     let mut blocks=streams::Blocks::new(prefix,m.ids.len(),expected as usize,avg)?;
-    let mut cutoff=0.0;
     let mut skipped=0;
     while let Some(b)=blocks.next()? {
         if b.upper()*SLACK<cutoff {
@@ -65,7 +64,7 @@ struct Batch {
 // Once the posting budget is exceeded, read only DFs for the remainder
 // of the first pass, then stream one segment at a time in the second.
 fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
-        collect:bool, mut visit:impl FnMut(Batch)->Result<()>) -> Result<(u64,u64,Vec<u64>,bool)> {
+        live:&Overlay, collect:bool, mut visit:impl FnMut(Batch)->Result<()>) -> Result<(u64,u64,Vec<u64>,bool)> {
     let mut df=vec![0u64;atoms.len()];
     let mut cost=0usize;
     let budget=BUFFER.min(crate::memory::scoring_bytes()/std::mem::size_of::<(u32,u32)>());
@@ -77,8 +76,19 @@ fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
             let term=&atom.terms[0];
             let mut hits=Vec::new();
             if probe.may_contain(i) {
-                lexicon::lookup(db,seg,term,false,|_,expected,data| {
+                lexicon::lookup_impacts(db,seg,term,false,|_,expected,data| {
                     probe.hit(i);
+                    // Only dirty lists need to resolve deleted slots before
+                    // the IDF pass. Publish membership before masking them.
+                    if live.dirty(seg) {
+                        hits=reader.frequencies(db,data,None)?;
+                        ensure!(hits.len()==expected as usize,"invalid frequency in retired segment");
+                        live.filter(seg,&mut hits);
+                        df[i]+=hits.len() as u64;
+                        if !hits.is_empty() { nonempty+=1; }
+                        if collect {cost=cost.saturating_add(hits.capacity()+4);}
+                        return Ok(false);
+                    }
                     df[i]+=u64::from(expected);
                     if collect {cost=cost.saturating_add(expected as usize+4);}
                     if cost<=budget {
@@ -103,6 +113,19 @@ fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
         if cost<=budget && nonempty>0 && (union || nonempty==atoms.len()) { visit(batch)?; }
         Ok(())
     })?;
+    if !live.tail.ids.is_empty() {
+        let mut lists=Vec::with_capacity(atoms.len());
+        for (i,atom) in atoms.iter().enumerate() {
+            let list=live.frequencies(db,atom)?;
+            df[i]+=list.len() as u64;
+            if collect {cost=cost.saturating_add(list.len()+4);}
+            if cost<=budget {lists.push(list.as_ref().clone());}
+        }
+        if cost<=budget && (union || lists.iter().all(|list| !list.is_empty())) {
+            visit(Batch{seg:0,slots:live.tail.ids.len(),lists,deferred:Vec::new()})?;
+        }
+    }
+    let (docs,tokens)=live.totals((docs,tokens))?;
     Ok((docs,tokens,df,cost>budget))
 }
 
@@ -126,6 +149,21 @@ fn score(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
             else if !union {return Ok(());}
         }
         if next==usize::MAX {break;}
+        if !union {
+            // Intersections cannot begin before the latest cursor. Skip
+            // whole gaps by binary search for skewed document frequencies.
+            let target=(0..n).map(|i|lists[i][cursors[i]].0 as usize).max().unwrap();
+            if target>=next+WIDTH {
+                for (i,list) in lists.iter().enumerate() {
+                    let rows=&list[cursors[i]..];
+                    if (rows[0].0 as usize)<target {
+                        cursors[i]+=rows.partition_point(|&(d,_)| (d as usize)<target);
+                        if cursors[i]==list.len() {return Ok(());}
+                    }
+                }
+                next=target;
+            }
+        }
         block=next/WIDTH*WIDTH;
         let end=(block+WIDTH).min(m.ids.len());
         ensure!(block<end,"posting outside score block");
@@ -156,6 +194,29 @@ fn score(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
                 work.skipped+=1;
                 block=end;
                 continue;
+            }
+            if n==2 {
+                // Joint two-axis envelope. Off the overlap, a document
+                // receives just one contribution. On a sparse overlap the
+                // support function is cheaper than scoring the entire OR.
+                let mut both=masks[0]&masks[1];
+                if both.count_ones()<=4 {
+                    let mut joint=if union {
+                        (idf[0]*saturation(max_tf[0],low)).max(idf[1]*saturation(max_tf[1],low))
+                    } else {0.0};
+                    while both!=0 && joint*SLACK<*cutoff {
+                        let j=both.trailing_zeros() as usize;
+                        both&=both-1;
+                        let penalty=1.2*(0.25+0.75*m.lengths[block+j] as f64/avg);
+                        joint=joint.max(idf[0]*saturation(weights[0][j],penalty)
+                                       +idf[1]*saturation(weights[1][j],penalty));
+                    }
+                    if joint*SLACK<*cutoff {
+                        work.skipped+=1;
+                        block=end;
+                        continue;
+                    }
+                }
             }
             if union {
                 // A result lacking word i is bounded by the remaining
@@ -244,15 +305,18 @@ fn score_deferred(m:&Map, batch:&Batch, idf:&[f64], avg:f64, union:bool,
 }
 
 pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
-                  mut offer:impl FnMut(Ranked)->Result<f64>)->Result<()> {
+                  live:&Overlay, mut offer:impl FnMut(Ranked)->Result<f64>)->Result<()> {
     let mut batches=Vec::new();
-    let (total,tokens,df,replay)=scan(db,atoms,routes,union,true,|b|{batches.push(b);Ok(())})?;
+    let (total,tokens,df,replay)=scan(db,atoms,routes,union,live,true,|b|{batches.push(b);Ok(())})?;
     if total==0 {return Ok(());}
     let idf:Vec<_>=df.into_iter().map(|n|inverse_frequency(total,n)).collect();
     let avg=tokens as f64/total as f64;
     let mut work=Work::default();
     let mut cutoff=0.0;
     let mut process=|b:Batch|->Result<()> {
+        if b.seg==0 {
+            return score(&live.tail,&b.lists,&idf,avg,union,&mut offer,&mut cutoff,&mut work);
+        }
         let map=Map::immutable(db,b.seg,true)?;
         ensure!(map.ids.len()==b.slots,"directory size mismatch");
         if b.deferred.is_empty() {
@@ -263,7 +327,7 @@ pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, un
     };
     if replay {
         drop(batches);
-        scan(db,atoms,routes,union,false,&mut process)?;
+        scan(db,atoms,routes,union,live,false,&mut process)?;
     } else {
         for b in batches {process(b)?;}
     }
@@ -302,7 +366,7 @@ mod tests {
                     if !fast {
                         score(&m,&lists,idf,2100.,union,&mut offer,&mut cutoff,&mut work)?;
                     } else if terms==1 {
-                        work.skipped=walk_single(&m,prefix,4096,2100.,&mut offer)?;
+                        work.skipped=walk_single(&m,prefix,4096,2100.,0.,&mut offer)?;
                     } else {
                         let mut deferred=Vec::new();
                         for i in (0..terms).step_by(2) {

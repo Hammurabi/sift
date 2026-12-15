@@ -20,6 +20,7 @@ const MAX_VICTIMS: usize = 8;
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Import,
+    Direct,
     Live,
 }
 
@@ -224,6 +225,43 @@ fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Direct archive batches use the regular positional encoder and SQLite's
+// own unicode61 tokenizer. Only the temporary term stream lives in RAM.
+// The docs, posting pages and counters are published in one transaction.
+// The staging tables shadow the persistent tail on this connection only.
+// Seal any older tail first so that ID ranges never overlap.
+fn seal_pending(db: &Connection) -> Result<()> {
+    while db.query_row("SELECT pending FROM packed_state WHERE id=1", [],
+                       |r| r.get::<_, i64>(0))? > 0 {
+        ensure!(crate::packed::seal(db, i64::MAX)? > 0, "cannot advance direct packing");
+    }
+    Ok(())
+}
+
+fn begin_direct(db: &Connection) -> Result<()> {
+    ensure!(!db.is_autocommit() && pragma(db, "temp_store")? == 2,
+            "direct packing requires a transaction and memory staging");
+    seal_pending(db)?;
+    ensure!(!db.prepare("SELECT 1 FROM main.fts_docsize LIMIT 1")?.exists([])?,
+            "unexpected persistent FTS tail");
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE temp.fts USING fts5(
+            body,title,url,content='',contentless_delete=1,
+            tokenize='unicode61 remove_diacritics 2'
+         );
+         CREATE VIRTUAL TABLE temp.occurrences USING fts5vocab(temp,fts,'instance');"
+    )?;
+    Ok(())
+}
+
+fn finish_direct(db: &Connection) -> Result<()> {
+    seal_pending(db)?;
+    db.execute_batch("DROP TABLE temp.occurrences; DROP TABLE temp.fts;")?;
+    ensure!(!db.prepare("SELECT 1 FROM main.fts_docsize LIMIT 1")?.exists([])?,
+            "direct packing left persistent staging rows");
+    Ok(())
+}
+
 impl Store {
     pub fn open(dir: &Path, budget: Option<u64>) -> Result<Self> {
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
@@ -238,7 +276,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 5, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 6, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -255,7 +293,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
-        if version < 5 { tx.execute_batch("PRAGMA user_version=5;")?; }
+        if version < 6 { tx.execute_batch("PRAGMA user_version=6;")?; }
         tx.execute_batch(SCHEMA)?;
         // FTS5 contentless deletes leave tombstones until their segment is
         // merged. Start recycling earlier than the 6% live-pool reserve.
@@ -328,7 +366,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1..=5),
+                && matches!(pragma(&db, "user_version")?, 1..=6),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -404,6 +442,14 @@ impl Store {
     /// pause work and retry without advancing its checkpoint.
     pub fn admit_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
         self.write_batch(docs, true, Source::Import)
+    }
+
+    pub(crate) fn put_direct_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+        self.write_batch(docs, false, Source::Direct)
+    }
+
+    pub(crate) fn admit_direct_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+        self.write_batch(docs, true, Source::Direct)
     }
 
     pub(crate) fn put_live_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
@@ -484,8 +530,9 @@ impl Store {
             let mut output = Vec::with_capacity(n);
             let mut samples = Vec::new();
             let mut display = crate::columns::Batch::for_docs(&docs);
+            if source == Source::Direct { begin_direct(&tx)?; }
             for d in docs {
-                if source == Source::Import && withdrawal(&tx, &d.url, Marker::Check)? {
+                if source != Source::Live && withdrawal(&tx, &d.url, Marker::Check)? {
                     output.push(Outcome::Blocked);
                     continue;
                 }
@@ -501,6 +548,7 @@ impl Store {
                 output.push(outcome);
             }
             display.finish(&tx)?;
+            if source == Source::Direct { finish_direct(&tx)?; }
             tx.commit()?;
             // Failed batches and duplicate captures never train the model.
             for sample in samples {self.admission.learn(sample);}
@@ -834,6 +882,61 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     if !make_room(db, old, size as u64, admission_quality, pool)? {
         return Ok(Outcome::Full);
     }
+    let utility = (admission_quality + 0.05) / (size as f64).sqrt();
+    // An unchanged canonical URL and whitespace-normalized body digest
+    // cover two lexical fields. Check the original title too, including
+    // derived and grouped display columns. A title change needs postings.
+    if let (Some((id, old_time, old_size)), Some(same_body)) = (old, other) {
+        ensure!(id == same_body, "mismatched replacement document");
+        // An earlier occurrence of this URL in the same incoming batch may
+        // still have a temporary display pointer. Resolve it before reading.
+        display.finish(db)?;
+        let (title, text, old_tier, old_quality, ranked) = {
+            let mut stmt = db.prepare_cached(
+                "SELECT title,body,tier,quality,EXISTS(SELECT 1 FROM ranks WHERE id=?1)
+                 FROM docs WHERE id=?1")?;
+            let mut rows = stmt.query([id])?;
+            let row = rows.next()?.context("missing prior capture")?;
+            let (title, text) = crate::columns::Reader::default().decode(
+                db, id, row.get_ref(1)?.as_blob()?, row.get_ref(0)?.as_str()?, &d.url)?;
+            (title, text, row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, bool>(4)?)
+        };
+        if title == d.title {
+            // Preserve the original ID, its posting membership and any
+            // unchanged display group. Do not touch indexed columns just
+            // because a link target or vector changed.
+            if text != kept {
+                crate::columns::forget(db, &d.url)?;
+                db.prepare_cached("UPDATE docs SET title=?,body=? WHERE id=?")?
+                    .execute(params![stored_title, &packed, id])?;
+            }
+            if old_tier != tier {
+                db.prepare_cached("UPDATE docs SET tier=? WHERE id=?")?.execute(params![tier,id])?;
+            }
+            if old_time != d.timestamp {
+                db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
+                    .execute(params![d.timestamp,id])?;
+            }
+            if old_quality != d.quality || old_size != size as i64 {
+                db.prepare_cached("UPDATE docs SET quality=?,size=?,utility=? WHERE id=?")?
+                    .execute(params![d.quality,size as i64,utility,id])?;
+            }
+            db.prepare_cached("UPDATE docs SET lang=?,signature=? WHERE id=?")?
+                .execute(params![d.lang, &stamp[..], id])?;
+            crate::ranking::record(db, id, &d)?;
+            if !ranked {
+                // A legacy row acquired its first SEO score. Ordinary rank
+                // updates are already covered by the epoch trigger.
+                db.execute("UPDATE sift_epoch SET score=random() WHERE id=1", [])?;
+            }
+            if let Some(v) = d.embedding.as_deref() {
+                crate::vector::index(db, id, v)?;
+            } else {
+                crate::vector::remove(db, id)?;
+            }
+            return Ok(Outcome::Updated);
+        }
+    }
     if old.is_some() {
         purge(db, &d.url)?;
     }
@@ -850,7 +953,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?.execute(params![d.url,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
-        digest.as_bytes().as_slice(),"",size as i64,(admission_quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
+        digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..]])?;
     let id = db.last_insert_rowid();
     display.add(db, id, stored_title, kept, packed)?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
@@ -879,6 +982,105 @@ mod tests {
             quality,
             ..Document::default()
         }
+    }
+
+    #[test]
+    fn metadata_changes_keep_postings_and_stable_ids() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut d = page("coast", 0.7);
+        d.embedding = Some(vec![1.0; 256]);
+        d.links = vec!["https://example.org/old".into()];
+        s.put(d.clone())?;
+        s.pack()?;
+        let id = s.db.query_row("SELECT id FROM docs", [], |r| r.get::<_, i64>(0))?;
+        let link = |db: &Connection| db.query_row("SELECT links FROM ranks", [], |r| r.get::<_, Vec<u8>>(0));
+        let code = |db: &Connection| db.query_row("SELECT code FROM vector_codes", [], |r| r.get::<_, Vec<u8>>(0));
+        let (old_link, old_code) = (link(&s.db)?, code(&s.db)?);
+        s.db.execute_batch(
+            "UPDATE ranks SET pagerank=0.75;
+             CREATE TRIGGER guard_docs BEFORE DELETE ON docs BEGIN SELECT raise(ABORT,'unexpected replacement'); END;
+             CREATE TRIGGER guard_vectors BEFORE UPDATE ON vector_codes BEGIN SELECT raise(ABORT,'unchanged vector'); END;"
+        )?;
+        d.links[0] = "https://example.org/new".into();
+        assert_eq!(s.put(d.clone())?, Outcome::Updated);
+        assert_ne!(old_link, link(&s.db)?);
+        assert_eq!(old_code, code(&s.db)?);
+        s.db.execute_batch("DROP TRIGGER guard_vectors")?;
+        d.embedding = Some(vec![-1.0; 256]);
+        s.put(d.clone())?;
+        assert_ne!(old_code, code(&s.db)?);
+        assert_eq!(s.stats()?["vectors"], 1);
+        let mut invalid = d.clone();
+        invalid.embedding = Some(vec![1.0; 17]);
+        invalid.lang = "ar".into();
+        invalid.links.clear();
+        assert!(s.put(invalid).is_err());
+        assert!(s.db.prepare("SELECT 1 FROM docs JOIN ranks USING(id) WHERE id=? AND lang='' AND links IS NOT NULL AND pagerank=0.75")?.exists([id])?);
+        d.embedding = None;
+        d.tier = "compact".into();
+        d.lang = "en".into();
+        d.description = "A new excerpt for a previously indexed page".into();
+        d.timestamp += 1;
+        d.quality = 0.9;
+        s.put(d.clone())?;
+        let stats = s.stats()?;
+        assert_eq!(stats["index"]["packed_documents"], 1);
+        assert_eq!(stats["index"]["stale_documents"], 0);
+        assert_eq!(stats["index"]["pending_documents"], 0);
+        assert_eq!(stats["vectors"], 0);
+        assert_eq!(stats["tiers"]["compact"], 1);
+        assert!(s.db.prepare("SELECT 1 FROM docs WHERE id=? AND lang='en' AND quality=0.9")?.exists([id])?);
+        s.db.execute_batch("DELETE FROM ranks; UPDATE docs SET signature=NULL")?;
+        let epoch = |db: &Connection| db.query_row("SELECT score FROM sift_epoch", [], |r| r.get::<_, i64>(0));
+        let before = epoch(&s.db)?;
+        s.put(d.clone())?;
+        assert_ne!(epoch(&s.db)?, before);
+        s.db.execute_batch("DROP TRIGGER guard_docs")?;
+        d.title = "Revised coastal report".into();
+        s.put(d)?;
+        assert!(!s.db.prepare("SELECT 1 FROM docs WHERE id=?")?.exists([id])?);
+        s.check()
+    }
+
+    #[test]
+    fn direct_commit_rolls_back_both_streams_and_respects_withdrawals() -> Result<()> {
+        use crate::query::{search, Search};
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let old = page("existing", 0.5);
+        s.put(old.clone())?;
+        let denied = page("withdrawn", 0.7);
+        s.remove(&denied.url)?;
+        let mut fresh = page("new", 0.8);
+        fresh.text = "solar storage system".into();
+        s.db.execute_batch(
+            "CREATE TRIGGER fail_direct BEFORE INSERT ON packed_segments WHEN new.lo>1
+             BEGIN SELECT raise(ABORT,'direct rollback'); END;"
+        )?;
+        let batch = vec![old, denied, fresh];
+        assert!(s.put_direct_batch(batch.clone()).is_err());
+        assert_eq!(s.stats()?["documents"], 1);
+        assert_eq!(s.stats()?["index"]["pending_documents"], 1);
+        assert_eq!(s.stats()?["index"]["segments"], 0);
+        assert!(!s.db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='fts'")?.exists([])?);
+        s.db.execute_batch("DROP TRIGGER fail_direct")?;
+        assert_eq!(s.admit_direct_batch(batch.clone())?,
+            vec![Outcome::Updated, Outcome::Blocked, Outcome::Indexed]);
+        assert_eq!(s.stats()?["index"]["packed_documents"], 2);
+        assert_eq!(s.stats()?["index"]["pending_documents"], 0);
+        assert!(!s.db.prepare("SELECT 1 FROM main.fts_docsize")?.exists([])?);
+        // Replaying a completed input has no effect on the posting layout.
+        let segs = s.stats()?["index"]["segments"].clone();
+        s.put_direct_batch(batch)?;
+        assert_eq!(s.stats()?["index"]["segments"], segs);
+        s.put(page("later", 0.6))?;
+        assert_eq!(s.stats()?["index"]["pending_documents"], 1);
+        s.check()?;
+        let r = Store::reader(dir.path())?;
+        let q = Search { q: "\"solar storage\"".into(), lexical: true, ..Search::default() };
+        assert_eq!(search(&r.db, &q)?["results"][0]["url"], "https://sample.example/new");
+        Ok(())
     }
 
     #[test]

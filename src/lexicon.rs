@@ -8,7 +8,10 @@
 //! Each page is independent of both its predecessor and the document store.
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, CachedStatement, Connection};
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::{HashMap, VecDeque}, rc::Rc};
+
+#[path = "offsets.rs"]
+mod offsets;
 
 const MAGIC: &[u8; 3] = b"SL\x01";
 const HEADER: usize = 4;
@@ -24,10 +27,7 @@ const MAX_DF: u32 = 65_536;
 const MAX_PAGE: usize = 16 * 1024;
 const TARGET: usize = 3 * 4092 + 704;
 const ZSTD_LIMIT: usize = 1024 * 1024;
-// Budget for decompressed bytes, entry directory and reconstructed keys.
-fn cache_slots() -> usize {
-    (crate::memory::dictionary_bytes() / (MAX_PAGE + MAX_KEYS + 64 * MAX_TERMS)).min(256)
-}
+const EXTERNAL: u8 = 2;
 
 // A default 4 KiB SQLite overflow page carries 4,092 bytes. An index leaf
 // cell also holds part of a large record locally. Aim near that floor with
@@ -63,9 +63,50 @@ fn take(src: &mut &[u8]) -> Result<u32> {
     anyhow::bail!("invalid term integer")
 }
 
+type StoredPage = (String, Vec<u8>, Option<Vec<u8>>);
+
+// The primary page stores a digest of its external page inside its own
+// authenticated frame. A frequency-only read needs just the primary row.
+fn split_page(
+    postings: &[u8], term: &str, df: u32, compressor: &mut zstd::bulk::Compressor<'_>,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+    if postings.len() <= MAX_PAGE || postings.len() > offsets::MAX || term.len() > 512 {
+        return Ok(None);
+    }
+    let Some(split) = crate::posting::streams::split_at(postings)? else { return Ok(None) };
+    let Some(positions) = offsets::encode(&postings[split..], compressor)? else { return Ok(None) };
+    if positions.len() < 4096 { return Ok(None); }
+    let mut payload = postings[..split].to_vec();
+    payload.extend_from_slice(term.as_bytes());
+    let base = payload.len();
+    payload.push(term.len().min(15) as u8);
+    if term.len() >= 15 { put((term.len()-15) as u32, &mut payload); }
+    put(((split as u32-1)<<1) | u32::from(df!=1), &mut payload);
+    if df != 1 { put(df-2, &mut payload); }
+    let meta = (payload.len()-base) as u16;
+    payload.extend_from_slice(&1u16.to_le_bytes());
+    payload.extend_from_slice(&meta.to_le_bytes());
+    payload.extend_from_slice(&(term.len() as u32).to_le_bytes());
+    let mut mode = EXTERNAL;
+    if (192..=ZSTD_LIMIT).contains(&payload.len()) {
+        let compressed = compressor.compress(&payload)?;
+        if compressed.len() + payload.len()/64 < payload.len() {
+            mode |= 1;
+            payload = compressed;
+        }
+    }
+    let mut primary = Vec::with_capacity(HEADER + TAG*2 + payload.len());
+    primary.extend_from_slice(MAGIC);
+    primary.push(mode);
+    primary.extend_from_slice(&blake3::hash(&positions).as_bytes()[..TAG]);
+    primary.extend_from_slice(&payload);
+    Ok(Some((primary, positions)))
+}
+
 pub(crate) struct Builder<'a> {
+    db: &'a Connection,
     insert: CachedStatement<'a>,
-    buffered: Option<Vec<(String, Vec<u8>)>>,
+    buffered: Option<Vec<StoredPage>>,
     seg: i64,
     compressor: zstd::bulk::Compressor<'static>,
     data: Vec<u8>,
@@ -75,6 +116,7 @@ pub(crate) struct Builder<'a> {
     target: usize,
     key_bytes: usize,
     last: String,
+    last_df: u32,
 }
 
 impl<'a> Builder<'a> {
@@ -83,6 +125,7 @@ impl<'a> Builder<'a> {
         data.extend_from_slice(MAGIC);
         data.push(0);
         Ok(Self {
+            db,
             buffered: None,
             insert: db.prepare_cached("INSERT INTO packed_blocks(seg,last,data) VALUES(?,?,?)")?,
             seg,
@@ -94,6 +137,7 @@ impl<'a> Builder<'a> {
             target: TARGET,
             key_bytes: 0,
             last: String::new(),
+            last_df: 0,
         })
     }
 
@@ -126,6 +170,7 @@ impl<'a> Builder<'a> {
         self.data.extend_from_slice(postings);
         self.last.clear();
         self.last.push_str(term);
+        self.last_df = df;
         self.key_bytes += term.len();
         self.count += 1;
         Ok(())
@@ -133,6 +178,9 @@ impl<'a> Builder<'a> {
 
     fn flush(&mut self) -> Result<()> {
         if self.count == 0 { return Ok(()); }
+        let split = if self.count == 1 {
+            split_page(&self.data[HEADER..], &self.last, self.last_df, &mut self.compressor)?
+        } else { None };
         self.data.extend_from_slice(&self.suffixes);
         self.data.extend_from_slice(&self.meta);
         self.data.extend_from_slice(&(self.count as u16).to_le_bytes());
@@ -150,12 +198,27 @@ impl<'a> Builder<'a> {
         if self.count > 1 {
             self.target = next_target(raw_len, self.data.len() - HEADER, self.count);
         }
+        let mut external = None;
+        if let Some((primary, positions)) = split {
+            // Charge for both frames and the second cell. Split only if
+            // the read saves at least one page and growth stays under 1%.
+            if primary.len() + 4096 < self.data.len() &&
+                primary.len() + positions.len() + self.last.len() + 32
+                    <= self.data.len() + self.data.len()/100
+            {
+                self.data = primary;
+                external = Some(positions);
+            }
+        }
         let tag = blake3::hash(&self.data);
         self.data.extend_from_slice(&tag.as_bytes()[..TAG]);
         if let Some(pages) = &mut self.buffered {
-            pages.push((self.last.clone(), self.data.clone()));
+            pages.push((self.last.clone(), self.data.clone(), external));
         } else {
             self.insert.execute(params![self.seg, &self.last, &self.data])?;
+            if let Some(bytes) = external {
+                insert_offsets(self.db, self.seg, &self.last, &bytes)?;
+            }
         }
         self.data.truncate(HEADER);
         self.data[3] = 0;
@@ -174,18 +237,28 @@ impl<'a> Builder<'a> {
     pub(crate) fn footprint(&mut self) -> Result<usize> {
         self.flush()?;
         let pages = self.buffered.as_ref().context("unbuffered index trial")?;
-        Ok(pages.iter().map(|(k, v)| k.len() + v.len() + 20).sum())
+        Ok(pages.iter().map(|(k, v, positions)| k.len() + v.len() + 20 +
+            positions.as_ref().map_or(0, |p| k.len() + p.len() + 32)).sum())
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
         self.flush()?;
         if let Some(pages) = self.buffered {
-            for (key, data) in pages {
-                self.insert.execute(params![self.seg, key, data])?;
+            for (key, data, positions) in pages {
+                self.insert.execute(params![self.seg, &key, data])?;
+                if let Some(bytes) = positions {
+                    insert_offsets(self.db, self.seg, &key, &bytes)?;
+                }
             }
         }
         Ok(())
     }
+}
+
+fn insert_offsets(db: &Connection, seg: i64, key: &str, bytes: &[u8]) -> Result<()> {
+    db.prepare_cached("INSERT INTO packed_offsets(seg,last,data) VALUES(?,?,?)")?
+        .execute(params![seg,key,bytes])?;
+    Ok(())
 }
 
 struct Entry {
@@ -207,13 +280,64 @@ fn verify(data: &[u8]) -> Result<blake3::Hash> {
     let (frame, tag) = data.split_at(data.len() - TAG);
     let hash = blake3::hash(frame);
     ensure!(&hash.as_bytes()[..TAG] == tag, "term page checksum mismatch");
+    ensure!(data[3] <= 3 && (data[3]&EXTERNAL == 0 || frame.len() > HEADER+TAG),
+        "unknown or truncated term page mode");
     Ok(hash)
+}
+
+// A weighted clock protects repeatedly accessed, expensive-to-rebuild
+// pages from one-use scans. Charge actual allocations plus a conservative
+// allowance for the two container entries, Rc and allocator slack.
+struct Cached {
+    page: Rc<Page<'static>>,
+    charge: usize,
+    priority: u8,
+    credit: u8,
 }
 
 #[derive(Default)]
 struct Reader {
     decoder: Option<zstd::bulk::Decompressor<'static>>,
-    hot: Vec<(blake3::Hash, Rc<Page<'static>>)>,
+    hot: HashMap<[u8; 32], Cached>,
+    ring: VecDeque<[u8; 32]>,
+    used: usize,
+}
+
+impl Reader {
+    fn get(&mut self, hash: &blake3::Hash) -> Option<Rc<Page<'static>>> {
+        let entry = self.hot.get_mut(hash.as_bytes())?;
+        entry.credit = (entry.credit + entry.priority).min(8);
+        Some(Rc::clone(&entry.page))
+    }
+
+    fn admit(&mut self, hash: blake3::Hash, page: Page<'_>, compressed: bool, budget: usize) {
+        if page.raw.len() > ZSTD_LIMIT || self.hot.contains_key(hash.as_bytes()) { return; }
+        let bytes = match &page.raw {
+            Cow::Owned(v) => v.capacity(),
+            Cow::Borrowed(v) => v.len(),
+        };
+        let charge = bytes + page.keys.capacity() +
+            page.entries.capacity()*std::mem::size_of::<Entry>() + 512;
+        if charge > budget / 4 { return; }
+        while self.used + charge > budget || self.hot.len() >= 8192 {
+            let Some(key) = self.ring.pop_front() else { return };
+            let entry = self.hot.get_mut(&key).unwrap();
+            if entry.credit > 0 {
+                entry.credit -= 1;
+                self.ring.push_back(key);
+            } else {
+                self.used -= self.hot.remove(&key).unwrap().charge;
+            }
+        }
+        let priority = 1 + u8::from(compressed) +
+            u8::from(page.entries.len() * 64 > charge);
+        let page = Rc::new(Page {
+            raw: Cow::Owned(page.raw.into_owned()), keys: page.keys, entries: page.entries,
+        });
+        self.hot.insert(*hash.as_bytes(), Cached {page, charge, priority, credit: 0});
+        self.ring.push_back(*hash.as_bytes());
+        self.used += charge;
+    }
 }
 
 thread_local! {
@@ -221,8 +345,9 @@ thread_local! {
 }
 
 fn unpack(data: &[u8]) -> Result<Cow<'_, [u8]>> {
-    let body = &data[HEADER..data.len()-TAG];
-    match data[3] {
+    let start = HEADER + if data[3]&EXTERNAL != 0 { TAG } else { 0 };
+    let body = &data[start..data.len()-TAG];
+    match data[3] & !EXTERNAL {
         0 => Ok(Cow::Borrowed(body)),
         1 => {
             let n = zstd::zstd_safe::get_frame_content_size(body).ok().flatten()
@@ -297,6 +422,11 @@ fn decode(data: &[u8]) -> Result<Page<'_>> {
     }
     ensure!(meta.is_empty() && suffixes.is_empty() && list_end == list_bytes,
         "trailing term page data");
+    if data[3]&EXTERNAL != 0 {
+        ensure!(count == 1 &&
+            crate::posting::streams::split_at(&raw[..list_bytes])? == Some(list_bytes),
+            "invalid position reference");
+    }
     let keys = String::from_utf8(words)?;
     ensure!(!keys.contains('\0') && entries.iter().all(|e| keys.is_char_boundary(e.end as usize)),
         "invalid term boundaries");
@@ -331,18 +461,48 @@ impl Page<'_> {
     }
 }
 
-// Used for bounded streaming merges. Large singleton lists need at most
-// one owned copy in the merge cursor, with no heap allocation per document.
-pub(crate) fn block(data: &[u8], last: &str) -> Result<Vec<(String, u32, Vec<u8>)>> {
+fn restore(db: &Connection, seg: i64, term: &str, primary: &[u8], impact: &[u8])
+    -> Result<Vec<u8>>
+{
+    let mut query = db.prepare_cached("SELECT data FROM packed_offsets WHERE seg=? AND last=?")?;
+    let mut rows = query.query(params![seg,term])?;
+    let bytes = rows.next()?.context("missing position page")?.get_ref(0)?.as_blob()?;
+    let positions = offsets::decode(bytes, &primary[HEADER..HEADER+TAG])?;
+    ensure!(impact.len()+positions.len() <= MAX_LIST, "oversized restored posting");
+    let mut result = Vec::with_capacity(impact.len()+positions.len());
+    result.extend_from_slice(impact);
+    result.extend_from_slice(&positions);
+    Ok(result)
+}
+
+// Used for bounded streaming merges. Compaction and phrase checks need
+// complete coordinate streams, including physically separated offsets.
+pub(crate) fn block_full(db: &Connection, seg: i64, data: &[u8], last: &str)
+    -> Result<Vec<(String, u32, Vec<u8>)>>
+{
     verify(data)?;
     let page = decode(data)?;
     page.check_last(last)?;
+    if data[3]&EXTERNAL != 0 {
+        let full = restore(db, seg, last, data, page.list(0))?;
+        return Ok(vec![(last.to_owned(), page.entries[0].df, full)]);
+    }
     Ok(page.entries.iter().enumerate().map(|(i, e)|
         (page.key(e).to_owned(), e.df, page.list(i).to_vec())).collect())
 }
 
 pub(crate) fn lookup(db: &Connection, seg: i64, term: &str, prefix: bool,
-                     mut visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
+                     visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
+    read::<true>(db, seg, term, prefix, visit)
+}
+
+pub(crate) fn lookup_impacts(db: &Connection, seg: i64, term: &str, prefix: bool,
+                             visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
+    read::<false>(db, seg, term, prefix, visit)
+}
+
+fn read<const POSITIONS: bool>(db: &Connection, seg: i64, term: &str, prefix: bool,
+                             mut visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
     let mut stmt = db.prepare_cached(
         "SELECT last,data FROM packed_blocks WHERE seg=? AND last>=? ORDER BY last"
     )?;
@@ -354,34 +514,29 @@ pub(crate) fn lookup(db: &Connection, seg: i64, term: &str, prefix: bool,
         // Recompute from SQLite's actual bytes, even on a cache hit. Segment
         // IDs and fence keys can be reused after rollback or across stores.
         let hash = verify(data)?;
+        let mut emit = |key: &str, df: u32, list: &[u8]| {
+            if POSITIONS && data[3]&EXTERNAL != 0 {
+                let full = restore(db, seg, key, data, list)?;
+                visit(key, df, &full)
+            } else {
+                visit(key, df, list)
+            }
+        };
         let cached = if prefix { None } else {
-            READER.with(|cell| {
-                let mut r = cell.borrow_mut();
-                let index = r.hot.iter().rposition(|(k, _)| *k == hash)?;
-                let entry = r.hot.remove(index);
-                let page = Rc::clone(&entry.1);
-                r.hot.push(entry);
-                Some(page)
-            })
+            READER.with(|cell| cell.borrow_mut().get(&hash))
         };
         if let Some(page) = cached {
             page.check_last(last)?;
-            page.visit(term, false, &mut visit)?;
+            page.visit(term, false, &mut emit)?;
             break;
         }
         let page = decode(data)?;
         page.check_last(last)?;
         ensure!(page.key(&page.entries[0]) > prev.as_str(), "overlapping term pages");
-        let more = page.visit(term, prefix, &mut visit)?;
-        if !prefix && page.raw.len() <= MAX_PAGE && cache_slots() != 0 {
-            let owned = Page {
-                raw: Cow::Owned(page.raw.into_owned()), keys: page.keys, entries: page.entries,
-            };
-            READER.with(|cell| {
-                let mut r = cell.borrow_mut();
-                if r.hot.len() >= cache_slots() { r.hot.remove(0); }
-                r.hot.push((hash, Rc::new(owned)));
-            });
+        let more = page.visit(term, prefix, &mut emit)?;
+        if !prefix {
+            READER.with(|cell| cell.borrow_mut().admit(hash, page, data[3]&1 != 0,
+                crate::memory::dictionary_bytes()));
         }
         if !more || !last.starts_with(term) { break; }
         prev.clear();
@@ -411,6 +566,75 @@ mod tests {
         assert_eq!(next_target(12_400, 6200, 50), (4092 + 395) * 2);
         assert_eq!(next_target(8192, 1024, 1024), MAX_PAGE);
         assert_eq!(next_target(6000, 6000, 1024), 4092 + 704);
+    }
+
+    #[test]
+    fn clock_reuses_expensive_pages_within_budget() {
+        let mut reader = Reader::default();
+        let budget = 4096;
+        let mut first = None;
+        for i in 0..9u32 {
+            let hash = blake3::hash(&i.to_le_bytes());
+            let page = Page {
+                raw: Cow::Owned(vec![0; 256]),
+                keys: String::from("a"),
+                entries: vec![Entry {start:0, end:1, df:1, list_end:256}],
+            };
+            reader.admit(hash, page, true, budget);
+            if i == 0 { first = Some(hash); }
+            assert!(reader.get(first.as_ref().unwrap()).is_some());
+            assert!(reader.used <= budget);
+            assert_eq!(reader.ring.len(), reader.hot.len());
+        }
+        assert!(reader.hot.len() < 9);
+    }
+
+    #[test]
+    fn cold_offsets_are_verified_only_on_position_reads() -> Result<()> {
+        use crate::posting::{self, Posting};
+        let db = database()?;
+        db.execute_batch("CREATE TABLE packed_offsets(
+            seg INTEGER, last TEXT, data BLOB, PRIMARY KEY(seg,last)) WITHOUT ROWID")?;
+        let n = 8192;
+        let mut x = 73u32;
+        let posts = (0..n).map(|doc| {
+            let mut last = 0;
+            let positions = (0..8).map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                last += (x >> 24) + 1;
+                last
+            }).collect();
+            Posting {doc: doc as u32, positions}
+        }).collect::<Vec<_>>();
+        let list = posting::encode_ordered(&posts, &vec![4096; n])?;
+        let mut builder = Builder::new(&db, 7)?;
+        builder.buffer();
+        builder.push("word", n as u32, &list)?;
+        let estimate = builder.footprint()?;
+        assert!(!db.prepare("SELECT 1 FROM packed_offsets")?.exists([])?);
+        builder.finish()?;
+        let raw: Vec<u8> = db.query_row("SELECT data FROM packed_blocks", [], |r|r.get(0))?;
+        let cost: i64 = db.query_row("SELECT length(data) FROM packed_offsets", [], |r|r.get(0))?;
+        assert!(raw.len() < list.len()/2 && estimate > raw.len()+cost as usize);
+        assert_eq!(block_full(&db, 7, &raw, "word")?[0].2, list);
+        assert_eq!(read(&db, 7, "wo", true)?[0].2, list);
+        let full = read(&db, 7, "word", false)?;
+        assert_eq!(posting::decode(&full[0].2, n)?, posts);
+        db.execute("UPDATE packed_offsets SET data=zeroblob(length(data))", [])?;
+        let mut count = 0;
+        lookup_impacts(&db, 7, "word", false, |_, df, bytes| {
+            assert_eq!(df, n as u32);
+            let rows = posting::frequencies(bytes, n, None)?;
+            count = rows.len();
+            assert!(rows.iter().all(|(_, tf)| *tf == 40));
+            Ok(false)
+        })?;
+        assert_eq!(count, n);
+        assert!(read(&db, 7, "word", false).is_err());
+        assert!(block_full(&db, 7, &raw, "word").is_err());
+        db.execute("DELETE FROM packed_offsets", [])?;
+        assert!(read(&db, 7, "word", false).is_err());
+        Ok(())
     }
 
     fn read(db: &Connection, seg: i64, query: &str, prefix: bool) -> Result<Vec<Row>> {
@@ -462,7 +686,7 @@ mod tests {
             let key = row.get_ref(0)?.as_str()?;
             let data = row.get_ref(1)?.as_blob()?;
             assert_eq!(read(&db, 1, key, false)?[0].0, key);
-            all.extend(block(data, key)?);
+            all.extend(block_full(&db, 1, data, key)?);
             pages += 1;
         }
         assert!(pages > 1);
@@ -516,8 +740,8 @@ mod tests {
             assert_eq!(read(db, 1, "cat", false)?[0].2, [expected]);
         }
         let mut data: Vec<u8> = a.query_row("SELECT data FROM packed_blocks", [], |r| r.get(0))?;
-        assert!(block(&data, "rat").is_err());
-        for n in 0..data.len() { assert!(block(&data[..n], "cat").is_err()); }
+        assert!(block_full(&a, 1, &data, "rat").is_err());
+        for n in 0..data.len() { assert!(block_full(&a, 1, &data[..n], "cat").is_err()); }
         data[HEADER] ^= 1;
         a.execute("UPDATE packed_blocks SET data=?", [&data])?;
         assert!(read(&a, 1, "cat", false).is_err());
@@ -526,12 +750,12 @@ mod tests {
         data[end-4..end].fill(255);
         let hash = blake3::hash(&data[..end]);
         data[end..].copy_from_slice(&hash.as_bytes()[..TAG]);
-        assert!(block(&data, "cat").is_err());
+        assert!(block_full(&a, 1, &data, "cat").is_err());
         let mut large = b"SL\x01\x01".to_vec();
         large.extend(zstd::bulk::compress(&vec![0; ZSTD_LIMIT + 1], 1)?);
         let hash = blake3::hash(&large);
         large.extend_from_slice(&hash.as_bytes()[..TAG]);
-        assert!(block(&large, "cat").is_err());
+        assert!(block_full(&a, 1, &large, "cat").is_err());
         Ok(())
     }
 }

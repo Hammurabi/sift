@@ -10,6 +10,9 @@ use std::{cell::RefCell, cmp::Ordering, collections::{BTreeMap, BinaryHeap}, rc:
 
 #[path = "pruning.rs"]
 mod pruning;
+#[path = "overlay.rs"]
+mod overlay;
+use overlay::Overlay;
 
 const MAX_DOCS: usize = 65_536;
 const MAX_TOKENS: u64 = 4 * 1024 * 1024;
@@ -179,7 +182,7 @@ impl Map {
                 MAPS.with(|cell| {
                     let mut maps=cell.borrow_mut();
                     let mut size=n+maps.iter().map(|(_,m,_)|m.ids.len()).sum::<usize>();
-                    let cap=crate::memory::map_bytes()/12;
+                    let cap=crate::memory::map_bytes()/24;
                     if n>cap { return; }
                     while size>cap || maps.len()>=256 {
                         size-=maps.remove(0).1.ids.len();
@@ -197,6 +200,12 @@ impl Map {
 
     fn read(db:&Connection, seg:i64) -> Result<Self> {
         let mut map=Rc::unwrap_or_clone(Self::immutable(db,seg,false)?);
+        map.mask_deleted(db,seg)?;
+        Ok(map)
+    }
+
+    fn mask_deleted(&mut self,db:&Connection,seg:i64)->Result<()> {
+        let map=self;
         let mut stale = db.prepare_cached("SELECT doc FROM packed_dead WHERE seg=? ORDER BY doc")?;
         let mut rows = stale.query([seg])?;
         if map.ids.is_sorted() {
@@ -216,7 +225,7 @@ impl Map {
             }
             ensure!(next.is_none(),"missing retired document");
         }
-        Ok(map)
+        Ok(())
     }
 }
 
@@ -296,7 +305,8 @@ fn publish(db:&Connection, seg:i64, (routes,data):(routing::Builder,Vec<u8>)) ->
     let n=db.execute(
         "UPDATE packed_segments SET blocks=(SELECT count(*) FROM packed_blocks WHERE seg=?1),
          bytes=(SELECT sum(length(data)) FROM packed_blocks WHERE seg=?1)+
-               (SELECT length(data) FROM packed_maps WHERE seg=?1) WHERE seg=?1",[seg])?;
+               (SELECT length(data) FROM packed_maps WHERE seg=?1)+
+               coalesce((SELECT sum(length(data)) FROM packed_offsets WHERE seg=?1),0) WHERE seg=?1",[seg])?;
     ensure!(n==1,"missing packed segment");
     // The reader starts using filters at four segments. Small collections
     // should not pay the filter data cost. Older runs without hints still
@@ -311,7 +321,7 @@ fn publish(db:&Connection, seg:i64, (routes,data):(routing::Builder,Vec<u8>)) ->
     Ok(())
 }
 
-fn seal(db:&Connection, through:i64) -> Result<usize> {
+pub(crate) fn seal(db:&Connection, through:i64) -> Result<usize> {
     // Reserve working space for terms with very long UTF-8 keys. Document
     // sizes include an estimate for body text even in the smallest tier.
     let max:i64=db.query_row("PRAGMA max_page_count",[],|r|r.get(0))?;
@@ -386,7 +396,7 @@ impl Source {
         let mut rows=q.query(params![self.seg,self.fence])?;
         if let Some(r)=rows.next()? {
             let last=r.get_ref(0)?.as_str()?;
-            let block=lexicon::block(r.get_ref(1)?.as_blob()?,last)?;
+            let block=lexicon::block_full(db,self.seg,r.get_ref(1)?.as_blob()?,last)?;
             ensure!(block.first().is_some_and(|v| v.0>self.fence),"overlapping dictionary pages");
             self.fence=last.to_string();
             self.entries=block.into_iter();
@@ -449,35 +459,75 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
     Ok(())
 }
 
+// Rank bounded candidates by estimated dead bytes per byte rewritten.
+// A slot containing a long obsolete article can outweigh many short pages.
+// The token-weighted estimate uses the real compressed run size including
+// placement and filter overhead. The shortlist limits map reads per pass.
+fn reclaim_candidate(db:&Connection, force:bool)->Result<Option<i64>> {
+    if force {
+        return Ok(db.query_row("SELECT seg FROM packed_dead LIMIT 1",[],|r|r.get(0)).optional()?);
+    }
+    let mut q=db.prepare_cached(
+        "SELECT d.seg,s.slots,s.tokens,s.bytes+coalesce(c.shared+c.filters,0),count(*)
+         FROM packed_dead d JOIN packed_segments s USING(seg)
+         LEFT JOIN packed_cost c USING(seg) GROUP BY d.seg
+         ORDER BY count(*)*1.0/s.slots DESC,d.seg LIMIT 8")?;
+    let mut rows=q.query([])?;
+    let mut best=None;
+    let mut best_ratio=0.0;
+    while let Some(row)=rows.next()? {
+        let (seg,slots,tokens,bytes,dead):(i64,i64,i64,i64,i64)=
+            (row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?);
+        if dead==slots {return Ok(Some(seg));}
+        ensure!(slots>dead && tokens>0 && bytes>=0,"invalid compaction statistics");
+        let retained=Map::read(db,seg)?.total();
+        let dead_share=0.75*(1.0-retained as f64/tokens as f64)+0.25*dead as f64/slots as f64;
+        let reclaimed=dead_share*bytes as f64;
+        let cost=bytes as f64-reclaimed+4096.0;
+        let ratio=reclaimed/cost;
+        // At least one estimated reclaimed byte per seven rewritten.
+        // Very small segments must still be able to retire if mostly dead.
+        if (ratio>=1.0/7.0 || dead*2>=slots || 2*retained < tokens as u64) && ratio>best_ratio {
+            best=Some(seg);
+            best_ratio=ratio;
+        }
+    }
+    Ok(best)
+}
+
 fn compact_one(db:&Connection, force:bool) -> Result<bool> {
     let tx=db.unchecked_transaction()?;
     // Reserve the writer before selecting inputs. All live readers keep the
     // previous complete version until the segment swap commits.
     tx.execute("UPDATE packed_state SET stale=stale WHERE id=1",[])?;
-    let dirty:Option<i64>=tx.query_row(
-        "SELECT d.seg FROM packed_dead d JOIN packed_segments s ON s.seg=d.seg
-         GROUP BY d.seg HAVING ?1 OR count(*)*8>=s.slots LIMIT 1",
-        [force],|r|r.get(0)).optional()?;
+    let dirty=reclaim_candidate(&tx,force)?;
     let mut selected=Vec::new();
     if let Some(seg)=dirty { selected.push(seg); }
     else {
         // Adjacent only. A geometric size ratio avoids repeatedly rewriting
         // a large run whenever a much smaller tail is sealed.
-        let mut q=tx.prepare("SELECT seg,slots,tokens,bytes FROM packed_segments ORDER BY hi")?;
+        let mut q=tx.prepare("SELECT seg,slots,tokens,bytes,
+            EXISTS(SELECT 1 FROM packed_dead d WHERE d.seg=s.seg)
+            FROM packed_segments s ORDER BY hi")?;
         let mut rows=q.query([])?;
         let mut prev:Option<(i64,usize,u64,i64)>=None;
         let mut best=u64::MAX;
         while let Some(row)=rows.next()? {
+            // An active run with recent retirements stays separate from
+            // stable neighbors until reclaim is economical or a forced pack.
+            if !force && row.get::<_,bool>(4)? { prev=None; continue; }
             let (seg,n,t):(i64,usize,u64)=(row.get(0)?,row.get::<_,u32>(1)? as usize,row.get::<_,i64>(2)? as u64);
             let bytes:i64=row.get(3)?;
             if let Some((p,m,u,size))=prev {
-                if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && bytes.saturating_add(size)<=2*AUTO_ESTIMATE
-                    && (force || m.max(n)<=m.min(n)*3) && t+u<best {
+                let cost=bytes.saturating_add(size);
+                let weight=if force {t+u} else {cost as u64};
+                if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && cost<=2*AUTO_ESTIMATE
+                    && (force || m.max(n)<=m.min(n)*3) && weight<best {
                     // Merge the lightest adjacent pair first, avoiding repeated
                     // rewrites of an already large prefix during manual packing.
                     selected.clear();
                     selected.extend([p,seg]);
-                    best=t+u;
+                    best=weight;
                 }
             }
             prev=Some((seg,n,t,bytes));
@@ -662,7 +712,7 @@ impl PartialOrd for Ranked {
 // it has no hits. Probe its dictionary using only the small directory row.
 // Decompress its ID/length map only if a document must be scored.
 fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Routes<'_>,
-                 mut visit:impl FnMut(Evidence)->Result<()>) -> Result<(u64,u64,Vec<u64>)> {
+                 live:Option<&Overlay>, mut visit:impl FnMut(Evidence)->Result<()>) -> Result<(u64,u64,Vec<u64>)> {
     static LIVE:[u32;MAX_DOCS]=[1;MAX_DOCS];
     let (mut total,mut tokens)=(0u64,0u64);
     let mut df=vec![0u64;atoms.len()];
@@ -679,11 +729,16 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Rou
         let evaluated=matcher::evaluate_with(atoms,expr,lengths,
             |term,prefix|read_list(db,seg,map,&reader,term,prefix),
             |atom| {
-                if seg==0 { return Ok(None); }
+                if seg==0 {
+                    if let Some(window)=live {
+                        return Ok(Some(window.frequencies(db,atom)?.as_ref().clone()));
+                    }
+                    return Ok(None);
+                }
                 if !routes.may_match(seg,atom) { return Ok(Some(Vec::new())); }
                 if atom.prefix || atom.terms.len()!=1 { return Ok(None); }
                 let mut rows=Vec::new();
-                lexicon::lookup(db,seg,&atom.terms[0],false,|_,df,data| {
+                lexicon::lookup_impacts(db,seg,&atom.terms[0],false,|_,df,data| {
                     rows=reader.frequencies(db,data,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==df as usize, "posting count mismatch");
                     if map.is_some() { rows.retain(|&(d,_)| lengths[d as usize]!=0); }
@@ -717,6 +772,11 @@ fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Rou
             process(seg,row.get::<_,u32>(1)? as usize,row.get::<_,i64>(2)? as u64,None)?;
         }
     }
+    if let Some(window)=live {
+        let m=&window.tail;
+        if !m.ids.is_empty() { process(0,m.ids.len(),m.total(),Some(m))?; }
+        return Ok((total,tokens,df));
+    }
     let mut after=0;
     loop {
         let m=tail(db,after,i64::MAX,None)?;
@@ -741,19 +801,31 @@ fn saturation(weight:u32,penalty:f64)->f64 {
 
 pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                      args:&[Sql], limit:usize)->Result<Vec<(i64,f64)>> {
+    search_bounded(db,atoms,expr,filters,args,limit,0)
+}
+
+// k=0 preserves all returned scores. Otherwise the caller requests only
+// the top k after multiplying each raw BM25 score by a number in [1,1.2].
+// Keep the original candidate count and every possible winner. Never
+// apply this optimization before vector fusion or unbounded rescoring.
+pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
+                     args:&[Sql], limit:usize, k:usize)->Result<Vec<(i64,f64)>> {
     if limit==0 {return Ok(vec![]);}
     let routes=routing::Routes::new(db,atoms)?;
     let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
     let mut filter=if filters.is_empty() {None} else {
         Some(db.prepare_cached(&format!("SELECT 1 FROM docs d WHERE d.id=?{filters}"))?)
     };
+    let floor=std::cell::Cell::new(0.0f64);
+    let mut sampled=false;
     let mut offer=|item:Ranked, filtered:bool| -> Result<f64> {
-        let cutoff=|h:&BinaryHeap<Ranked>| if h.len()<limit {0.0} else {h.peek().unwrap().1};
-        if heap.len()==limit && heap.peek().is_some_and(|v|item>=*v) { return Ok(cutoff(&heap)); }
+        if item.1<floor.get() || (heap.len()==limit && heap.peek().is_some_and(|v|item>=*v)) {
+            return Ok(floor.get());
+        }
         if !filtered {
             if let Some(q)=&mut filter {
                 let id=Sql::Integer(item.0);
-                if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(cutoff(&heap));}
+                if !q.exists(params_from_iter(std::iter::once(&id).chain(args)))? {return Ok(floor.get());}
             }
         }
         if heap.len()==limit {
@@ -761,23 +833,36 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
         } else {
             heap.push(item);
         }
-        Ok(cutoff(&heap))
+        if heap.len()==limit {
+            let mut bound=floor.get().max(heap.peek().unwrap().1);
+            if !sampled && k>0 && k<limit {
+                // Until the heap fills the public candidate count is
+                // unknown. Afterwards its kth raw score can only increase.
+                // Quantize outward and retain ties, including the ID key.
+                let mut scores:Vec<_>=heap.iter().map(|v|v.1).collect();
+                let kth=*scores.select_nth_unstable_by(k-1,|a,b| b.total_cmp(a)).1;
+                bound=bound.max(kth/(1.20+1e-12));
+                sampled=true;
+            }
+            floor.set(bound);
+        }
+        Ok(floor.get())
     };
+    let live=Overlay::open(db)?;
     if let Some(union)=pruning::eligible(atoms,expr) {
-        if db.prepare_cached("SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
-            pruning::run(db,atoms,&routes,union,|item|offer(item,false))?;
+        if let Some(window)=live.as_deref() {
+            pruning::run(db,atoms,&routes,union,window,|item|offer(item,false))?;
             return Ok(heap.into_sorted_vec().into_iter().map(|Ranked(id,score)|(id,score)).collect());
         }
     }
 
     // A positive constant IDF cannot change the ordering of a one-term
-    // query. On a fully sealed snapshot, the directory already gives the
-    // exact average length. Stream term frequencies into the heap once,
-    // then multiply only the winners. No per-document match vectors.
-    if let ([atom],Expr::Atom(0))=(atoms,expr) {
-        if !atom.prefix && atom.terms.len()==1 && db.prepare_cached(
-            "SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
-            let (total,tokens)=routes.totals(db)?;
+    // query. Adjust the immutable directory totals by the exact overlay.
+    // Stream term frequencies into the heap once, then multiply only the
+    // winners. Neither the tail nor an older segment has a private IDF.
+    if let ([atom],Expr::Atom(0),Some(window))=(atoms,expr,live.as_deref()) {
+        if !atom.prefix && atom.terms.len()==1 {
+            let (total,tokens)=window.totals(routes.totals(db)?)?;
             if total==0 {return Ok(Vec::new());}
             ensure!(total>0 && tokens>=total,"bad directory totals");
             let avg=tokens as f64/total as f64;
@@ -785,15 +870,16 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
             routes.scan(db,atoms,|seg,slots,_count,probe| {
                 if !probe.may_contain(0) { return Ok(()); }
                 let reader=sharing::Reader::new(seg,slots);
-                lexicon::lookup(db,seg,&atom.terms[0],false,|_,expected,data| {
+                lexicon::lookup_impacts(db,seg,&atom.terms[0],false,|_,expected,data| {
                     probe.hit(0);
-                    if atom.field.is_none() && filters.is_empty()
-                        && pruning::single(db,seg,slots,data,expected,avg,|item|offer(item,false))? {
+                    if atom.field.is_none() && filters.is_empty() && !window.dirty(seg)
+                        && pruning::single(db,seg,slots,data,expected,avg,floor.get(),|item|offer(item,false))? {
                         df+=u64::from(expected);
                         return Ok(false);
                     }
-                    let rows=reader.frequencies(db,data,atom.field)?;
+                    let mut rows=reader.frequencies(db,data,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==expected as usize,"posting count mismatch");
+                    window.filter(seg,&mut rows);
                     if !rows.is_empty() {
                         let m=Map::immutable(db,seg,true)?;
                         df+=rows.len() as u64;
@@ -833,6 +919,15 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                 })?;
                 Ok(())
             })?;
+            if !window.tail.ids.is_empty() {
+                let rows=window.frequencies(db,atom)?;
+                df+=rows.len() as u64;
+                for &(doc,tf) in rows.iter() {
+                    let d=doc as usize;
+                    let penalty=1.2*(0.25+0.75*window.tail.lengths[d] as f64/avg);
+                    offer(Ranked(window.tail.ids[d],saturation(tf,penalty)),false)?;
+                }
+            }
             let factor=inverse_frequency(total,df);
             return Ok(heap.into_sorted_vec().into_iter()
                 .map(|Ranked(id,score)|(id,score*factor)).collect());
@@ -841,7 +936,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     let mut keep=Vec::<Evidence>::new();
     let mut cost=0usize;
     let mut replay=false;
-    let (total,tokens,df)=visit_matches(db,atoms,expr,&routes,|hit| {
+    let (total,tokens,df)=visit_matches(db,atoms,expr,&routes,live.as_deref(),|hit| {
         if !replay {
             cost+=4+hit.freq.len();
             if cost>524_288 {
@@ -863,7 +958,7 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
         Ok(())
     };
     if replay {
-        visit_matches(db,atoms,expr,&routes,&mut accept)?;
+        visit_matches(db,atoms,expr,&routes,live.as_deref(),&mut accept)?;
     } else {
         for e in keep {accept(e)?;}
     }
@@ -888,7 +983,7 @@ pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(
         let seg:i64=row.get(0)?;
         let map=if row.get::<_,bool>(1)? {Some(Map::read(db,seg)?)}else{None};
         let reader=sharing::Reader::new(seg,map.as_ref().map_or(0,|m|m.ids.len()));
-        lexicon::lookup(db,seg,prefix,true,|term,df,data|{
+        lexicon::lookup_impacts(db,seg,prefix,true,|term,df,data|{
             if terms.len()==cap && terms.last_key_value().is_some_and(|(k,_)|k.as_str()<term) {
                 return Ok(false);
             }
@@ -918,6 +1013,7 @@ pub(crate) fn check(db:&Connection)->Result<()> {
          OR c.placements!=coalesce(h.placements,0) OR c.reused!=coalesce(h.reused,0)
          OR c.filters!=coalesce((SELECT sum(length(data)) FROM packed_routes WHERE seg=c.seg),0) LIMIT 1")?
          .exists([])?,"incorrect auxiliary index sizes");
+    let has_offsets=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_offsets'")?.exists([])?;
     let mut ids=db.prepare("SELECT id FROM docs ORDER BY id")?;
     let mut live=ids.query([])?;
     let mut previous=0;
@@ -948,10 +1044,13 @@ pub(crate) fn check(db:&Connection)->Result<()> {
                 Ok(true)
             })?;
             ensure!(counts==m.lengths,"missing term positions");
+            let extra:i64=if has_offsets {
+                db.query_row("SELECT coalesce(sum(length(data)),0) FROM packed_offsets WHERE seg=?1",[seg],|r|r.get(0))?
+            } else {0};
             ensure!(db.query_row("SELECT blocks=(SELECT count(*) FROM packed_blocks WHERE seg=?1)
                 AND bytes=(SELECT sum(length(data)) FROM packed_blocks WHERE seg=?1)+
-                          (SELECT length(data) FROM packed_maps WHERE seg=?1)
-                FROM packed_segments WHERE seg=?1",[seg],|r|r.get::<_,bool>(0))?,"segment size mismatch");
+                          (SELECT length(data) FROM packed_maps WHERE seg=?1)+?2
+                FROM packed_segments WHERE seg=?1",params![seg,extra],|r|r.get::<_,bool>(0))?,"segment size mismatch");
         }
         Ok(())
     })?;
@@ -1120,6 +1219,74 @@ mod tests {
         let atom=Atom{terms:vec!["界界".into()],field:None,prefix:true};
         assert_eq!(search(db,&[atom],&Expr::Atom(0),"",&[],10)?.len(),1);
         check(db)
+    }
+
+    #[test]
+    fn overlay_uses_global_statistics_and_loses_holes_on_publication()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut s=Store::open(dir.path(),None)?;
+        let docs=|lo:i64,hi:i64| (lo..hi).map(|id| {
+            let mut item=page(id);
+            item.text.push_str(&" sand".repeat(id as usize%9));
+            if id%5==0 {item.text.push_str(" rare");}
+            item
+        }).collect::<Vec<_>>();
+        s.put_batch(docs(1,641))?;
+        for hi in [128,256,384,512] { assert_eq!(rollover(&s.db,hi,false)?,128); }
+        for id in [5,9,380,512,600] {s.block(&page(id).url)?;}
+        let terms=["daily","rare"].map(|w| Atom{terms:vec![w.into()],field:None,prefix:false});
+        let run=|db:&Connection| -> Result<_> {
+            let tx=db.unchecked_transaction()?;
+            let mut ranks=Vec::new();
+            for expr in [Expr::Or(vec![Expr::Atom(0),Expr::Atom(1)]),
+                         Expr::And(vec![Expr::Atom(0),Expr::Atom(1)])] {
+                let fast=search(&tx,&terms,&expr,"",&[],101)?;
+                let slow=search(&tx,&terms,&Expr::And(vec![expr.clone()]),"",&[],101)?;
+                assert_eq!(fast,slow);
+                let bounded=search_bounded(&tx,&terms,&expr,"",&[],101,10)?;
+                assert_eq!(fast.len(),bounded.len());
+                let boosted=|values:&[(i64,f64)]|{
+                    let mut scores:Vec<_>=values.iter().map(|&(id,score)|
+                        (id,score*(1.0+0.01*(id%21) as f64))).collect();
+                    scores.sort_unstable_by(|a,b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                    scores.truncate(10);
+                    scores
+                };
+                assert_eq!(boosted(&bounded),boosted(&fast));
+                ranks.push(fast);
+            }
+            let phrase=[Atom{terms:vec!["the".into(),"moon".into()],field:None,prefix:false}];
+            ranks.push(search(&tx,&phrase,&Expr::Atom(0),"",&[],800)?);
+            tx.commit()?;
+            Ok(ranks)
+        };
+        let first=run(&s.db)?;
+        assert_eq!(first.last().unwrap().len(),635);
+        assert_eq!(first,run(&s.db)?);
+        s.block(&page(605).url)?;
+        s.put_batch(docs(641,642))?;
+        let after=run(&s.db)?;
+        assert_ne!(first,after);
+        s.pack()?;
+        assert_eq!(after,run(&s.db)?);
+        check(&s.db)
+    }
+
+    #[test]
+    fn reclaim_prefers_retired_payload_over_slot_count()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut s=Store::open(dir.path(),None)?;
+        let mut docs=(1..=200).map(page).collect::<Vec<_>>();
+        docs[100].text.push_str(&" obsolete".repeat(6000));
+        s.put_batch(docs)?;
+        rollover(&s.db,100,false)?;
+        rollover(&s.db,200,false)?;
+        let second:i64=s.db.query_row("SELECT seg FROM packed_segments WHERE hi=200",[],|r|r.get(0))?;
+        for id in 1..=14 {s.block(&page(id).url)?;}
+        s.block(&page(101).url)?;
+        assert_eq!(reclaim_candidate(&s.db,false)?,Some(second));
+        assert!(compact_one(&s.db,false)?);
+        check(&s.db)
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::time::Instant;
 
 struct Gate {
     rate: u32,
+    device: Option<Device>,
+    daily: Option<f64>,
     total: u64,
     outstanding: f64,
     last: Instant,
@@ -15,11 +17,12 @@ struct Gate {
 }
 impl Gate {
     fn new(rate: u32) -> Self {
-        Self { rate, total: 0, outstanding: 0.0, last: Instant::now(), unavailable_since: None }
+        Self { rate, device:None, daily:None, total: 0, outstanding: 0.0, last: Instant::now(), unavailable_since: None }
     }
     fn charge(&mut self, now: Instant, bytes: u64) {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = self.last.max(now);
+        if let Some(d)=&mut self.device { d.sample(now); }
         self.total = self.total.saturating_add(bytes);
         if self.rate != 0 {
             self.outstanding = (self.outstanding - elapsed * self.per_second()).max(0.0)
@@ -41,15 +44,105 @@ impl Gate {
     fn pause(&self) -> bool {
         let retry = self.unavailable_since.is_some_and(|t|
             self.last.saturating_duration_since(t).as_secs() < 3);
-        self.rate > 0 && (retry || self.outstanding > self.per_second() * 60.0)
+        self.rate > 0 && (retry || self.outstanding > self.per_second() * 60.0 ||
+            self.device.as_ref().is_some_and(|d|d.bytes_sec>0.0 && d.debt>d.bytes_sec*60.0))
     }
 }
 
 static TRACKER: OnceLock<Mutex<Gate>> = OnceLock::new();
-pub(crate) fn start(rate: u32) {
-    let gate = TRACKER.get_or_init(|| Mutex::new(Gate::new(rate)));
-    *gate.lock().unwrap() = Gate::new(rate);
+
+/// Optional host-write budget. Linux can also observe a whole block device.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct Endurance {
+    /// Rated drive endurance in decimal TB written.
+    #[arg(long,requires="ssd_target_years")]
+    pub ssd_tbw: Option<f64>,
+    /// Service horizon in years.
+    #[arg(long,requires="ssd_tbw")]
+    pub ssd_target_years: Option<f64>,
+    /// Host TB already consumed before this launch.
+    #[arg(long,requires="ssd_tbw")]
+    pub ssd_written_tb: Option<f64>,
+    /// Optional decimal GB/day target for automatic collection.
+    #[arg(long)]
+    pub ssd_write_budget_gb_day: Option<f64>,
+    /// Linux kernel block device name (e.g. nvme0n1), includes other processes.
+    #[arg(long)]
+    pub ssd_device: Option<String>,
 }
+impl Endurance {
+    fn budget(&self) -> anyhow::Result<Option<f64>> {
+        let mut target=self.ssd_write_budget_gb_day;
+        for n in [self.ssd_tbw,self.ssd_target_years,target].into_iter().flatten() {
+            anyhow::ensure!(n.is_finite() && n>0.0,"positive finite endurance arguments required");
+        }
+        if let (Some(total),Some(years))=(self.ssd_tbw,self.ssd_target_years) {
+            let used=self.ssd_written_tb.unwrap_or(0.0);
+            anyhow::ensure!((0.0..total).contains(&used),"remaining TBW must be positive");
+            let remaining=(total-used)*1000.0/(years*365.25);
+            target=Some(target.map_or(remaining,|v|v.min(remaining)));
+        }
+        if let Some(gb)=target {
+            anyhow::ensure!((0.001..=1_000_000.0).contains(&gb),"SSD target must be 0.001..1000000 GB/day");
+        }
+        Ok(target)
+    }
+}
+
+struct Device {
+    name: String,
+    count: u64,
+    accumulated: u64,
+    sampled: Instant,
+    debt: f64,
+    bytes_sec: f64,
+    available: bool,
+}
+
+fn counter(name:&str) -> Option<u64> {
+    let row=std::fs::read_to_string(format!("/sys/class/block/{name}/stat")).ok()?;
+    row.split_whitespace().nth(6)?.parse::<u64>().ok()?.checked_mul(512)
+}
+
+impl Device {
+    fn sample(&mut self,now:Instant) {
+        let elapsed=now.saturating_duration_since(self.sampled).as_secs_f64();
+        if elapsed<5.0 {return;}
+        self.sampled=now;
+        self.debt=(self.debt-elapsed*self.bytes_sec).max(0.0);
+        if let Some(count)=counter(&self.name) {
+            let new=count.saturating_sub(self.count);
+            self.count=count;
+            self.accumulated=self.accumulated.saturating_add(new);
+            if self.bytes_sec>0.0 { self.debt+=new as f64; }
+            self.available=true;
+        } else {self.available=false;}
+    }
+}
+
+pub(crate) fn configure(config:&Endurance, explicit:u32) -> anyhow::Result<()> {
+    let target=config.budget()?;
+    // A conservative default reserves half the nominal allowance for
+    // checkpoints and unmetered costs. This is a proxy, not a drive cap.
+    let rate=target.map(|gb|(gb*1e9/48.0/1048576.0).floor().max(1.0) as u32);
+    let effective=match rate {Some(limit) if explicit>0=>limit.min(explicit),
+        Some(limit)=>limit,None=>explicit};
+    let device=if let Some(name)=&config.ssd_device {
+        anyhow::ensure!(cfg!(target_os="linux") && !name.is_empty() && name.len()<=128
+            && name.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b)),
+            "use a Linux block device name without /dev/");
+        let count=counter(name).ok_or_else(||anyhow::anyhow!("cannot read block write counter for {name}"))?;
+        Some(Device{name:name.clone(),count,accumulated:0,sampled:Instant::now(),debt:0.0,
+            bytes_sec:target.unwrap_or(0.)*1e9/86400.,available:true})
+    } else {None};
+    let tracker=TRACKER.get_or_init(||Mutex::new(Gate::new(effective)));
+    let mut g=tracker.lock().unwrap();
+    *g=Gate::new(effective);
+    g.device=device;
+    g.daily=target;
+    Ok(())
+}
+
 
 // SQLite reports pages written by this pager since the previous reset.
 // It does not account for checkpoint writes, flash translation or other processes.
@@ -98,12 +191,24 @@ pub(crate) fn report() -> Value {
     let mut gate=tracker.lock().unwrap();
     gate.charge(Instant::now(),0);
     json!({"wal_page_bytes":gate.total,"wal_mib_per_hour":gate.rate,
-        "paused":gate.pause(),"available":gate.unavailable_since.is_none()})
+        "paused":gate.pause(),"available":gate.unavailable_since.is_none(),
+        "target_gb_day":gate.daily, "device":gate.device.as_ref().map(|d|
+            json!({"block":d.name,"available":d.available,"host_bytes_since_start":d.accumulated}))})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn endurance_plan_and_limits() -> anyhow::Result<()> {
+        let mut s=Endurance{ssd_tbw:Some(1200.0),ssd_target_years:Some(10.0),..Default::default()};
+        assert_eq!(s.budget()?.unwrap().floor() as u32,328);
+        s.ssd_write_budget_gb_day=Some(100.);
+        assert_eq!(s.budget()?, Some(100.));
+        s.ssd_written_tb=Some(1200.);
+        assert!(s.budget().is_err());
+        Ok(())
+    }
     #[test]
     fn short_burst_and_long_idle_do_not_borrow_future_hours() {
         let mut gate = Gate::new(60);

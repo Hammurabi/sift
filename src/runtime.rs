@@ -54,6 +54,20 @@ pub struct Config {
     /// Keep live fetching off during this run. Preserve the frontier.
     #[arg(long)]
     pub no_crawl:bool,
+    /// Import website seeds once. Repeat for multiple UTF-8 files.
+    #[arg(long="seed-list",visible_alias="seed-websites",value_name="FILE")]
+    pub seed_lists:Vec<std::path::PathBuf>,
+    /// Explicitly register bundled websites, including in --no-seed mode.
+    #[arg(long,conflicts_with="no_starter_sites")]
+    pub starter_sites:bool,
+    /// Omit bundled websites when starting an empty collection.
+    #[arg(long)]
+    pub no_starter_sites:bool,
+    /// Build packed batches directly for automatic WET transfers.
+    #[arg(long)]
+    pub direct_pack:bool,
+    #[command(flatten)]
+    pub endurance:crate::wear::Endurance,
     /// Explicit public URL to add to the live frontier. Repeatable.
     #[arg(long="start-url")]
     pub start_urls:Vec<String>,
@@ -148,6 +162,7 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
     // must also age out old samples, including when waiting for revisits.
     let mut samples=std::collections::VecDeque::from([(Instant::now(),0_u64,0_u64)]);
     let mut due_check=Instant::now();
+    let mut next_seed=Instant::now();
     while !halt.load(Ordering::Relaxed) {
         crate::wear::collect(&store.db);
         if store.pressured().unwrap_or(true) {
@@ -164,6 +179,12 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
         if paused && !session.has_in_flight() {
             tick(&halt,500);
             continue;
+        }
+        if !paused && Instant::now()>=next_seed {
+            next_seed=Instant::now()+Duration::from_secs(3);
+            if let Err(e)=crate::seeds::resume(&mut store.db,cfg.max_queue) {
+                eprintln!("Website seeds deferred: {e:#}");
+            }
         }
         let delay=match session.step(&mut store,&cfg) {
             Ok(out)=>{
@@ -288,6 +309,7 @@ fn heartbeat(lease:&mut Heartbeat,db:&Connection,started:i64,running:bool,
     let info=json!({
         "running":running, "started_at":started,
         "write_pacing":crate::wear::report(), "memory":crate::memory::report(),
+        "site_seeds":crate::seeds::stats(db)?,
         "bootstrap":bootstrap::summary(db,&boot.lock().unwrap(),workers)?,
         "crawl":view.lock().unwrap().clone(),
         "last_rank":ranked,"last_maintain":maintained
@@ -301,16 +323,26 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
     let _owner=acquire(dir)?;
     let s=Store::open(dir,budget)?;
-    crate::wear::start(cfg.wal_mib_per_hour);
+    crate::wear::configure(&cfg.endurance,cfg.wal_mib_per_hour)?;
     let root=s.dir.clone();
-    let crawl_cfg=crawl::Crawl {
-        urls:cfg.start_urls.clone(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,
+    let mut crawl_cfg=crawl::Crawl {
+        urls:Vec::new(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,
         delay_ms:cfg.delay_ms,user_agent:cfg.user_agent.clone(),max_queue:cfg.max_queue,
         refresh_hours:cfg.refresh_hours,max_depth:cfg.max_depth,
         render_socket:cfg.render_socket.clone(),render_workers:cfg.render_workers,
     };
     let mut writer=Store::open(&root,None)?;
     let session=crawl::Session::new(&mut writer,&crawl_cfg)?;
+    // Never unexpectedly expand a site-specific, archived or resumed collection.
+    let starter = cfg.starter_sites || (!cfg.no_starter_sites && !cfg.no_seed && !cfg.no_crawl
+        && cfg.seed_source!=Source::Wet && cfg.start_urls.is_empty() && cfg.seed_lists.is_empty()
+        && !s.db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='service'
+            UNION ALL SELECT 1 FROM site_seeds UNION ALL SELECT 1 FROM docs
+            UNION ALL SELECT 1 FROM skim_queue LIMIT 1")?.exists([])?);
+    if starter || !cfg.seed_lists.is_empty() || !cfg.start_urls.is_empty() {
+        crate::seeds::install(&mut writer.db,&cfg.seed_lists,starter,&cfg.start_urls,cfg.max_queue)?;
+    }
+    crawl_cfg.urls=cfg.start_urls.clone();
     let maintenance=Store::open(&root,None)?;
     let http=server::listen_with_access(&root,cfg.bind,cfg.search_workers,cfg.access)?;
     s.db.execute_batch("CREATE TABLE IF NOT EXISTS service(
@@ -335,8 +367,9 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     if !cfg.no_seed {
         let (state,stop,dir)=(boot.clone(),halt.clone(),root.clone());
         let (workers,cap)=(cfg.seed_workers,cfg.max_queue);
+        let direct=cfg.direct_pack;
         tasks.push(thread::spawn(move || {
-            if let Err(e)=bootstrap::run(dir,workers,cap,state.clone(),stop) {
+            if let Err(e)=bootstrap::run(dir,workers,cap,state.clone(),stop,direct) {
                 eprintln!("Archive coordinator stopped: {e:#}");
                 let mut p=state.lock().unwrap();
                 p.active=0;
