@@ -1,8 +1,10 @@
 # SIFT 0.19a experimental compression
 
+This page records an earlier projection. See [rolling snapshots](snapshot19.md) for the latest results.
+
 **Hold this candidate off main.** The experiment loses search coverage. The default `--balanced` writer still keeps the searchable text used by 0.18a. The experiment requires a fresh directory and explicit opt-in. The benchmark includes all the bytes of that directory.
 
-[Measured source](https://github.com/Hammurabi/sift/commit/a437ed2ecb97d74c0e2286ef5f073f3fece4b1b6) · [Paired web run](https://github.com/Hammurabi/sift/actions/runs/49628011602) · [Raw results](measurements-0.19a.json) · [Harness](../benchmarks/evaluate19.py)
+[Measured source](https://github.com/Hammurabi/sift/commit/a437ed2ecb97d74c0e2286ef5f073f3fece4b1b6) · [Paired web run](https://github.com/Hammurabi/sift/actions/runs/49628011602) · [Raw results](measurements-0.19a.json) · [Historical harness](https://github.com/Hammurabi/sift/blob/a437ed2ecb97d74c0e2286ef5f073f3fece4b1b6/benchmarks/evaluate19.py)
 
 ## What one page costs
 

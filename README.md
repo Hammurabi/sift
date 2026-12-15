@@ -23,11 +23,19 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
-## 0.19a compression experiment
+## 0.19a rolling snapshot experiment
 
-**Unreleased. Keep using standard `--balanced` for full coverage.** On the same 20,955 Common Crawl pages, the opt-in projection used **975.46 total B/page** after publication and reached 983.57 B/page in the largest live update sample. The initial import needed 3,651.51 B/page before publication.
+**Unreleased.** The opt-in writer used **784.06 total B/page** after publication on the same 20,955 Common Crawl pages. Measured peaks reached 843.05 B/page during initial publication, 792.60 during recrawl and withdrawal, and **930.38 B/page** during a live range replacement. The 0.16 Atlas Balanced standalone file used 827.84 B/page.
 
-It reproduced 105 of 106 ordinary rankings and 71 of 106 evidence-only rankings. On a separate sample it shared 146 of 224 term hits and 4 of 28 phrase hits with 0.18a. The projected format discards source text and does not meet the release criteria. [Measurements, methods and limitations](docs/release19.md) · [Raw results](docs/measurements-0.19a.json)
+![Storage at publication and during live updates](docs/snapshot19.svg)
+
+| Ordinary lists | Strict lists | Term hits | Phrase hits vs 0.18a | Phrase hits vs positional |
+|---:|---:|---:|---:|---:|
+| 106/106 | 106/106 | 224/224 | 24/28 | 28/28 |
+
+One phrase has incompatible reference rankings. Only six of the two top tens overlap. The original 0.18a test remains in force. The new reader improved throughput by 44.8% on this paired run. Its p99 latency, peak import memory and publication times regressed. Use standard `--balanced` when you need the retained source.
+
+[Results and reproduction](docs/snapshot19.md) · [Web data](docs/snapshot-0.19a.json) · [Rolling update data](docs/snapshot-soak-0.19a.json) · [Earlier experiment](docs/release19.md)
 
 ## Continuous Balanced search
 
