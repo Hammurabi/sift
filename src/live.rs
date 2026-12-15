@@ -907,6 +907,9 @@ impl Reader {
     pub(crate) fn follow(s:&Store)->Result<Option<Self>> {
         if !atlas_feed::enabled(&s.db)? {return Ok(None);}
         let reader=Self::default();
+        // A recovery listener must not advertise a usable snapshot until it
+        // has decoded the manifest and withdrawal masks within its allowance.
+        if crate::volume::read_only() && draft19::enabled(&s.db)? {reader.reload(s)?;}
         let weak=Arc::downgrade(&reader.view);
         let db=Store::reader(&s.dir)?;
         thread::Builder::new().name("atlas-reader".into()).spawn(move|| {

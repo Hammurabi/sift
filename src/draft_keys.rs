@@ -194,8 +194,13 @@ fn load(db:&Connection,slot:u64,urls:bool) -> Result<Vec<Entry>> {
     let mut stmt=db.prepare_cached("SELECT slot,payload FROM draft_keys WHERE slot IN (?,?)")?;
     let mut rows=stmt.query([key,key+PACKED])?;
     let Some(row)=rows.next()? else {return Ok(Vec::new());};
-    let mut data=row.get_ref(1)?.as_blob()?;
-    let list=if row.get::<_,i64>(0)?==key+PACKED {
+    let list=payload(slot,urls,row.get::<_,i64>(0)?==key+PACKED,row.get_ref(1)?.as_blob()?)?;
+    ensure!(rows.next()?.is_none(),"duplicate identity bucket");
+    Ok(list)
+}
+
+fn payload(slot:u64,urls:bool,packed:bool,mut data:&[u8])->Result<Vec<Entry>> {
+    let list=if packed {
         decode(slot,urls,data)?
     } else {
         let mut out=Vec::with_capacity(GROUP as usize);
@@ -210,7 +215,6 @@ fn load(db:&Connection,slot:u64,urls:bool) -> Result<Vec<Entry>> {
         }
         out
     };
-    ensure!(rows.next()?.is_none(),"duplicate identity bucket");
     Ok(list)
 }
 
@@ -330,30 +334,187 @@ pub(crate) fn retire(db:&Connection,url:&str)->Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn verify(db:&Connection,rows:&[Row])->Result<()> {
-    let n=count(db)?;
-    ensure!(n==rows.len() as u64,"snapshot identity count mismatch");
-    let slots=buckets(n);
-    for row in rows {
-        for (urls,e) in [false,true].into_iter().zip(entries(row)) {
-            ensure!(get(db,e.key,urls,slots)?==Some(e),"snapshot ledger mismatch");
+// Keep only the two exact ledger probes per live row. Hash the original
+// URL and all 32 digest bytes before sorting any probes. At 65,536 rows
+// this costs at most 8 MiB on 64-bit targets, independent of corpus size.
+const VERIFY_ROWS:usize=65_536;
+type Probe=(u64,Entry);
+
+pub(crate) struct Verifier<'a> {
+    db:&'a Connection,
+    expected:u64,
+    seen:u64,
+    slots:u64,
+    probes:Vec<Probe>,
+    counted:bool,
+    hash:ring::digest::Context,
+}
+
+fn compare(wanted:&[Probe],actual:&[Entry])->Result<()> {
+    for (_,e) in wanted {
+        ensure!(actual.iter().find(|r|r.key==e.key)==Some(e),"snapshot ledger mismatch");
+    }
+    Ok(())
+}
+
+impl<'a> Verifier<'a> {
+    pub(crate) fn new(db:&'a Connection)->Result<Self> {
+        let expected=count(db)?;
+        Ok(Self{db, expected, seen:0, slots:buckets(expected),
+            probes:Vec::with_capacity(2*expected.min(VERIFY_ROWS as u64) as usize),
+            counted:false, hash:ring::digest::Context::new(&ring::digest::SHA256)})
+    }
+
+    /// The caller checks file ID maps and omits withdrawn rows. Only the
+    /// caller's order, never key order, contributes to the corpus identity.
+    pub(crate) fn push(&mut self,row:&Row)->Result<()> {
+        ensure!(self.seen<self.expected,"snapshot identity count mismatch");
+        ensure!(row.0>0 && row.3>=0,"invalid snapshot identity");
+        self.hash.update(&row.0.to_le_bytes());
+        self.hash.update(row.1.as_bytes());
+        self.hash.update(&[0]);
+        self.hash.update(&row.2);
+        for (lane,e) in entries(row).into_iter().enumerate() {
+            let slot=index(prefix(&e.key),self.slots);
+            self.probes.push((slot*2+lane as u64,e));
         }
+        self.seen+=1;
+        if self.probes.len()==2*VERIFY_ROWS {self.flush()?;}
+        Ok(())
     }
-    let mut totals=[0u64;2];
-    let mut q=db.prepare("SELECT slot FROM draft_keys")?;
-    for slot in q.query_map([],|r|r.get::<_,i64>(0))? {
-        let raw=slot?;
-        let key=u64::try_from(if raw>=PACKED {raw-PACKED} else {raw})?;
-        ensure!(key/2<slots,"unknown identity bucket");
-        totals[(key%2) as usize]+=load(db,key/2,key%2==1)?.len() as u64;
+
+    // One sequential walk validates the population and every payload,
+    // including unknown or stray buckets. Dense windows use this same
+    // walk to compare both lanes. Decode each requested bucket once per
+    // window. The two key spaces are independently ordered by slot.
+    fn walk(&self,wanted:&[Probe])->Result<()> {
+        let mut totals=[0u64;2];
+        let mut cursor=[0usize;2];
+        let mut matched=0;
+        let mut q=self.db.prepare("SELECT slot,payload FROM draft_keys ORDER BY slot")?;
+        let mut rows=q.query([])?;
+        let mut shadow=self.db.prepare("SELECT 1 FROM draft_keys WHERE slot=?")?;
+        while let Some(row)=rows.next()? {
+            let raw:i64=row.get(0)?;
+            let packed=raw>=PACKED;
+            let key=u64::try_from(if packed {raw-PACKED} else {raw})?;
+            let slot=key/2;
+            ensure!(slot<self.slots,"unknown identity bucket");
+            if !self.counted && !packed {
+                ensure!(!shadow.exists([raw+PACKED])?,"duplicate identity bucket");
+            }
+            let at=&mut cursor[usize::from(packed)];
+            while *at<wanted.len() && wanted[*at].0<key {*at+=1;}
+            let start=*at;
+            while *at<wanted.len() && wanted[*at].0==key {*at+=1;}
+            if self.counted && start==*at {continue;}
+            let lane=(key%2) as usize;
+            let list=payload(slot,lane==1,packed,row.get_ref(1)?.as_blob()?)?;
+            totals[lane]+=list.len() as u64;
+            compare(&wanted[start..*at],&list)?;
+            matched+=*at-start;
+        }
+        ensure!(matched==wanted.len(),"missing snapshot identity bucket");
+        ensure!(self.counted || totals==[self.expected,self.expected],"stray snapshot identities");
+        Ok(())
     }
-    ensure!(totals==[n,n],"stray snapshot identities");
+
+    fn flush(&mut self)->Result<()> {
+        self.probes.sort_unstable_by_key(|r|r.0);
+        if self.slots<=2*VERIFY_ROWS as u64 {
+            self.walk(&self.probes)?;
+            self.counted=true;
+        } else {
+            // Beyond the dense crossover, scanning the entire ledger for
+            // every window would become quadratic. Seek only touched slots
+            // in key order and perform one separate census at the end.
+            for group in self.probes.chunk_by(|a,b|a.0==b.0) {
+                let key=group[0].0;
+                let list=load(self.db,key/2,key%2==1)?;
+                compare(group,&list)?;
+            }
+        }
+        self.probes.clear();
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self)->Result<(u64,String)> {
+        ensure!(self.seen==self.expected,"snapshot identity count mismatch");
+        if !self.probes.is_empty() {self.flush()?;}
+        if !self.counted {self.walk(&[])?;}
+        let identity=self.hash.finish().as_ref().iter()
+            .map(|b|format!("{b:02x}")).collect::<String>();
+        Ok((self.seen,identity))
+    }
+}
+
+#[cfg(test)]
+fn verify(db:&Connection,rows:&[Row])->Result<()> {
+    let mut verifier=Verifier::new(db)?;
+    for row in rows {verifier.push(row)?;}
+    verifier.finish()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_identity_is_file_ordered_and_checks_each_window()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db)?;
+        let tx=db.transaction()?;
+        let rows=(1..=97i64).map(|id|(3*id, format!("https://test.example/{id}"),
+            *blake3::hash(&id.to_le_bytes()).as_bytes(),1_700_000_000+id))
+            .collect::<Vec<_>>();
+        insert(&tx,&rows)?;
+        let mut bytes=Vec::new();
+        let mut v=Verifier::new(&tx)?;
+        for shard in rows.chunks(31) {
+            for row in shard {
+                bytes.extend_from_slice(&row.0.to_le_bytes());
+                bytes.extend_from_slice(row.1.as_bytes());
+                bytes.push(0);
+                bytes.extend_from_slice(&row.2);
+                v.push(row)?;
+            }
+            // Exercise the same rollover as a 65,536-document window.
+            v.flush()?;
+        }
+        let expected=ring::digest::digest(&ring::digest::SHA256,&bytes).as_ref().iter()
+            .map(|b|format!("{b:02x}")).collect::<String>();
+        assert_eq!(v.finish()?,(97,expected));
+        assert!(verify(&tx,&rows[..96]).is_err());
+        let mut broken=rows.clone();
+        broken[47].3+=1;
+        let mut v=Verifier::new(&tx)?;
+        for row in &broken[..31] {v.push(row)?;}
+        v.flush()?;
+        for row in &broken[31..] {v.push(row)?;}
+        assert!(v.finish().is_err());
+        broken.clone_from(&rows);
+        broken[83].0+=1;
+        assert!(verify(&tx,&broken).is_err());
+        broken.clone_from(&rows);
+        broken[92].2[0]^=128;
+        assert!(verify(&tx,&broken).is_err());
+        tx.execute("INSERT INTO draft_keys VALUES(?,x'00')",[PACKED+100])?;
+        assert!(verify(&tx,&rows).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn raw_and_packed_shadow_is_invalid_even_when_one_is_empty()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db)?;
+        let tx=db.transaction()?;
+        let rows=[(9,"https://test.example/legacy".to_owned(),[15;32],900)];
+        insert(&tx,&rows)?;
+        tx.execute("INSERT INTO draft_keys VALUES(0,x'')",[])?;
+        assert!(verify(&tx,&rows).is_err());
+        Ok(())
+    }
 
     #[test]
     fn extreme_values_and_truncated_buckets()->Result<()> {

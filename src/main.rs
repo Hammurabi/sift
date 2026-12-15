@@ -394,6 +394,7 @@ fn run() -> Result<Value> {
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
     sift::volume::verify_location(&dir,args.auto.required_mount.as_deref(),args.auto.store_id.as_deref())?;
+    sift::volume::workspace_target(args.auto.swap_workspace);
     sift::volume::configure(args.auto.min_disk_free,args.auto.reader_limit,args.auto.max_wal_bytes);
     ensure!(!args.compact_atlas || matches!(args.action,Some(Action::Atlas{command:sift::atlas16::Command::Refresh})),
             "--compact-atlas requires atlas refresh");
@@ -512,10 +513,7 @@ fn run() -> Result<Value> {
         Action::Unblock { url } => Ok(
             json!({"unblocked":store.db.execute("DELETE FROM blocked WHERE url=?",[canonical_url(&url)?])?>0}),
         ),
-        Action::Check => {
-            store.check()?;
-            sift::live::check_report(&store)
-        }
+        Action::Check => store.check_with_report(),
         Action::Champions { source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes } =>
             sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes),
         Action::Pack => store.pack(),

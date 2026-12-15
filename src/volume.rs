@@ -46,6 +46,7 @@ pub fn configure(floor:u64,reader:u64,wal:u64) {
     WAL_CEILING.store(wal,Relaxed);
 }
 pub(crate) fn reader_limit()->u64 { READER.load(Relaxed) }
+pub(crate) fn read_only()->bool {READ_ONLY.load(Relaxed)}
 pub(crate) fn mark_read_only(){ READ_ONLY.store(true,Relaxed); }
 pub(crate) fn throttled()->bool {THROTTLED.load(Relaxed)}
 pub(crate) fn set_throttled(on:bool){THROTTLED.store(on,Relaxed)}
@@ -188,6 +189,8 @@ pub(crate) fn report(dir:&Path)->Value{
     let space=available(dir).ok();
     json!({"available_bytes":space.map(|s|s.bytes),"available_inodes":space.and_then(|s|s.inodes),
         "minimum_free_bytes":floor(),"recovery_bytes":reserve_bytes(dir).ok(),
+        "workspace_bytes":spare_size(dir).ok(),"decoded_segment_limit":reader_limit(),
+        "decoded_segment_bytes":HELD.load(Relaxed),
         "wal_bytes":wal(dir).ok(),"wal_pause_bytes":WAL_CEILING.load(Relaxed),
         "read_only":READ_ONLY.load(Relaxed),"throttled":throttled()})
 }
@@ -263,4 +266,73 @@ impl Grant {
 }
 impl Drop for Grant{
     fn drop(&mut self){HELD.fetch_sub(self.0,Relaxed);}
+}
+
+// A single empty, preallocated extent can become the next staged file. We
+// never reopen a retired snapshot for writing: an older reader may still
+// have the inode open. Replenishment happens only after retirement.
+const SPARE:&str=".sift-next-21";
+const HEADER:&[u8]=b"SIFT-WORKSPACE-21\0";
+static TARGET:AtomicU64=AtomicU64::new(0);
+pub fn workspace_target(n:u64) { TARGET.store(n,Relaxed); }
+pub(crate) fn spare_size(dir:&Path)->Result<u64>{
+    let path=dir.join(SPARE);
+    match path.symlink_metadata(){
+        Ok(meta)=>{
+            ensure!(meta.is_file(),"invalid workspace file");
+            #[cfg(unix)] {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(meta.nlink()==1,"unexpected workspace link");
+            }
+            Ok(meta.len())
+        },
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(0),
+        Err(e)=>Err(e.into()),
+    }
+}
+
+pub(crate) fn refill(s:&Store)->Result<u64>{
+    let n=TARGET.load(Relaxed);
+    if n==0 || !crate::draft19::dynamic(&s.db)? {return Ok(0);}
+    ensure!(n>=4096 && n<=s.budget/4,"workspace must be 4 KiB to one quarter of budget");
+    let tx=rusqlite::Transaction::new_unchecked(&s.db,rusqlite::TransactionBehavior::Immediate)?;
+    if spare_size(&s.dir)?>0 {return Ok(0);}
+    if n>crate::draft19::dynamic_room(&tx,&s.dir,s.budget)? {return Ok(0);}
+    let path=s.dir.join(SPARE);
+    let mut f=File::create_new(&path)?;
+    let result=(||->Result<()>{
+        f.write_all(HEADER)?;
+        allocate(&f,n)?;
+        if f.metadata()?.len()!=n {io::copy(&mut io::repeat(0).take(n-HEADER.len() as u64),&mut f)?;}
+        f.sync_all()?;
+        #[cfg(unix)]
+        File::open(&s.dir)?.sync_all()?;
+        Ok(())
+    })();
+    drop(f);
+    if result.is_err(){let _=fs::remove_file(path);}
+    result?;
+    Ok(n)
+}
+
+// The reservation for the full encoded size is durable before moving the
+// workspace. A crash before or after rename leaves a conservative charge.
+pub(crate) fn stage(dir:&Path,out:&Path,n:u64)->Result<File>{
+    let available=spare_size(dir)?;
+    require(dir,n.saturating_sub(available))?;
+    let f=if available>0 {
+        let path=dir.join(SPARE);
+        let mut h=[0u8;HEADER.len()];
+        File::open(&path)?.read_exact(&mut h)?;
+        ensure!(h==HEADER,"unrecognized workspace file");
+        ensure!(out.symlink_metadata().is_err_and(|e|e.kind()==io::ErrorKind::NotFound),"stage already exists");
+        fs::rename(&path,out)?;
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
+        let f=fs::OpenOptions::new().write(true).open(out)?;
+        if available>n {f.set_len(n)?;}
+        f
+    } else {File::create_new(out)?};
+    if available<n {allocate(&f,n)?;}
+    Ok(f)
 }

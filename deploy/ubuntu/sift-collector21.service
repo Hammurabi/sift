@@ -1,0 +1,53 @@
+[Unit]
+Description=SIFT 0.21a crawler and rolling snapshot publisher
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=@MOUNT@ @ROOT@
+ConditionPathIsMountPoint=@MOUNT@
+ConditionFileNotEmpty=@ROOT@/live/sift.sqlite3
+ConditionFileNotEmpty=@ROOT@/live/sift.id
+
+[Service]
+Type=exec
+User=sift
+Group=sift
+UMask=0077
+Slice=sift.slice
+MemoryAccounting=yes
+MemoryHigh=14G
+MemoryMax=16G
+MemorySwapMax=0
+OOMPolicy=kill
+CPUWeight=60
+IOWeight=60
+WorkingDirectory=@ROOT@
+Environment=TMPDIR=@ROOT@/tmp SQLITE_TMPDIR=@ROOT@/tmp
+ExecStartPre=/usr/bin/mountpoint -q @MOUNT@
+ExecStartPre=:/usr/bin/bash -ec 'test "$(stat -Lc %%d @MOUNT@)" = "$(stat -Lc %%d @ROOT@/tmp)"'
+# Keep the existing collection budget. Workers inherit this service's cgroup.
+ExecStart=/opt/sift/bin/sift --dir @ROOT@/live --required-mount @MOUNT@ --store-id @STORE_ID@ \
+    --balanced --snapshot-swap --collector-only --ram-mib 10240 \
+    --snapshot-interval 1h --snapshot-workers 2 --seed-workers 2 --crawl-workers 16 \
+    --min-disk-free 8GiB --recovery-reserve 256MiB --max-wal-bytes 1GiB
+ExecStop=:/usr/bin/bash -ec 'test -n "$MAINPID" || exit 0; /opt/sift/bin/sift --dir @ROOT@/live --required-mount @MOUNT@ --store-id @STORE_ID@ stop; while kill -0 "$MAINPID" 2>/dev/null; do sleep 1; done'
+TimeoutStopSec=60s
+Restart=on-failure
+RestartSec=60s
+
+ProtectSystem=strict
+ReadWritePaths=@ROOT@/live @ROOT@/tmp
+ReadOnlyPaths=@ROOT@/live/sift.id
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

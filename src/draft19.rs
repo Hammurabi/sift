@@ -91,11 +91,21 @@ fn atlas_charge(dir:&Path,active:u64,staged:u64)->Result<u64> {
 }
 
 pub(crate) fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
+    headroom(db,dir,size,0)
+}
+
+fn publication_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
+    headroom(db,dir,size,crate::volume::spare_size(dir)?)
+}
+
+fn headroom(db:&Connection,dir:&Path,size:u64,reusable:u64)->Result<u64> {
     let sql=sql_peak(db,dir)?;
     let atlas=atlas_charge(dir,atlas_feed::published_bytes(db)?,reserved(db)?)?;
     let growth=sql.saturating_sub(store::file_bytes(dir)?);
     let physical=crate::volume::room(dir)?.saturating_sub(growth);
-    Ok(size.saturating_sub(atlas).saturating_sub(sql).min(physical))
+    if physical==0 {return Ok(0);}
+    Ok(size.saturating_sub(atlas).saturating_sub(sql.saturating_sub(reusable))
+        .min(physical.saturating_add(reusable)))
 }
 
 // The in-memory bootstrap uses the separately bounded RAM pager and does
@@ -147,7 +157,7 @@ fn reserve(writer:&mut Store,bytes:u64)->Result<()> {
     let size=budget(&tx)?;
     ensure!(size==writer.budget,"storage budget changed during draft compilation");
     if dynamic(&tx)? {
-        ensure!(bytes<=dynamic_room(&tx,dir,size)?,"insufficient shared draft workspace");
+        ensure!(bytes<=publication_room(&tx,dir,size)?,"insufficient shared draft workspace");
     } else {
         ensure!(store::file_bytes(dir)?.saturating_add(bytes)<=workspace(size/2),
             "insufficient draft workspace");
@@ -173,10 +183,9 @@ pub(crate) fn status(db:&Connection)->Result<Value> {
 }
 
 type Runs=Vec<(String,Vec<i64>)>;
-pub(crate) fn files(db:&Connection)->Result<Runs> {
+fn each_file(db:&Connection,mut visit:impl FnMut(String,Vec<i64>)->Result<()>)->Result<()> {
     let mut stmt=db.prepare("SELECT first_id,file,ids FROM draft_files ORDER BY first_id")?;
     let mut rows=stmt.query([])?;
-    let mut result=Vec::new();
     let mut last=0;
     while let Some(row)=rows.next()? {
         let first:i64=row.get(0)?;
@@ -193,8 +202,13 @@ pub(crate) fn files(db:&Connection)->Result<Runs> {
             last=id;
         }
         ensure!(ids[0]==first,"incorrect first snapshot id");
-        result.push((name,ids));
+        visit(name,ids)?;
     }
+    Ok(())
+}
+pub(crate) fn files(db:&Connection)->Result<Runs> {
+    let mut result=Vec::new();
+    each_file(db,|name,ids|{result.push((name,ids));Ok(())})?;
     Ok(result)
 }
 fn withdrawn(db:&Connection)->Result<BTreeSet<i64>> {
@@ -221,36 +235,37 @@ fn validate_file(root:&Path,path:&str,bytes:u64,tag:Option<&str>)->Result<()> {
     Ok(())
 }
 pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
+    let _guard=if db.is_autocommit(){Some(db.unchecked_transaction()?)}else{None};
     let root=dir.join(ROOT);
-    let runs=files(db)?;
-    let dead=withdrawn(db)?;
-    let mut rows=Vec::new();
-    let mut total=0;
-    for (name,ids) in &runs {
-        let (bytes,tag)=metadata(db,name)?;
-        validate_file(&root,name,bytes,Some(&tag))?;
-        total+=bytes;
-        rows.extend(atlas16::draft_identity(&root.join(name),ids)?.into_iter().filter(|r|!dead.contains(&r.0)));
-    }
+    let mut invalidations=db.prepare("SELECT id FROM draft_dead ORDER BY id")?;
+    let mut withdrawn=invalidations.query_map([],|row|row.get::<_,i64>(0))?;
+    let mut next=withdrawn.next().transpose()?;
+    let mut verifier=draft_keys::Verifier::new(db)?;
+    let (mut total,mut count)=(0u64,0usize);
+    each_file(db,|name,ids| {
+        let (bytes,tag)=metadata(db,&name)?;
+        validate_file(&root,&name,bytes,Some(&tag))?;
+        total=total.checked_add(bytes).context("oversized snapshot")?;
+        count+=1;
+        for row in atlas16::draft_identity(&root.join(name),&ids)? {
+            ensure!(next.is_none_or(|id|id>=row.0),"stray snapshot withdrawal");
+            if next==Some(row.0) {next=withdrawn.next().transpose()?;}
+            else {verifier.push(&row)?;}
+        }
+        Ok(())
+    })?;
+    ensure!(next.is_none(),"unmatched snapshot withdrawal");
     ensure!(total==atlas_feed::published_bytes(db)?,"wrong published snapshot size");
-    draft_keys::verify(db,&rows)?;
-    let mut hash=ring::digest::Context::new(&ring::digest::SHA256);
-    for (id,url,digest,_) in &rows {
-        hash.update(&id.to_le_bytes());
-        hash.update(url.as_bytes());
-        hash.update(&[0]);
-        hash.update(digest);
-    }
-    let identity=hash.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let (documents,identity)=verifier.finish()?;
     let (active_cap,draft_cap,elastic)=slots(db)?;
-    Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":rows.len(),
-        "draft_files":runs.len(),"dynamic_budget":elastic,"active_slot_bytes":active_cap,"draft_slot_bytes":draft_cap,
+    Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":documents,
+        "draft_files":count,"dynamic_budget":elastic,"active_slot_bytes":active_cap,"draft_slot_bytes":draft_cap,
         "rolling":rolling(db)?}))
 }
 
 // Combine contiguous runs only. A sparse replacement has a new id at the
 // tail, so old readers can always mask stale versions without renumbering.
-fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range<usize> {
+fn group(runs:&[(String,Vec<i64>)],dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range<usize> {
     let limit=if rolling {ROLLING_LIMIT} else {LIMIT};
     // Defer rewriting a large base until the tail carries comparable
     // weight or enough old rows are reclaimable.
@@ -286,6 +301,46 @@ fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range
     }
     0..0
 }
+// A live range's retired bytes cannot be spent before its replacement
+// commits. Rank eligible ranges using a linear estimate for the still-live
+// portion. Prefer feasible work and maximize reclaimed bytes per scratch
+// byte without floating point. The actual encoding is still hard-checked.
+fn choose(db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool,
+          allowance:u64)->Result<std::ops::Range<usize>> {
+    let first=group(runs,dead,tail,rolling);
+    if !rolling || !dynamic(db)? || first.is_empty() || dead.is_empty() {return Ok(first);}
+    let mut best=first.clone();
+    let mut score:Option<(bool,u64,u64)>=None;
+    let mut start=first.start;
+    for _ in 0..64 {
+        let rel=group(&runs[start..],dead,tail,true);
+        if rel.is_empty() {break;}
+        let candidate=start+rel.start..start+rel.end;
+        start=candidate.end;
+        let (mut size,mut gain)=(0u64,0u64);
+        for (name,ids) in &runs[candidate.clone()] {
+            let bytes=metadata(db,name)?.0;
+            let lost=dead.range(ids[0]..=ids[ids.len()-1])
+                .filter(|id|ids.binary_search(id).is_ok()).count() as u128;
+            size=size.saturating_add(bytes);
+            gain=gain.saturating_add((u128::from(bytes)*lost/ids.len() as u128) as u64);
+        }
+        let cost=size.saturating_sub(gain);
+        let fits=cost<=allowance;
+        let better=match score {
+            None=>true,
+            Some((prior,benefit,scratch)) if fits==prior=>{
+                let x=u128::from(gain)*(u128::from(scratch)+1);
+                let y=u128::from(benefit)*(u128::from(cost)+1);
+                x>y || (x==y && cost<scratch)
+            }
+            Some(_)=>fits,
+        };
+        if better {best=candidate;score=Some((fits,gain,cost));}
+    }
+    Ok(best)
+}
+
 pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Value> {
     let mut s=Store::publisher(dir)?;
     let tx=s.db.unchecked_transaction()?;
@@ -335,7 +390,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let runs=files(&tx)?;
         let dead=withdrawn(&tx)?;
         let mut parts=Vec::new();
-        for (name,ids) in &runs[group(&runs,&dead,bucket==-3,rolling)] {
+        for (name,ids) in &runs[choose(&tx,&runs,&dead,bucket==-3,rolling,allowance)?] {
             let (bytes,tag)=metadata(&tx,name)?;
             validate_file(&dir.join(ROOT),name,bytes,Some(&tag))?;
             parts.push((dir.join(ROOT).join(name),ids.clone()));
@@ -353,9 +408,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let path=stage.join("0000");
         fs::create_dir(&path)?;
         reserve(&mut s,bytes)?;
-        let mut out=File::create_new(path.join("atlas.sft"))?;
-        crate::volume::require(dir,bytes)?;
-        crate::volume::allocate(&out,bytes)?;
+        let mut out=crate::volume::stage(dir,&path.join("atlas.sft"),bytes)?;
         out.write_all(&data)?;
         out.sync_all()?;
         sync_dir(&path)?;
@@ -458,6 +511,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             && db.prepare("SELECT 1 FROM draft_dead LIMIT 1")?.exists([])? {
             append=false;
         }
+        let room=if elastic {publication_room(db,&s.dir,size)?} else {u64::MAX};
         let mut replacing=Vec::new();
         let mut freed=0;
         let epoch:i64=db.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
@@ -471,7 +525,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
                 db.prepare("SELECT 1 FROM docs WHERE id>? LIMIT 1")?.exists([high])?)) {break;}
             let runs=files(db)?;
             if compact || pressure || (maintenance && runs.len()>=10) {
-                for (name,_) in &runs[group(&runs,&withdrawn(db)?,tail,rolling)] {
+                for (name,_) in &runs[choose(db,&runs,&withdrawn(db)?,tail,rolling,room)?] {
                     freed+=metadata(db,name)?.0;
                     replacing.push(name.clone());
                 }
@@ -483,7 +537,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         if append {db.execute("DELETE FROM atlas_touches",[])?;}
         // Old ranges remain on disk until the new transaction commits.
         // Never credit their eventual deletion towards this reservation.
-        let allowance=if elastic {dynamic_room(db,&s.dir,size)?} else {
+        let allowance=if elastic {room} else {
             cap.saturating_sub(active.saturating_sub(freed))
                 .min(workspace(cap).saturating_sub(store::file_bytes(&s.dir)?))
         };
@@ -579,6 +633,16 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1",[])?;
     }
     tx.commit()?;
+    if elastic {
+        // This is an optional cache of blank extents. Failure after a
+        // successful commit must never cause an acknowledged edit to retry.
+        match crate::volume::refill(s) {
+            Ok(0)=>{},
+            Ok(_)=>publication_peak_bytes=publication_peak_bytes.max(
+                atlas_feed::published_bytes(db)?.saturating_add(store::file_bytes(&s.dir)?)),
+            Err(e)=>eprintln!("Workspace refill deferred: {e:#}"),
+        }
+    }
     let started=slot.starts-starts;
     let n:i64=db.query_row("SELECT count(*) FROM draft_files",[],|r|r.get(0))?;
     Ok(json!({"publication_peak_bytes":publication_peak_bytes,"max_snapshot_overlap_bytes":max_snapshot_overlap_bytes,

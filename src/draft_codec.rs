@@ -280,6 +280,21 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
         } else {joined.push((a,b));}
     }
     if joined.len()>128 {return (text,Vec::new());}
+    // Clip only at source boundaries. A quotation can start inside the
+    // display and extend past its end. Fold that exact interval into the
+    // display once. This recovers adjacency across the cut without ever
+    // joining bytes across a gap. Do this while the verified body is
+    // available so old readers and snapshots retain the same excerpts.
+    let mut prefix=prefix;
+    if let Some(&(a,b))=joined.first() {
+        if a<prefix.len() && b>prefix.len() {
+            prefix=&text[..b];
+            // The passage verifier treats the last token at the 1,536
+            // byte boundary as potentially clipped. Preserve the explicit
+            // quotation for that case to retain the literal proof.
+            if b<1533 {joined.remove(0);}
+        }
+    }
     (prefix,joined.into_iter().map(|(a,b)|(a,text[a..b].to_owned())).collect())
 }
 
@@ -479,6 +494,18 @@ mod tests {
                 assert_eq!(cut(body,at,&terms),cut(body,at,&repeated));
             }
         }
+    }
+
+    #[test]
+    fn new_capture_extends_only_a_verified_overlapping_quote() {
+        let body="café north shore through the old harbor";
+        let cap="café north ".len();
+        let (lead,quotes)=cut(body,cap,&["north shore","harbor"]);
+        assert_eq!(lead,"café north shore");
+        assert_eq!(quotes,vec![(body.find("harbor").unwrap(),"harbor".to_owned())]);
+        let (lead,quotes)=cut(body,cap,&["harbor"]);
+        assert_eq!(lead,"café north ");
+        assert_eq!(&body[quotes[0].0..],quotes[0].1.as_str());
     }
 
     #[test]

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define NEXT(fn) ((__typeof__(&fn))dlsym(RTLD_NEXT, #fn))
@@ -40,11 +41,15 @@ static unsigned shift(void) {
     return val ? (unsigned)strtoul(val, NULL, 10) : 0;
 }
 
-static int fault(int code) {
+static void record(void) {
     const char *proof = getenv("FAULT21_PROOF");
     int out = proof ? open(proof, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC) : -1;
     if (out < 0 || syscall(SYS_write, out, "!", 1) != 1) _exit(119);
     close(out);
+}
+
+static int fault(int code) {
+    record();
     if (!code) raise(SIGKILL);
     errno = code;
     return -1;
@@ -99,5 +104,27 @@ int unlink(const char *path) {
     /* A replacement has committed and retirement has removed the payload.
        Interrupt before the supervisor can give the workspace back. */
     if (!result && selected(path, "/.sift-stage", "retire-kill")) return fault(0);
+    return result;
+}
+
+static int volume(const char *path, const char *mode) {
+    const char *root = getenv("FAULT21_STORE");
+    const char *test = getenv("FAULT21_MODE");
+    if (!root || !test || strcmp(path, root) || strcmp(mode, test)) return 0;
+    record();
+    return 1;
+}
+
+int statvfs(const char *path, struct statvfs *out) {
+    int result = NEXT(statvfs)(path, out);
+    if (!result && volume(path, "blocks")) out->f_bavail = 0;
+    if (!result && volume(path, "inodes")) out->f_favail = 0;
+    return result;
+}
+
+int statvfs64(const char *path, struct statvfs64 *out) {
+    int result = NEXT(statvfs64)(path, out);
+    if (!result && volume(path, "blocks")) out->f_bavail = 0;
+    if (!result && volume(path, "inodes")) out->f_favail = 0;
     return result;
 }

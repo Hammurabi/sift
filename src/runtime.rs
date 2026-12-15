@@ -121,6 +121,9 @@ pub struct Config {
     /// Preallocate a recovery file on automatic startup. Counts toward --max-storage.
     #[arg(long,value_parser=storage_bytes,default_value="0")]
     pub recovery_reserve:u64,
+    /// Replenish an empty rotating workspace after publication. Charged to the same budget.
+    #[arg(long,value_parser=storage_bytes,default_value="0")]
+    pub swap_workspace:u64,
     /// Pause automatic writes and attempt a checkpoint at this WAL size. Zero disables.
     #[arg(long,value_parser=storage_bytes,default_value="0")]
     pub max_wal_bytes:u64,

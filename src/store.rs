@@ -210,7 +210,7 @@ pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?).saturating_add(crate::volume::reserve_bytes(dir)?))
+    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?).saturating_add(crate::volume::reserve_bytes(dir)?).saturating_add(crate::volume::spare_size(dir)?))
 }
 
 pub(crate) fn occupied(db: &Connection, dir: &Path) -> Result<u64> {
@@ -860,6 +860,10 @@ impl Store {
     }
 
     pub fn check(&self) -> Result<()> {
+        self.check_with_report().map(|_|())
+    }
+
+    pub fn check_with_report(&self) -> Result<Value> {
         let msg: String = self
             .db
             .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
@@ -883,7 +887,12 @@ impl Store {
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
         crate::atlas_feed::check(&tx)?;
-        crate::live::check(&tx,&self.dir)?;
+        let report=if crate::draft19::enabled(&tx)? {
+            crate::draft19::check(&tx,&self.dir)?
+        } else {
+            crate::live::check(&tx,&self.dir)?;
+            json!({"integrity":"ok"})
+        };
         density::check(&tx)?;
         crate::vector::check(&tx)?;
         crate::ranking::check(&tx)?;
@@ -903,7 +912,7 @@ impl Store {
             display.verify(&tx)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(report)
     }
 
     pub fn pack(&self) -> Result<Value> {

@@ -144,20 +144,79 @@ class Fixture:
         require(self.call(store, "stats")["queue"] == 0, "partial queue commit")
         require(self.identity(store, 2) == self.after, "budget refusal changed published data")
 
-    def restart(self):
-        store = self.root / "restart"
+    def location(self):
+        store = self.root / "absent"
+        task = subprocess.run([*self.cli(store), "--required-mount", self.root / "missing", "init"],
+                              env=self.env, capture_output=True, timeout=10)
+        require(task.returncode > 0 and not store.exists() and b"mount" in task.stderr,
+                "initialized on a missing mount")
+        store.mkdir()
+        (store / "sift.id").write_text("different")
+        task = subprocess.run([*self.cli(store), "--store-id", "expected", "init"],
+                              env=self.env, capture_output=True, timeout=10)
+        require(task.returncode > 0 and b"identity" in task.stderr and not (store / "sift.sqlite3").exists(),
+                "initialized on the wrong volume")
+
+    def corrupt(self):
+        store = self.root / "corrupt"
         shutil.copytree(self.final, store)
-        env, proof = self.inject(store, "wal")
+        shard = next(store.rglob("atlas.sft"))
+        with shard.open("r+b") as output:
+            output.seek(-1, os.SEEK_END)
+            value = output.read(1)[0]
+            output.seek(-1, os.SEEK_END)
+            output.write(bytes([value ^ 1]))
+        env, proof = self.inject(store, "blocks")
+        task = subprocess.run([*self.cli(store), "--no-crawl", "--no-seed",
+                               "--bind", f"127.0.0.1:{free_port()}"], env=env,
+                              capture_output=True, timeout=10)
+        require(proof.stat().st_size and task.returncode > 0 and b"panicked" not in task.stderr
+                and b"Verifying read-only" in task.stderr, ("damaged store fallback", task.stderr))
+
+    def provision(self, store):
+        # Keep child output separate from the machine-readable test report.
+        address = ("127.0.0.1", free_port())
+        command = [*self.cli(store), "--no-crawl", "--no-seed", "--recovery-reserve", "64KiB",
+                   "--bind", "%s:%s" % address]
+        proc = subprocess.Popen(command, env=self.env, stdout=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10
+            while proc.poll() is None and time.monotonic() < deadline:
+                client = http.client.HTTPConnection(*address, timeout=2)
+                try:
+                    client.request("GET", "/api/stats")
+                    volume = json.loads(client.getresponse().read())["volume"]
+                except ConnectionRefusedError:
+                    time.sleep(.05)
+                    continue
+                finally:
+                    client.close()
+                require(volume["recovery_bytes"] == 65536, "missing recovery reserve")
+                require(self.call(store, "stop")["stop_requested"], "stop refused")
+                require(proc.wait(timeout=15) == 0, "unclean reserve shutdown")
+                return
+            raise AssertionError(("reserve provisioning failed", proc.poll()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+
+    def restart(self, mode):
+        store = self.root / ("restart-" + mode)
+        shutil.copytree(self.final, store)
+        if mode == "blocks":
+            self.provision(store)
+        env, proof = self.inject(store, mode)
         address = ("127.0.0.1", free_port())
         command = [*self.cli(store), "--no-crawl", "--no-seed", "--bind", "%s:%s" % address]
         proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            # Require successful search AFTER SQLite has actually hit ENOSPC.
+            # Require successful search only after the actual fault or failed space probe.
             deadline = time.monotonic() + 10
             passed = 0
             while passed < 12:
                 if proc.poll() is not None:
-                    raise AssertionError(("normal startup under WAL exhaustion", proc.returncode,
+                    raise AssertionError(("startup under pressure", mode, proc.returncode,
                                           proc.communicate()[1]))
                 require(time.monotonic() < deadline, "automatic read-only restart timed out")
                 time.sleep(.05)
@@ -179,6 +238,13 @@ class Fixture:
                 hits = [r["url"] for r in json.loads(payload)["results"]]
                 require(hits == ([ORIGIN + wanted] if wanted else []), (term, hits))
                 passed += 1
+            client = http.client.HTTPConnection(*address, timeout=2)
+            try:
+                client.request("GET", "/api/stats")
+                report = json.loads(client.getresponse().read())["volume"]
+                require(report["read_only"] and not report["recovery_bytes"], report)
+            finally:
+                client.close()
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -208,7 +274,9 @@ def main():
             if not mode.startswith("wal"):
                 suite.trial(mode, True, detailed=True)
         suite.trial("retire-kill", True, detailed=True)
-        passed = suite.restart()
+        suite.location()
+        suite.corrupt()
+        passed = {mode: suite.restart(mode) for mode in ("wal", "blocks", "inodes")}
         rng = random.Random(args.seed)
         jobs = []
         for _ in range(args.cycles):
@@ -221,7 +289,9 @@ def main():
                 if i % 500 == 0:
                     print("Verified", i, "randomized trials", file=sys.stderr, flush=True)
         print(json.dumps(dict(binary_sha256=sha256(binary.read_bytes()).hexdigest(),
-                              injected=modes + ["retire-kill"], budget_rejection=True, restart_searches=passed,
+                              injected=modes + ["retire-kill"], budget_rejection=True,
+                              volume_identity=True, corrupt_fallback_refused=True, reserve_released=True,
+                              restart_searches=passed,
                               seed=args.seed, extra_cycles=sum(counts.values()), faults=counts)))
 
 

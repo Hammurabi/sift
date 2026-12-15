@@ -330,22 +330,6 @@ fn draft_bag(text:&str,mut emit:impl FnMut(&str))->Result<()> {
     Ok(())
 }
 
-// A quotation can straddle the clipped preview. Join only when the
-// overlapping source bytes match exactly. Keeping the original quotation
-// preserves absolute offsets for strict evidence. A gap never supplies an
-// implicit separator between tokens.
-fn extend_preview(d:&mut Doc) {
-    for (offset,q) in &d.quotes {
-        if *offset>=d.display.len() {break;}
-        let Some(overlap)=d.display.get(*offset..) else {continue;};
-        if let Some(tail)=q.strip_prefix(overlap) {
-            if !tail.is_empty() && d.display.len()+tail.len()<=2<<20 {
-                d.display.push_str(tail);
-            }
-        }
-    }
-}
-
 impl Segment {
     pub fn open(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let index = Atlas::load(&read_file(path, MAX_FILE)?)?;
@@ -358,7 +342,6 @@ impl Segment {
         let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
         let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
-        for d in &mut atlas.docs {extend_preview(d);}
         let mut segment=Self::new(atlas,ids)?;
         // Borrow measured words after packing. Avoid cloning their strings
         // or reserving an empty Vec for every already-covered body term.
@@ -1509,7 +1492,8 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                         // Other immutable runs may still prove the query.
                         skip[i]|=negative[j];
                         partial=true;
-                        if let Some(known)=rows.filter(|_|key.starts_with('^') && !negative[j] && checks>0) {
+                        if let Some(known)=rows.filter(|list|key.starts_with('^') && !negative[j] && checks>0
+                            && (list.len()+checks)*8+128<=remaining) {
                             // A mixed generation may have a measured phrase
                             // column on only some inputs. Restore provable
                             // hits from the other inputs without replacing
@@ -1517,7 +1501,9 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                             // remains binding for exclusions.
                             let (mut added,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,known)?;
                             if !added.is_empty() {
+                                added.reserve_exact(known.len());
                                 added.extend_from_slice(known);
+                                remaining=remaining.saturating_sub(added.capacity()*8+128);
                                 added.sort_unstable_by_key(|row|row.0);
                                 df[j]+=seg.count(&added) as u64;
                                 recovered.insert((i,j),added);
@@ -2266,18 +2252,11 @@ mod tests {
         index.columns.insert("shore".into(),(0..132).map(|i|(i,5)).collect());
         index.columns.insert("^north shore".into(),(0..128).map(|i|(i,25)).collect());
         for d in &mut index.docs {d.display="north shore".into();}
-        index.docs[128].display="café north ".into();
-        index.docs[128].quotes=vec![("café ".len(),"north shore".into())];
-        extend_preview(&mut index.docs[128]);
-        assert_eq!(index.docs[128].display,"café north shore");
+        index.docs[128].display="café north shore".into();
         index.docs[129].display="north ".into();
         index.docs[129].quotes=vec![(81,"shore".into())];
-        extend_preview(&mut index.docs[129]);
-        assert_eq!(index.docs[129].display,"north ");
         index.docs[130].display="north ".into();
         index.docs[130].quotes=vec![(0,"south shore".into())];
-        extend_preview(&mut index.docs[130]);
-        assert_eq!(index.docs[130].display,"north ");
         let mut segment=Segment::new(index,(1..=132).collect())?;
         segment.draft=true;
         segment.uncertain.insert("^north shore".into());

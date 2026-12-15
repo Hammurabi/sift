@@ -106,7 +106,7 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
         "/health" => json!({"ok":true}),
         "/api/search" => {
             let response = cache.search(&store.db, &s, bypass)?;
-            if !bypass { crate::crawl::record_miss(&store.dir, &s, &response); }
+            if !bypass && !crate::volume::read_only() { crate::crawl::record_miss(&store.dir, &s, &response); }
             return Ok(response);
         }
         _ => research::get(&store.db, path, s, params)?,
