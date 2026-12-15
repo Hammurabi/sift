@@ -9,6 +9,12 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
+## Measured on SIFT 0.12
+
+On [20,955 whole pages](release12.md#whole-pages), the full positional index tables alone used **2,748 bytes per page**. Keeping the positions while shortening the display text brought the complete live database to **3,246 bytes per page**. At the same average, 1.5 billion pages would need approximately 4.87 TB before additional operating space.
+
+Impact at a 512-byte target used about 716 live bytes per page and retained 41 of the 100 reference top-ten URLs. [Adding packed E5 vectors](release12.md#packed-vectors) brought the live footprint to about 785 bytes per page, leaving roughly 92 bytes per page below the 2 TB replacement threshold. This arithmetic assumes the same data mix. It excludes a large live frontier and any growth in link data, vocabulary or fragmentation. Short normalized passages use different URLs and represent much less text per record.
+
 ## Measured on SIFT 0.10
 
 On [20,955 pages](storage10.md), the default writer used 4,054 live bytes per page. Lossless token compression used 3,939. The 640-byte discovery target produced 757 live bytes per page. Discovery retained 31 of 100 baseline hits in the top tens. Its smaller footprint depends on sparse positional coverage.

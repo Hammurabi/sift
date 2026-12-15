@@ -52,11 +52,21 @@ def configurations(old, new, sweep=False):
     }
 
 
+def posting_env(name):
+    if name == "0.12-exact":
+        return {"SIFT_IMPACT_POSTINGS_BYTES":"0"}
+    if name.startswith("0.12-postings-"):
+        return {"SIFT_IMPACT_POSTINGS_BYTES":str(int(name.rsplit("-", 1)[1]))}
+    return {}
+
+
 def ingest(root, plans, stores, full):
     launchers, options = [], []
     for name, (binary, flags, direct) in plans.items():
         command = ["/usr/bin/time", "-f", "%M %O", "-o", str(root / f"io-{name}"), str(binary)]
-        if name.startswith("0.11-") and not direct:
+        if settings := posting_env(name):
+            command[-1:] = ["env", *(f"{k}={v}" for k,v in settings.items()), str(binary)]
+        if name.startswith(("0.11-", "0.12-")) and not direct:
             command.append("--staged")
         launcher = root / f"run-{name}"
         launcher.write_text('#!/bin/sh\nexec ' + shlex.join(command) + ' "$@"\n')
@@ -128,17 +138,19 @@ def overlap(baseline, actual):
                 hits=sum(map(len, actual)), queries_with_hits=sum(map(bool, actual)))
 
 
-def trial(root, old, new, full, sweep=False):
-    plans = configurations(old, new, sweep)
+def trial(root, old, new, full, sweep=False, *, custom=None, versions=("0.10", "0.11")):
+    plans = configurations(old, new, sweep) if custom is None else custom
     stores = {name: root / name for name in plans}
     archive, seconds, usage = ingest(root, plans, stores, full)
     rows, hits = {}, {}
     for name, (binary, flags, _) in plans.items():
         store = stores[name]
 
+        env = ENV | posting_env(name)
+
         def call(*args):
             return json.loads(subprocess.check_output([binary, "--dir", store, *args],
-                                                      env=ENV, timeout=180))
+                                                      env=env, timeout=180))
 
         _, pack = io_run([binary, "--dir", store, "pack"], ENV)
         if call("check")["integrity"] != "ok":
@@ -164,12 +176,12 @@ def trial(root, old, new, full, sweep=False):
         row["lexical"] = {k: median(r[k] for r in samples[name]) for k in samples[name][0]}
         row["overlap"] = {
             base: {kind: overlap(hits[base][kind], actual) for kind, actual in hits[name].items()}
-            for base in ("0.10-full", "0.11-full")
+            for base in (v+"-full" for v in versions)
         }
     return dict(workload="wet", full_object=full, archive=archive, fanout_seconds=seconds,
                 queries=QUERIES, iterations=ITERATIONS, rounds=ROUNDS,
                 binary_sha256={v: hashlib.sha256(path.read_bytes()).hexdigest()
-                               for v, path in (("0.10", old), ("0.11", new))},
+                               for v, path in zip(versions, (old, new), strict=True)},
                 runs=rows)
 
 

@@ -33,7 +33,7 @@ To restore, keep the original store untouched. Stop writers, copy the complete b
 
 ### Upgrade and consolidate
 
-Stop all processes and back up the directory before the first write with this release. This write upgrades the schema to version 8. Upgrade every reader before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
+Stop all processes and back up the directory before the first writer open with 0.12. Opening the directory with `serve`, `check` or `pack` can upgrade it to schema 9. Upgrade every reader before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
 
 ```sh
 sift --dir ./sift-data pack
@@ -43,7 +43,7 @@ sift --dir ./sift-data stats
 
 Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
 
-Existing 0.6 through 0.9 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command decodes display copies in addition to validating the positional index.
+Existing 0.6 through 0.11 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command decodes display copies in addition to validating the positional index.
 
 ### What the limit covers
 
@@ -58,6 +58,8 @@ The writer samples small windows of newly indexed bodies into a 64 KiB session-l
 Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. Skim saves family counters in batches and restores them on restart. Optional `--learn-misses` feedback uses temporary hashes of words from unsuccessful searches in the same process. [Scheduling, privacy and storage](crawler11.md)
 
 ### Choosing what to store
+
+Use [Impact](impact12.md) to choose the searchable terms and the saved passage independently. With `SIFT_IMPACT_POSTINGS_BYTES=0`, `--impact` keeps every lexical position. A small `--display-budget-bytes` can still remove a sentence needed by `--evidence-only`. Test with your own citation queries before reimporting a collection. [Measured tradeoffs](release12.md#retained-evidence)
 
 ```sh
 sift --dir ./papers init --compact-urls
