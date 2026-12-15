@@ -1,6 +1,8 @@
 # SIFT 0.19a rolling snapshots
 
-**Experimental branch, merge blocked.** [d27d999d](https://github.com/Hammurabi/sift/commit/d27d999d2949f2767db3a2ece378c6ca3eb9dc5f) · [run 49648388935](https://github.com/Hammurabi/sift/actions/runs/49648388935) · [Web measurements](snapshot-0.19a.json) · [Continuous updates](snapshot-soak-0.19a.json) · [Earlier projection](release19.md)
+**Historical report.** The 0.19a branch subsequently merged into main at [e6328e6b](https://github.com/Hammurabi/sift/commit/e6328e6b86932cdc00df3298e7eb231e0d15ab9c). The original measurements and failed release checks below are unchanged.
+
+[d27d999d](https://github.com/Hammurabi/sift/commit/d27d999d2949f2767db3a2ece378c6ca3eb9dc5f) · [run 49648388935](https://github.com/Hammurabi/sift/actions/runs/49648388935) · [Web measurements](snapshot-0.19a.json) · [Continuous updates](snapshot-soak-0.19a.json) · [Earlier projection](release19.md)
 
 The replay streamed the same 21,261 captures to three writers on one logical CPU. Each retained **20,955 unique pages**. Before scoring, the harness checked the ordered IDs, expanded URLs and body digests against the frozen SHA-256. The builder received no benchmark queries. These examples were used throughout development and are not an independent relevance test.
 
@@ -9,7 +11,7 @@ The replay streamed the same 21,261 captures to three writers on one logical CPU
 - Warm reader and update comparator [e8a673cd](https://github.com/Hammurabi/sift/commit/e8a673cd6a8189e37590d804ad401e5e83bb2b98), the pinned 0.18a Balanced build
 - Historical size comparator [0.16 Atlas Balanced](release16.md#storage-and-memory), a standalone file of 17,347,367 bytes, or 827.84 B/page. It matched all 106 ordinary and 88 of the 106 strict lists. Its audit combined ranking and evidence in a single request. The warm timings below use ordinary search only.
 
-Two checks still block promotion, `phrases_match_prior` and `no_measured_regression`. [Release checks](../benchmarks/evaluate19.py) retain the original top-ten comparisons. The historical size test includes live and pending directory sizes. The separate 1,000 B/page test includes publication, edit and swap peaks.
+Two checks failed during the original evaluation, `phrases_match_prior` and `no_measured_regression`. [Release checks](../benchmarks/evaluate19.py) retain the original top-ten comparisons. The historical size test includes live and pending directory sizes. The separate 1,000 B/page test includes publication, edit and swap peaks.
 
 ## One collection through publication and replacement
 

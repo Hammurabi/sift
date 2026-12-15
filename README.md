@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.18a-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.20a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -23,9 +23,24 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
+## 0.20a snapshot experiment
+
+**Release checks failed.** The 0.20a branch keeps the 0.19a rolling snapshot design, adds dynamic storage reservations to fresh stores, and changes vocabulary construction, compression and search. Main contains 0.19a. Use standard `--balanced` if you need to retain all indexed text.
+
+| Common Crawl data | Published B/page | Largest peak B/page | Ordinary lists | Strict lists | Term hits | Phrase hits |
+|---|---:|---:|---:|---:|---:|---:|
+| Original 20,955 pages | 755.88 | 897.43 | 106/106 | 106/106 | 224/224 | 28/28 |
+| 100,000 unseen pages | 763.01 | 906.24 | 307/320 | 307/320 | 1,189/1,189 | 230/257 |
+
+Lists and shared hits use full positional top tens. Both 0.19a and 0.20a returned identical URL sequences across all 880 independent probes. Both returned no results for 8 of the 80 phrases with positional hits. The independent set consists of five disjoint stores of 20,000 pages. The table shows their weighted mean at publication and the largest measured peak in any store. On the original pages, the candidate used 148.63 MiB median peak reader memory (148.70 MiB maximum) and 353.26 MiB peak import memory. Storage exceeded both the 650 B/page published target and the 850 B/page peak target.
+
+![Published and peak storage with independent top-ten results](docs/snapshot20.svg)
+
+[Results, control runs and reproduction](docs/snapshot20.md) · [Frozen replay](docs/snapshot-0.20a.json) · [Independent replay](docs/unseen-0.20a.json) · [Release checks](docs/gates-0.20a.json)
+
 ## 0.19a rolling snapshot experiment
 
-**Unreleased.** The opt-in writer used **784.06 total B/page** after publication on the same 20,955 Common Crawl pages. Measured peaks reached 843.05 B/page during initial publication, 792.60 during recrawl and withdrawal, and **930.38 B/page** during a live range replacement. The 0.16 Atlas Balanced standalone file used 827.84 B/page.
+**Merged into main.** The opt-in writer used **784.06 total B/page** after publication on the same 20,955 Common Crawl pages. Measured peaks reached 843.05 B/page during initial publication, 792.60 during recrawl and withdrawal, and **930.38 B/page** during a live range replacement. The 0.16 Atlas Balanced standalone file used 827.84 B/page.
 
 ![Storage at publication and during live updates](docs/snapshot19.svg)
 
@@ -33,7 +48,7 @@
 |---:|---:|---:|---:|---:|
 | 106/106 | 106/106 | 224/224 | 24/28 | 28/28 |
 
-One phrase has incompatible reference rankings. Only six of the two top tens overlap. The original 0.18a test remains in force. The new reader improved throughput by 44.8% on this paired run. Its p99 latency, peak import memory and publication times regressed. Use standard `--balanced` when you need the retained source.
+One phrase has incompatible reference rankings. Only six of the two top tens overlap. The 0.19a report retains the original 0.18a comparison. The new reader improved throughput by 44.8% on this paired run. Its p99 latency, peak import memory and publication times regressed. Use standard `--balanced` when you need the retained source.
 
 [Results and reproduction](docs/snapshot19.md) · [Web data](docs/snapshot-0.19a.json) · [Rolling update data](docs/snapshot-soak-0.19a.json) · [Earlier experiment](docs/release19.md)
 
@@ -146,6 +161,7 @@ The remaining examples assume `sift` is on your `PATH`.
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
 | Full lexical search with shorter excerpts | `--impact` with `SIFT_IMPACT_POSTINGS_BYTES=0` | All indexed positions. Some matching words can fall outside the saved quote. |
 | Select terms by estimated ranking value | `--impact` | A phrase window plus selected occurrences. Some words and phrases may disappear. |
+| Experimental rolling snapshots | `--balanced --snapshot-swap` | Fresh 0.20a stores share space dynamically. Only selected evidence survives. [Back up before upgrading](docs/snapshot20.md#storage-policy-and-compatibility). |
 | Continuous Atlas search | `--balanced` | The compressed source contains all accepted text and positions. Incremental snapshots accelerate ranked search. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
 
