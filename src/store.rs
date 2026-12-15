@@ -634,7 +634,8 @@ impl Store {
             // Recheck inside every writer transaction. Another process can
             // enable the feed on an empty store while this handle is open.
             let feed = crate::atlas_feed::enabled(&tx)?;
-            if source == Source::Direct { begin_direct(&tx)?; }
+            let unified=feed && crate::atlas_feed::unified(&tx)?;
+            if source == Source::Direct && !unified { begin_direct(&tx)?; }
             for d in docs {
                 if source != Source::Live && withdrawal(&tx, &d.url, Marker::Check)? {
                     output.push(Outcome::Blocked);
@@ -644,7 +645,7 @@ impl Store {
                 let sample=crate::admission::Sample::new(&d.text);
                 let bytes = (d.url.len() + d.title.len() + d.text.len()) as u64;
                 let replay = self.tape.as_ref().map(|_| d.clone());
-                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy(),feed)?;
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy(),feed,unified)?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let (Some(tape), Some(doc)) = (&mut self.tape, replay) {
@@ -660,7 +661,7 @@ impl Store {
                 output.push(outcome);
             }
             display.finish(&tx)?;
-            if source == Source::Direct { finish_direct(&tx)?; }
+            if source == Source::Direct && !unified { finish_direct(&tx)?; }
             crate::vector::maintain(&tx)?;
             tx.commit()?;
             crate::wear::account_input(input);
@@ -954,7 +955,10 @@ fn make_room(
 
 #[cfg(test)]
 fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
-    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None,crate::atlas_feed::enabled(db)?)
+    let mut batch=crate::columns::Batch::default();
+    let result=write_weighted(db,d,pool,1.0,&mut batch,None,crate::atlas_feed::enabled(db)?,crate::atlas_feed::unified(db)?)?;
+    batch.finish(db)?;
+    Ok(result)
 }
 
 // A direct title can be longer than a derived title, so measure both
@@ -1053,7 +1057,7 @@ fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()
 
 fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                   display: &mut crate::columns::Batch, policy: Option<density::Policy>,
-                  feed: bool) -> Result<Outcome> {
+                  feed: bool, unified:bool) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -1108,7 +1112,9 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             Some(v) => crate::vector::payload_bytes(v.len(), d.quality)? + 120,
             None => 0,
         };
-    let (class, selected, sparse) = if let Some(p) = policy {
+    let (class, selected, sparse) = if unified {
+        (0,("full",d.text.as_str(),"",Vec::new()),None)
+    } else if let Some(p) = policy {
         density::select(db, &d, p, fixed, prior, old.map_or(0, |o| o.2 as u64))?
     } else {
         (0, choose_display(&d, novelty, crate::memory::display_budget())?, None)
@@ -1146,7 +1152,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                 db, id, row.get_ref(1)?.as_blob()?, row.get_ref(0)?.as_str()?, &d.url)?;
             (title, text, row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, bool>(4)?)
         };
-        if title == d.title && prior == 0 && class == 0 {
+        if title == d.title && prior == 0 && class == 0 && (!unified || text==kept) {
             // Preserve the original ID, its posting membership and any
             // unchanged display group. Do not touch indexed columns just
             // because a link target or vector changed.
@@ -1194,7 +1200,11 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         reference=format!("@{}",host.len());
         reference.as_str()
     } else {host};
-    let (row_title, row_body) = display.stage(&d.title, stored_title, kept, &packed);
+    let book;
+    let (row_title, row_body) = if unified {
+        book=display.books.stage(db,&d)?;
+        ("",&book[..])
+    } else {display.stage(&d.title, stored_title, kept, &packed)};
     db.prepare_cached(
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature,discovery)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1202,9 +1212,13 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..],class])?;
     let id = db.last_insert_rowid();
     if let Some(data) = &payload { crate::atlas_feed::save(db, id, data)?; }
-    display.add(db, id, (&d.title, stored_title), kept, packed, parsed.host_str().unwrap_or_default())?;
-    db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
-        .execute(params![id, d.title, body_terms, url_terms])?;
+    if unified {
+        display.books.add(id,&d);
+    } else {
+        display.add(db, id, (&d.title, stored_title), kept, packed, parsed.host_str().unwrap_or_default())?;
+        db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
+            .execute(params![id, d.title, body_terms, url_terms])?;
+    }
     crate::ranking::record(db, id, &d)?;
     if let Some(v) = d.embedding {
         crate::vector::index_with_quality(db, id, &v, d.quality)?;

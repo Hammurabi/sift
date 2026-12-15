@@ -8,6 +8,8 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, Option
 use serde_json::{json, Value};
 use std::{cell::RefCell, cmp::Ordering, collections::{BTreeMap, BinaryHeap}, rc::Rc, time::Instant};
 
+#[path = "unified.rs"]
+mod unified;
 #[path = "pruning.rs"]
 mod pruning;
 #[path = "bigrams.rs"]
@@ -28,7 +30,8 @@ pub(crate) fn active(db: &Connection) -> Result<bool> {
     if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='packed_segments' AND type='table'")?.exists([])? {
         return Ok(false);
     }
-    Ok(db.prepare_cached("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?)
+    Ok(db.prepare_cached("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?
+        || crate::atlas_feed::unified(db)?)
 }
 
 pub(crate) fn stats(db: &Connection) -> Result<Value> {
@@ -64,6 +67,15 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
         out["forward_frames"]=json!(frames);
         out["forward_references"]=json!(references);
         out["packed_payload_bytes"]=json!(out["packed_payload_bytes"].as_i64().unwrap_or(0)+tape_bytes);
+    }
+    if crate::atlas_feed::unified(db)? {
+        // The compressed source itself is searchable from commit. Report
+        // Atlas publication lag separately from the positional FTS tail.
+        let n:i64 = db.prepare_cached(
+            "SELECT n_full+n_passage+n_compact FROM live_counts WHERE id=1")?
+            .query_row([],|r|r.get(0))?;
+        out["format"]=json!("atlas-unified-v1");
+        out["packed_documents"]=json!(n);
     }
     out["segment_cache"]=crate::segments::stats();
     Ok(out)
@@ -788,6 +800,9 @@ impl PartialOrd for Ranked {
 // Decompress its ID/length map only if a document must be scored.
 fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr, routes:&routing::Routes<'_>,
                  live:Option<&Overlay>, mut visit:impl FnMut(Evidence)->Result<()>) -> Result<(u64,u64,Vec<u64>)> {
+    if crate::atlas_feed::unified(db)? {
+        return unified::visit_matches(db,atoms,expr,visit);
+    }
     static LIVE:[u32;MAX_DOCS]=[1;MAX_DOCS];
     let (mut total,mut tokens)=(0u64,0u64);
     let mut df=vec![0u64;atoms.len()];
@@ -986,7 +1001,9 @@ pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:
         }
         Ok(floor.get())
     };
-    let live=Overlay::open(db)?;
+    // A positional overlay has no data in an Atlas-only store. Its
+    // short-cuts would incorrectly certify every query as empty.
+    let live=if crate::atlas_feed::unified(db)? {None} else {Overlay::open(db)?};
     if let Some(union)=pruning::eligible(atoms,expr) {
         if let Some(window)=live.as_deref() {
             pruning::run(db,atoms,&routes,union,window,|item|offer(item,false))?;
@@ -1105,6 +1122,7 @@ pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:
 
 pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(String,u64)>> {
     if cap==0 {return Ok(vec![]);}
+    if crate::atlas_feed::unified(db)? {return unified::vocabulary(db,prefix,cap);}
     let mut terms=BTreeMap::<String,u64>::new();
     let mut q=db.prepare_cached(
         "SELECT term,doc FROM vocab WHERE term>=?1 AND term<?2 ORDER BY term LIMIT ?3")?;
@@ -1146,6 +1164,15 @@ pub(crate) fn check(db:&Connection)->Result<()> {
     ensure!(db.query_row("SELECT ?1=(SELECT count(*) FROM fts_docsize)
         AND ?2=(SELECT count(*) FROM packed_dead)",params![pending,stale],|r|r.get::<_,bool>(0))?,
         "packed counters disagree");
+    if crate::atlas_feed::unified(db)? {
+        ensure!(pending==0 && stale==0 &&
+            !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?,
+            "duplicate positional index in a unified store");
+        // Verify the canonical records even before a first publication
+        // and in backups where derivative run files are absent.
+        crate::atlas_source::load_range(db,1,i64::MAX,None,|_,_|Ok(()))?;
+        return Ok(());
+    }
     ensure!(!db.prepare(
         "SELECT 1 FROM packed_cost c LEFT JOIN packed_shared h USING(seg)
          WHERE c.shared!=coalesce(length(h.data),0) OR c.chunks!=coalesce(h.chunks,0)
@@ -1533,6 +1560,7 @@ mod tests {
 }
 
 pub(crate) fn original_lengths(db:&Connection,max:usize)->Result<Vec<u32>> {
+    if crate::atlas_feed::unified(db)? {return unified::lengths(db,max);}
     let mut out=vec![0;max+1];
     visit_maps(db,|_,m|{
         for (id,len) in m.ids.into_iter().zip(m.lengths) {

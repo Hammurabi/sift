@@ -171,6 +171,25 @@ pub(crate) fn load(db: &Connection, id: i64) -> Result<Document> {
            rows.next()?.context("withdrawn Atlas document")?, false)
 }
 
+// Literal matching can work directly on shared symbols. Older journals
+// still use their original full capture on the fallback path.
+pub(crate) fn frequencies(db:&Connection,id:i64,atoms:&[crate::matcher::Atom])->Result<(u32,Vec<u32>)> {
+    let (tag,url):(Vec<u8>,String)=db.prepare_cached(&store::urls::expand(db,
+        "SELECT d.body,d.url FROM docs d WHERE d.id=?")?)?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if tag.first()==Some(&crate::book::TAG) {
+        return crate::book::frequencies(db,id,&tag,&url,atoms);
+    }
+    let d=load(db,id)?;
+    let mut counts=vec![0;atoms.len()];
+    let mut len=0;
+    for (f,s) in [&d.text,&d.title,&d.url].into_iter().enumerate() {
+        let terms=crate::tokenize::stream_words(s)?;
+        len+=terms.len();
+        crate::book::score(&terms.iter().map(String::as_str).collect::<Vec<_>>(),f as u32,atoms,&mut counts);
+    }
+    Ok((len as u32,counts))
+}
+
 // The caller owns a consistent read transaction. A delta only seeks
 // requested IDs, so scattered recrawls do not read unrelated large bodies.
 pub(crate) fn load_range(db: &Connection, lo: i64, hi: i64, only: Option<&BTreeSet<i64>>,

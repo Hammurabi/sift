@@ -3,12 +3,16 @@
 //! steady-state operation nor a query requires an open handle per run.
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
+use std::cell::RefCell;
 use std::fs::File;
+use std::rc::Rc;
+use std::time::SystemTime;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) type Columns = BTreeMap<String, Vec<(u32, u32)>>;
-const MAGIC: &[u8; 8] = b"SIFT-LX\x01";
+const LEGACY: &[u8; 8] = b"SIFT-LX\x01";
+const MAGIC: &[u8; 8] = b"SIFT-LX\x02";
 const FOOTER: usize = MAGIC.len() + 4 + 32;
 const MAX_DOCS: usize = 4096;
 const MAX_KEY: usize = 65536;
@@ -61,6 +65,237 @@ fn partition(docs: usize, n: usize) -> (usize, usize, usize) {
     (k, (n * k).div_ceil(8), (n + ((docs - n) >> k)).div_ceil(8))
 }
 
+// The last weight tag (3) used to mean one positive varint per posting.
+// Zero at its start now introduces a length-delimited transform. Compare
+// complete encodings, including headers, and retain literals on ties.
+fn number_len(x: usize) -> usize {
+    (usize::BITS - x.leading_zeros()).max(1).div_ceil(7) as usize
+}
+
+fn consider(dst: &mut Vec<u8>, start: usize, candidate: &[u8]) {
+    if 1 + number_len(candidate.len()) + candidate.len() < dst.len() - start {
+        dst.truncate(start);
+        dst.push(0);
+        put(dst, candidate.len());
+        dst.extend_from_slice(candidate);
+    }
+}
+
+// Matrix unfolding of a posting axis. Fit W[r,c] = a[r]*b[c] + E[r,c]
+// over the integers. Divide the first row by its content (GCD) for b,
+// then use an exact pivot in the first column for a. Store E as sparse
+// replacements rather than signed differences, avoiding cancellation
+// and preserving u32::MAX. No floating-point factor is on the read path.
+fn rank_one(dst: &mut Vec<u8>, start: usize, rows: &[(u32,u32)], width: usize,
+            buf: &mut Vec<u8>) {
+    let n = rows.len();
+    let height = n.div_ceil(width);
+    if width + height + 4 >= dst.len() - start { return; }
+    let mut gcd = rows[0].1;
+    for &(_, mut b) in &rows[1..width] {
+        while b != 0 { (gcd, b) = (b, gcd % b); }
+        if gcd == 1 { break; }
+    }
+    buf.clear();
+    buf.push(32 + width.ilog2() as u8);
+    let pivot = rows[0].1 / gcd;
+    let mut largest = 0;
+    for &(_, w) in &rows[..width] {
+        largest = largest.max(w / gcd);
+        put(buf, (w / gcd) as usize);
+    }
+    for chunk in rows.chunks(width) {
+        let a = (chunk[0].1 / pivot).max(1);
+        if a.checked_mul(largest).is_none() { return; }
+        put(buf, a as usize);
+    }
+    // The extent of this transform also delimits the sparse tail.
+    let mut next = 0;
+    for (r, chunk) in rows.chunks(width).enumerate() {
+        let a = (chunk[0].1 / pivot).max(1);
+        for (c, &(_, w)) in chunk.iter().enumerate() {
+            if w != a * (rows[c].1 / gcd) {
+                let i = r * width + c;
+                put(buf, i - next);
+                put(buf, w as usize);
+                next = i + 1;
+                if buf.len() >= dst.len() - start { return; }
+            }
+        }
+    }
+    consider(dst, start, buf);
+}
+
+fn pack_weights(dst: &mut Vec<u8>, rows: &[(u32,u32)]) {
+    let start = dst.len();
+    for &(_, w) in rows { put(dst, w as usize); }
+    let n = rows.len();
+    if n < 6 { return; }
+    let mut buf = Vec::new();
+
+    // Fit a constant integer plus sparse overrides. A strict majority is
+    // necessary to save bytes for one-byte weights. Boyer-Moore needs no
+    // frequency table and handles even very large repeated weights.
+    let (mut base, mut votes) = (0, 0usize);
+    for &(_, w) in rows {
+        if votes == 0 { base = w; }
+        if w == base { votes += 1; } else { votes -= 1; }
+    }
+    if votes != 0 {
+        buf.push(0);
+        put(&mut buf, base as usize);
+        let mut next = 0;
+        for (i, &(_, w)) in rows.iter().enumerate() {
+            if w != base {
+                put(&mut buf, i - next);
+                put(&mut buf, w as usize);
+                next = i + 1;
+            }
+        }
+        consider(dst, start, &buf);
+    }
+    if n < 12 || dst.len() - start <= 5 { return; }
+
+    // Top four small weights in descending empirical frequency. Try
+    // truncated unary prefix codes and fixed bit packing against the
+    // *same* exception stream. Each off-dictionary weight stays literal.
+    let mut freq = [0usize; 128];
+    for &(_, w) in rows {
+        if w < 128 { freq[w as usize] += 1; }
+    }
+    let mut dict = [0u8; 4];
+    for w in 1..128 {
+        if freq[w] <= freq[dict[3] as usize] { continue; }
+        let mut j = 3;
+        while j > 0 && freq[w] > freq[dict[j-1] as usize] {
+            dict[j] = dict[j-1];
+            j -= 1;
+        }
+        dict[j] = w as u8;
+    }
+    let k = dict.iter().take_while(|&&v| v != 0).count();
+    if k > 0 {
+        let mut index = [k; 128];
+        let mut covered = 0;
+        let mut unary_bits = 0;
+        for (j, &w) in dict[..k].iter().enumerate() {
+            index[w as usize] = j;
+            covered += freq[w as usize];
+            unary_bits += (j + 1) * freq[w as usize];
+        }
+        unary_bits += k * (n - covered);
+        let symbols = k + usize::from(n != covered);
+        let width = symbols.next_power_of_two().ilog2() as usize;
+        let fixed = width * n < unary_bits;
+        let bits = if fixed { width * n } else { unary_bits };
+        if 1 + k + bits.div_ceil(8) + n - covered < dst.len() - start {
+            buf.clear();
+            buf.push((if fixed { 4 + 4 * width } else { 0 }) as u8 + k as u8);
+            buf.extend_from_slice(&dict[..k]);
+            let mut word = 0u16;
+            let mut pending = 0;
+            for &(_, w) in rows {
+                let j = *index.get(w as usize).unwrap_or(&k);
+                let (code, size) = if fixed { (j, width) }
+                    else { ((1 << j) - 1, (j + 1).min(k)) };
+                word |= (code as u16) << pending;
+                pending += size;
+                if pending >= 8 {
+                    buf.push(word as u8);
+                    word >>= 8;
+                    pending -= 8;
+                }
+            }
+            if pending > 0 { buf.push(word as u8); }
+            if covered < n {
+                for &(_, w) in rows {
+                    if index.get(w as usize).is_none_or(|&j| j == k) { put(&mut buf, w as usize); }
+                }
+            }
+            consider(dst, start, &buf);
+        }
+    }
+    for width in [4, 8, 16, 32] {
+        if width * 2 <= n { rank_one(dst, start, rows, width, &mut buf); }
+    }
+}
+
+fn positive(input: &mut Input<'_>) -> Result<u32> {
+    let value = input.number(u32::MAX as usize)?;
+    ensure!(value > 0, "zero Atlas weight");
+    Ok(value as u32)
+}
+
+fn unpack_weights(mut input: Input<'_>, rows: &mut [(u32,u32)]) -> Result<()> {
+    let mode = input.take(1)?[0] as usize;
+    match mode {
+        0 => {
+            let base = positive(&mut input)?;
+            for row in rows.iter_mut() { row.1 = base; }
+        }
+        1..=4 | 9..=20 => {
+            let k = (mode - 1) % 4 + 1;
+            let width = (mode - 1) / 4;
+            let dict = input.take(k)?;
+            ensure!(dict.iter().all(|w| (1..128).contains(w)), "invalid Atlas palette");
+            let mut word = 0u16;
+            let mut bits = 0;
+            // Decode indices before reading the trailing escaped values.
+            for row in rows.iter_mut() {
+                let need = if width > 0 { width - 1 } else { k };
+                let idx = if width > 0 {
+                    if bits < need {
+                        word |= u16::from(input.take(1)?[0]) << bits;
+                        bits += 8;
+                    }
+                    let j = (word as usize) & ((1 << need) - 1);
+                    word >>= need;
+                    bits -= need;
+                    ensure!(j <= k, "invalid Atlas frequency index");
+                    j
+                } else {
+                    let mut j = 0;
+                    while j < k {
+                        if bits == 0 { word = u16::from(input.take(1)?[0]); bits = 8; }
+                        let b = word & 1;
+                        word >>= 1;
+                        bits -= 1;
+                        if b == 0 { break; }
+                        j += 1;
+                    }
+                    j
+                };
+                row.1 = u32::from(*dict.get(idx).unwrap_or(&0));
+            }
+            ensure!(word == 0, "invalid Atlas frequency padding");
+            for row in rows.iter_mut().filter(|r| r.1 == 0) { row.1 = positive(&mut input)?; }
+            ensure!(input.0.is_empty(), "trailing Atlas frequency bytes");
+            return Ok(());
+        }
+        34..=37 => {
+            let width = 1 << (mode - 32);
+            ensure!(width <= rows.len(), "invalid Atlas rank extent");
+            let mut basis = [0; 32];
+            for v in &mut basis[..width] { *v = positive(&mut input)?; }
+            for chunk in rows.chunks_mut(width) {
+                let a = positive(&mut input)?;
+                for (row, &b) in chunk.iter_mut().zip(&basis) {
+                    row.1 = a.checked_mul(b).context("Atlas frequency overflow")?;
+                }
+            }
+        }
+        _ => anyhow::bail!("unknown Atlas weight transform"),
+    }
+    let mut next = 0;
+    while !input.0.is_empty() {
+        let i = next + input.number(rows.len())?;
+        ensure!(i < rows.len(), "invalid Atlas exception ordinal");
+        rows[i].1 = positive(&mut input)?;
+        next = i + 1;
+    }
+    Ok(())
+}
+
 fn pack_rows(out: &mut Vec<u8>, docs: usize, rows: &[(u32, u32)]) -> Result<()> {
     let n = rows.len();
     ensure!(n <= docs && rows.windows(2).all(|p| p[0].0 < p[1].0)
@@ -96,12 +331,12 @@ fn pack_rows(out: &mut Vec<u8>, docs: usize, rows: &[(u32, u32)]) -> Result<()> 
         }
     }
     if tag == 3 {
-        for &(_, weight) in rows { put(out, weight as usize); }
+        pack_weights(out, rows);
     }
     Ok(())
 }
 
-fn unpack_rows(input: &mut Input<'_>, docs: usize, keep: bool) -> Result<Vec<(u32, u32)>> {
+fn unpack_rows(input: &mut Input<'_>, docs: usize, keep: bool, adaptive: bool) -> Result<Vec<(u32, u32)>> {
     let code = input.number((docs << 2) | 3)?;
     let n = code >> 2;
     let weight = [5u32, 25, 2, 0][code & 3];
@@ -143,11 +378,17 @@ fn unpack_rows(input: &mut Input<'_>, docs: usize, keep: bool) -> Result<Vec<(u3
             ensure!(rows.len() == n, "missing Atlas ordinals");
         }
     }
-    if weight == 0 {
-        for i in 0..n {
-            let value = input.number(u32::MAX as usize)?;
-            ensure!(value > 0, "zero Atlas weight");
-            if keep { rows[i].1 = value as u32; }
+    if weight == 0 && n > 0 {
+        if adaptive && input.0.first() == Some(&0) {
+            input.take(1)?;
+            let len = input.number(n * 5)?;
+            let body = input.take(len)?;
+            if keep { unpack_weights(Input(body), &mut rows)?; }
+        } else {
+            for i in 0..n {
+                let value = positive(input)?;
+                if keep { rows[i].1 = value; }
+            }
         }
     }
     Ok(rows)
@@ -183,6 +424,9 @@ pub(crate) struct Directory {
     bloom: Vec<u8>,
     blocks: Vec<Block>,
     digest: [u8; 32],
+    adaptive: bool,
+    modified: Option<SystemTime>,
+    size: usize,
 }
 
 fn flush(out: &mut BufWriter<File>, meta: &mut Vec<u8>, raw: &mut Vec<u8>,
@@ -247,7 +491,7 @@ pub(crate) fn write(path: &Path, lens: &[u32], columns: &Columns) -> Result<()> 
     let dir = Directory::open(path)?;
     ensure!(dir.lens() == lens, "Atlas lengths changed on disk");
     let mut expected = columns.iter();
-    dir.visit(None, |key, rows| {
+    dir.visit(Select::All, |key, rows| {
         let (name, original) = expected.next().context("unexpected Atlas column")?;
         ensure!(name.as_str() == key && original.as_slice() == rows.as_slice(), "Atlas column changed on disk");
         Ok(())
@@ -267,15 +511,64 @@ fn frame(file: &mut File, offset: u64, size: usize, tag: &[u8], cap: usize) -> R
     Ok(zstd::bulk::decompress(&compressed, raw as usize)?)
 }
 
+// The cache is private to the calling search thread. Repeated accesses
+// promote immutable decoded frames, never logical document IDs or scores.
+// A full validation bypasses this tier, and an observed file change
+// forces a fresh read and checksum. Only the digest identifies content.
+#[derive(Default)]
+struct BlockCache {
+    frames: BTreeMap<[u8;16], (u64, Rc<[u8]>)>,
+    order: BTreeMap<u64, [u8;16]>,
+    touched: u64,
+    bytes: usize,
+}
+
+impl BlockCache {
+    // Includes both tree entries, Rc header and allocation overhead.
+    fn cost(size: usize) -> usize { size + 256 }
+    fn get(&mut self, tag: &[u8;16]) -> Option<Rc<[u8]>> {
+        let (age, frame) = self.frames.get_mut(tag)?;
+        self.order.remove(age);
+        self.touched = self.touched.wrapping_add(1);
+        *age = self.touched;
+        self.order.insert(*age, *tag);
+        Some(frame.clone())
+    }
+    fn insert(&mut self, tag: [u8;16], frame: Rc<[u8]>, limit: usize) {
+        let cost = Self::cost(frame.len());
+        if cost > limit || self.frames.contains_key(&tag) { return; }
+        while self.bytes + cost > limit {
+            let Some((_, old)) = self.order.pop_first() else { return; };
+            if let Some((_, dropped)) = self.frames.remove(&old) {
+                self.bytes -= Self::cost(dropped.len());
+            }
+        }
+        self.touched = self.touched.wrapping_add(1);
+        self.bytes += cost;
+        self.order.insert(self.touched, tag);
+        self.frames.insert(tag, (self.touched, frame));
+    }
+}
+
+thread_local! {
+    static HOT: RefCell<BlockCache> = RefCell::new(BlockCache::default());
+}
+
+#[derive(Clone, Copy)]
+enum Select<'a> { All, Exact(&'a [String]), Prefix(&'a [String]) }
+
 impl Directory {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut file = File::open(path)?;
-        let size = usize::try_from(file.metadata()?.len())?;
+        let metadata = file.metadata()?;
+        let modified = metadata.modified().ok();
+        let size = usize::try_from(metadata.len())?;
         ensure!((FOOTER..=MAX_FILE).contains(&size), "unexpected Atlas size");
         file.seek(SeekFrom::End(-(FOOTER as i64)))?;
         let mut footer = [0; FOOTER];
         file.read_exact(&mut footer)?;
-        ensure!(&footer[36..] == MAGIC, "unknown Atlas run format");
+        let adaptive = &footer[36..] == MAGIC;
+        ensure!(adaptive || &footer[36..] == LEGACY, "unknown Atlas run format");
         let digest: [u8; 32] = footer[..32].try_into()?;
         let stored = u32::from_le_bytes(footer[32..36].try_into()?) as usize;
         ensure!(stored <= MAX_META * 2 && stored <= size - FOOTER, "bad Atlas directory size");
@@ -303,7 +596,7 @@ impl Directory {
             offset += size as u64;
         }
         ensure!(offset == end, "unreferenced Atlas blocks");
-        Ok(Self { path: path.into(), lens, bloom, blocks, digest })
+        Ok(Self { path: path.into(), lens, bloom, blocks, digest, adaptive, modified, size })
     }
 
     pub(crate) fn lens(&self) -> &[u32] { &self.lens }
@@ -320,23 +613,51 @@ impl Directory {
         !self.blocks.is_empty() && probe(self.filter(), key)
     }
 
-    fn visit(&self, keys: Option<&[String]>, mut emit: impl FnMut(&str, Vec<(u32, u32)>) -> Result<()>)
+    fn visit(&self, select: Select<'_>, mut emit: impl FnMut(&str, Vec<(u32, u32)>) -> Result<()>)
         -> Result<()> {
-        let indexes: Vec<_> = if let Some(keys) = keys {
-            let mut ids = keys.iter().filter(|k| self.may_contain(k)).filter_map(|k| {
+        let mut indexes: Vec<_> = match select {
+            Select::All => (0..self.blocks.len()).collect(),
+            Select::Exact(keys) => keys.iter().filter(|k| self.may_contain(k)).filter_map(|k| {
                 self.blocks.partition_point(|b| b.first.as_str() <= k.as_str()).checked_sub(1)
-            }).collect::<Vec<_>>();
-            ids.sort_unstable();
-            ids.dedup();
-            ids
-        } else { (0..self.blocks.len()).collect() };
+            }).collect(),
+            Select::Prefix(prefixes) => {
+                let mut ids = Vec::new();
+                for prefix in prefixes {
+                    let i = self.blocks.partition_point(|b| b.first.as_str() <= prefix.as_str())
+                        .saturating_sub(1);
+                    for j in i..self.blocks.len() {
+                        if j != i && !self.blocks[j].first.starts_with(prefix.as_str()) { break; }
+                        ids.push(j);
+                    }
+                }
+                ids
+            }
+        };
         if indexes.is_empty() { return Ok(()); }
-        let mut file = File::open(&self.path)?;
+        indexes.sort_unstable();
+        indexes.dedup();
+        let limit = if matches!(select, Select::All) {0} else {crate::memory::display_cache()};
+        let mut file = None;
+        let mut same = None;
         let mut word = Vec::new();
         let (mut terms, mut postings) = (0usize, 0usize);
         for i in indexes {
             let b = &self.blocks[i];
-            let raw = frame(&mut file, b.offset, b.size, &b.tag, MAX_BLOCK)?;
+            let cached = if limit == 0 || self.modified.is_none() { None }
+                else { HOT.with(|c| c.borrow_mut().get(&b.tag)) };
+            if cached.is_some() && same.is_none() {
+                let meta = self.path.metadata()?;
+                same = Some(meta.len() == self.size as u64 && meta.modified().ok() == self.modified);
+            }
+            let raw = if let Some(hit) = cached.filter(|_| same == Some(true)) {
+                hit
+            } else {
+                if file.is_none() { file = Some(File::open(&self.path)?); }
+                let bytes = frame(file.as_mut().unwrap(), b.offset, b.size, &b.tag, MAX_BLOCK)?;
+                let data = Rc::<[u8]>::from(bytes);
+                if limit > 0 { HOT.with(|c| c.borrow_mut().insert(b.tag, data.clone(), limit)); }
+                data
+            };
             let mut input = Input(&raw);
             word.clear();
             while !input.0.is_empty() {
@@ -352,8 +673,13 @@ impl Directory {
                 ensure!((!first || key == b.first.as_str())
                     && self.blocks.get(i + 1).is_none_or(|next| key < next.first.as_str()),
                     "Atlas key outside block");
-                let keep = keys.is_none_or(|list| list.iter().any(|k| k == key));
-                let rows = unpack_rows(&mut input, self.lens.len(), keep)?;
+                let keep = match select {
+                    Select::All => true,
+                    Select::Exact(list) => list.iter().any(|k| k == key),
+                    Select::Prefix(list) => !key.starts_with(':') && !key.starts_with('^')
+                        && list.iter().any(|k| key.starts_with(k.as_str())),
+                };
+                let rows = unpack_rows(&mut input, self.lens.len(), keep, self.adaptive)?;
                 terms += 1;
                 postings += rows.len();
                 ensure!(terms <= MAX_KEYS && postings <= MAX_ROWS, "oversized Atlas run");
@@ -368,19 +694,25 @@ impl Directory {
 
     pub(crate) fn select(&self, keys: &[String]) -> Result<Columns> {
         let mut out = Columns::new();
-        self.visit(Some(keys), |k, v| { out.insert(k.to_owned(), v); Ok(()) })?;
+        self.visit(Select::Exact(keys), |k, v| { out.insert(k.to_owned(), v); Ok(()) })?;
+        Ok(out)
+    }
+
+    pub(crate) fn prefixes(&self, prefixes: &[String]) -> Result<Columns> {
+        let mut out = Columns::new();
+        self.visit(Select::Prefix(prefixes), |k, v| { out.insert(k.to_owned(), v); Ok(()) })?;
         Ok(out)
     }
 
     pub(crate) fn all(&self) -> Result<Columns> {
         let mut out = Columns::new();
-        self.visit(None, |k, v| { out.insert(k.to_owned(), v); Ok(()) })?;
+        self.visit(Select::All, |k, v| { out.insert(k.to_owned(), v); Ok(()) })?;
         Ok(out)
     }
 
     pub(crate) fn verify(&self) -> Result<()> {
         ensure!(Self::open(&self.path)?.digest == self.digest, "Atlas footer changed");
-        self.visit(None, |_, _| Ok(()))
+        self.visit(Select::All, |_, _| Ok(()))
     }
 }
 
@@ -401,14 +733,113 @@ mod tests {
                     let mut raw = Vec::new();
                     pack_rows(&mut raw, docs, &rows)?;
                     let mut input = Input(&raw);
-                    assert_eq!(unpack_rows(&mut input, docs, true)?, rows);
+                    assert_eq!(unpack_rows(&mut input, docs, true, true)?, rows);
                     assert!(input.0.is_empty());
                     let mut skipped = Input(&raw);
-                    assert!(unpack_rows(&mut skipped, docs, false)?.is_empty());
+                    assert!(unpack_rows(&mut skipped, docs, false, true)?.is_empty());
                     assert!(skipped.0.is_empty());
                 }
             }
         }
+        Ok(())
+    }
+
+    fn roundtrip(values: Vec<u32>) -> Result<Option<u8>> {
+        let n = values.len();
+        let rows = values.into_iter().enumerate()
+            .map(|(i,w)| (i as u32,w)).collect::<Vec<_>>();
+        let mut bytes = vec![];
+        pack_rows(&mut bytes,n,&rows)?;
+        let mut skipped = Input(&bytes);
+        assert!(unpack_rows(&mut skipped,n,false,true)?.is_empty());
+        assert!(skipped.0.is_empty());
+        let mut read = Input(&bytes);
+        assert_eq!(unpack_rows(&mut read,n,true,true)?, rows);
+        assert!(read.0.is_empty());
+        let mut header = Input(&bytes);
+        header.number(MAX_DOCS * 4 + 3)?;
+        let literal:usize = rows.iter().map(|r|number_len(r.1 as usize)).sum();
+        assert!(header.0.len() <= literal);
+        if header.0.first() != Some(&0) { return Ok(None); }
+        header.take(1)?;
+        let nbytes = header.number(literal)?;
+        assert_eq!(nbytes, header.0.len());
+        assert!(unpack_rows(&mut Input(&bytes),n,true,false).is_err());
+        assert!(unpack_rows(&mut Input(&bytes[..bytes.len()-1]),n,true,true).is_err());
+        Ok(Some(header.0[0]))
+    }
+
+    #[test]
+    fn exact_rank_entropy_and_sparse_overrides() -> Result<()> {
+        let mut matrix = (0..1007u32)
+            .map(|i| (1+i%16)*(181+i/16)).collect::<Vec<_>>();
+        matrix[311] = u32::MAX;
+        assert!(matches!(roundtrip(matrix)?,Some(34..=37)));
+        let mut sparse = vec![5; 4096];
+        sparse[0] = 9;
+        sparse[4000] = u32::MAX;
+        assert_eq!(roundtrip(sparse)?,Some(0));
+        let mut x = 1u32;
+        let mut next = || { x = x.wrapping_mul(1664525).wrapping_add(1013904223); x >> 16 };
+        let unary = (0..1024).map(|_|match next()%10 {
+            0 => 25, 1 => 2, 2 => 10, _ => 5
+        }).collect();
+        assert!(matches!(roundtrip(unary)?,Some(1..=4)));
+        let binary = (0..1037).map(|_|if next()%2 == 0 {2} else {5}).collect();
+        assert!(matches!(roundtrip(binary)?,Some(9..=20)));
+        for n in 1..160 {
+            for k in 1..=8 {
+                roundtrip((0..n).map(|_| match next()%k {
+                    0 => 2, 1 => 25, 2 => 5, 3 => 10, 4 => 128, 5 => 127,
+                    _ => (next()+1)*2048,
+                }).collect())?;
+            }
+        }
+        let mut rows = vec![(0,0);16];
+        for bad in [&[0,5,16,2][..], &[0,0], &[2,4,0], &[4,1], &[35,1], &[80]] {
+            assert!(unpack_weights(Input(bad),&mut rows).is_err());
+        }
+        let mut overflow = vec![34, 1, 2, 3, 4];
+        put(&mut overflow,u32::MAX as usize);
+        assert!(unpack_weights(Input(&overflow),&mut rows).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cache_is_bounded_and_promotes_hits() {
+        let mut cache = BlockCache::default();
+        let limit = 2*BlockCache::cost(32);
+        for id in [1,2] {cache.insert([id;16],Rc::from(vec![id;32]),limit);}
+        assert!(cache.get(&[1;16]).is_some());
+        cache.insert([3;16],Rc::from(vec![3;32]),limit);
+        assert!(cache.get(&[2;16]).is_none());
+        assert!(cache.get(&[1;16]).is_some());
+        assert_eq!(cache.bytes,limit);
+        cache.insert([4;16],Rc::from(vec![1;limit]),limit);
+        assert!(cache.get(&[4;16]).is_none());
+    }
+
+    #[test]
+    fn prefix_seeks_and_legacy_frames() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("old.sft");
+        let mut cols = Columns::new();
+        for k in [":1terms", "^terms index", "test", "term", "terms", "thing", "العراق"] {
+            cols.insert(k.to_owned(),vec![(0,5), (1,10)]);
+        }
+        write(&path,&[1,2],&cols)?;
+        // Lists this short always use the v1 literal format.
+        let mut bytes = fs::read(&path)?;
+        *bytes.last_mut().unwrap() = 1;
+        fs::write(&path,bytes)?;
+        let directory = Directory::open(&path)?;
+        assert_eq!(directory.all()?,cols);
+        let matched = directory.prefixes(&["term".into(),"الع".into()])?;
+        assert_eq!(matched.keys().map(String::as_str).collect::<Vec<_>>(),["term","terms","العراق"]);
+        assert_eq!(directory.prefixes(&[String::new()])?.len(),5);
+        assert!(directory.prefixes(&[])?.is_empty());
+        fs::remove_file(&path)?;
+        assert!(directory.select(&["term".into()]).is_err());
         Ok(())
     }
 

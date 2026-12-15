@@ -1,0 +1,66 @@
+name: Ten-million-page Balanced benchmark
+on:
+  push:
+    branches: [sift-0.18a]
+    paths: ['benchmarks/scale18.py', '.github/workflows/scale18.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ten-million:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Record host and toolchain
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: cache
+        with:
+          key: scale-v2-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            scale-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            balanced-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-058cf3e8c15e9265f636b3a640de77ed3dadf244-
+          path: |
+            ~/.cargo/registry
+            target/release
+      - run: cargo build --release --locked --bin sift
+      - name: Save dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+      - name: Bundle notices with the tested binary
+        run: |
+          mkdir -p target/release/licenses
+          cp licenses/* target/release/licenses/
+      - uses: actions/upload-artifact@v5
+        with:
+          name: scale18-binary
+          path: |
+            target/release/sift
+            target/release/licenses/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build, query and update ten million pages
+        run: |
+          target/release/sift --version
+          df -h "$RUNNER_TEMP"
+          python3 -I benchmarks/scale18.py target/release/sift --pages 10000000 --output "$RUNNER_TEMP/scale18.json"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: scale18-results
+          path: ${{ runner.temp }}/scale18.json
+          retention-days: 14
+          if-no-files-found: error

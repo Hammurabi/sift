@@ -274,6 +274,7 @@ fn worthwhile(trial: bool, rows: usize, packed: usize, independent: usize) -> bo
 
 #[derive(Default)]
 pub(crate) struct Batch {
+    pub(crate) books:crate::book::Batch,
     enabled: bool,
     trial: bool,
     cells: Vec<Cell>,
@@ -345,6 +346,7 @@ impl Batch {
     }
 
     pub(crate) fn finish(&mut self, db: &Connection) -> Result<()> {
+        self.books.finish(db)?;
         if self.cells.is_empty() { return Ok(()); }
         let cells = std::mem::take(&mut self.cells);
         let frames = std::mem::take(&mut self.frames);
@@ -403,6 +405,7 @@ impl Batch {
 /// A reader and its one-entry cache belong to one read snapshot only.
 #[derive(Default)]
 pub(crate) struct Reader {
+    books: crate::book::Reader,
     active: i64,
     cells: Vec<Cell>,
     references: usize,
@@ -462,6 +465,10 @@ impl Reader {
     pub(crate) fn decode(&mut self, db: &Connection, id: i64, packed: &[u8],
                          title: &str, url: &str) -> Result<(String, String)> {
         match packed.first() {
+            Some(&crate::book::TAG) => {
+                ensure!(title.is_empty(),"unexpected document book title");
+                self.books.get(db,id,packed)
+            }
             Some(&JOINT) => {
                 ensure!(title.is_empty(), "unexpected joint title");
                 let both = crate::entropy::decode(&packed[1..])?;
@@ -504,6 +511,7 @@ impl Reader {
     // Called after validating every live pointer above. Equality also rules
     // out unreferenced groups and stale members left behind after deletion.
     pub(crate) fn verify(&self, db: &Connection) -> Result<()> {
+        self.books.verify(db)?;
         let mut stmt = db.prepare("SELECT id,data FROM display_groups")?;
         let mut rows = stmt.query([])?;
         let mut total = 0;
@@ -518,6 +526,7 @@ impl Reader {
 // Recompress only the affected small group and leave every other pointer
 // intact. This runs before the main DELETE, in the same writer transaction.
 pub(crate) fn forget(db: &Connection, url: &str) -> Result<()> {
+    crate::book::forget(db,url)?;
     let member: Option<(i64, Vec<u8>)> = db.prepare_cached(
         "SELECT id,body FROM docs WHERE url=? AND substr(body,1,1)=x'e9'"
     )?.query_row([url], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;

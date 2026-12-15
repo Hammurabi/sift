@@ -7,7 +7,8 @@ use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{
     collections::{BTreeMap,BTreeSet,HashSet}, fs::{self,File,OpenOptions},
-    path::Path, process::{Child,Command,ExitStatus,Stdio},
+    io::{BufRead,Read,Write}, path::Path, process::{Child,Command,Stdio},
+    sync::mpsc::{self,Receiver,RecvTimeoutError},
     sync::{Arc,OnceLock,RwLock,atomic::{AtomicBool,Ordering::Relaxed}},
     thread, time::{Duration,Instant},
 };
@@ -76,7 +77,25 @@ impl Manifest {
         if self.parts.is_empty() {self.layers=0;}
     }
     fn dead(&self)->usize {self.parts.iter().map(|p|p.ids.len()-p.live()).sum()}
-    fn defer(&self)->bool { self.layers>=10 || (self.dead()>=32 && self.dead()*3>=self.docs as usize) }
+    fn defer(&self)->bool {
+        // A tiny update to a large base should not immediately pay to
+        // rewrite it. Bound read amplification even for very small runs.
+        let dead=self.dead();
+        if self.layers>=10 || (dead>=32 && 3*dead>=self.docs as usize) {return true;}
+        if self.bytes<64<<10 {return false;}
+        let Some(base)=self.parts.first() else {return false;};
+        let (mut retired,mut deltas)=(0u64,0u64);
+        for p in &self.parts {
+            // Approximate reclaimed bytes by local deletion density. A
+            // large, partly retired run may dominate a mostly live range.
+            let rows=p.ids.len() as u64;
+            retired+=p.bytes*(rows-p.live() as u64)/rows.max(1);
+            if p.generation()!=base.generation() {deltas+=p.bytes;}
+        }
+        // Merge sooner for a large update stream once at least half the
+        // bytes are in deltas, or when a quarter of the bytes are obsolete.
+        4*retired>=self.bytes || (self.layers>=5 && 2*deltas>=self.bytes)
+    }
     pub fn validate(&self,bucket:i64)->Result<()> {
         ensure!(self.token.len()==32 && self.token.bytes().all(|c|c.is_ascii_hexdigit()) &&
             self.parts.len()<=WIDTH as usize && self.layers<=(WIDTH as u32)*4 &&
@@ -107,7 +126,7 @@ impl Manifest {
         ensure!(docs==self.docs && bytes==self.bytes && tokens==self.tokens,"invalid Atlas totals");
         Ok(())
     }
-    fn measure(&self,root:&Path)->Result<()> {
+    pub(crate) fn measure(&self,root:&Path)->Result<()> {
         for p in &self.parts {
             let file=root.join(&p.file);
             ensure!(root.join(p.generation()).symlink_metadata()?.is_dir() &&
@@ -128,33 +147,148 @@ fn lock(path:&Path)->Result<File> {
     Ok(file)
 }
 
-pub fn worker(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Value> {
-    ensure!(stage.parent()==Some(dir.join(ROOT).as_path()) &&
-        generation(stage.file_name().and_then(|s|s.to_str()).unwrap_or_default()) &&
-        stage.symlink_metadata()?.is_dir(),"invalid worker stage");
-    let _guard=lock(&stage.join("worker.lock"))?;
-    crate::atlas_build::build(dir,bucket,stage,allowance)
-}
+// Each compiler has exactly one job outstanding. Requests are short JSON
+// lines containing a relative generation name, never an arbitrary path.
+// Replies use a bounded length-prefixed frame because ID maps can be large.
+const MAX_REPORT:usize=32<<20;
+const MAX_REQUEST:u64=128;
 
-fn supervise(mut child:Child, timeout:Duration, stop:&AtomicBool)->Result<ExitStatus> {
-    let start=Instant::now();
+fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()> {
+    let root=dir.join(ROOT);
+    let mut line=Vec::new();
     loop {
-        if let Some(status)=child.try_wait()? {return Ok(status);}
-        if stop.load(Relaxed) || start.elapsed()>=timeout {
-            let _=child.kill();
-            // The thread performing the refresh must never wait indefinitely
-            // for a stuck filesystem or process after requesting termination.
-            let reap=Instant::now();
-            while reap.elapsed()<Duration::from_secs(1) {
-                if child.try_wait()?.is_some() {break;}
-                thread::sleep(Duration::from_millis(10));
-            }
-            bail!("snapshot worker cancelled or timed out after {:.2}s",start.elapsed().as_secs_f64());
-        }
-        thread::sleep(Duration::from_millis(3));
+        line.clear();
+        if (&mut input).take(MAX_REQUEST).read_until(b'\n',&mut line)?==0 {return Ok(());}
+        ensure!(line.last()==Some(&b'\n'),"invalid snapshot request");
+        let (bucket,name,allowance):(i64,String,u64)=serde_json::from_slice(&line)?;
+        ensure!(generation(&name) && root.symlink_metadata()?.is_dir(),"invalid worker stage");
+        let stage=root.join(name);
+        ensure!(stage.symlink_metadata()?.is_dir() &&
+            stage.join(".sift-stage").symlink_metadata()?.is_file(),"invalid worker stage");
+        let result={
+            let _guard=lock(&stage.join("worker.lock"))?;
+            // Reopen the read connection for each request. Idle workers
+            // hold neither a WAL snapshot nor a handle to retired runs.
+            crate::atlas_build::build(dir,bucket,&stage,allowance)
+                .map_err(|e|format!("{e:#}").chars().take(1200).collect::<String>())
+        };
+        let report=serde_json::to_vec(&result)?;
+        ensure!(report.len()<=MAX_REPORT,"unexpected snapshot report");
+        output.write_all(&(report.len() as u32).to_le_bytes())?;
+        output.write_all(&report)?;
+        output.flush()?;
     }
 }
 
+pub fn worker(dir:&Path)->Result<Value> {
+    work_loop(dir,std::io::stdin().lock(),std::io::stdout().lock())?;
+    Ok(Value::Null)
+}
+
+fn read_report(input:&mut impl Read)->Result<Prepared> {
+    let mut header=[0;4];
+    input.read_exact(&mut header)?;
+    let len=u32::from_le_bytes(header) as usize;
+    ensure!((1..=MAX_REPORT).contains(&len),"invalid snapshot report length");
+    let mut bytes=vec![0;len];
+    input.read_exact(&mut bytes)?;
+    let report:std::result::Result<Prepared,String>=serde_json::from_slice(&bytes)?;
+    report.map_err(|message|anyhow::anyhow!("Atlas worker failed: {message}"))
+}
+
+struct Compiler {
+    child:Child,
+    replies:Receiver<Result<Prepared>>,
+}
+
+impl Drop for Compiler {
+    fn drop(&mut self) {
+        // Never block a publisher on a child stuck partway through a
+        // reply. Closing the pipe also releases an idle orphan after a
+        // supervisor crash. A surviving stage remains protected by lock().
+        drop(self.child.stdin.take());
+        if self.child.try_wait().is_ok_and(|s|s.is_some()) {return;}
+        let _=self.child.kill();
+        let reap=Instant::now();
+        while reap.elapsed()<Duration::from_secs(1) {
+            match self.child.try_wait() {
+                Ok(None)=>thread::sleep(Duration::from_millis(1)),
+                _=>break,
+            }
+        }
+    }
+}
+
+impl Compiler {
+    fn start(dir:&Path)->Result<Self> {
+        let root=dir.join(ROOT);
+        let mut cmd=Command::new(std::env::current_exe()?);
+        for (key,_) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("SIFT_") {cmd.env_remove(key);}
+        }
+        let child=cmd.arg("--dir").arg(dir)
+            .arg("--ram-mib").arg((crate::memory::worker_mib()/workers() as u32).max(32).to_string())
+            .arg("snapshot-worker")
+            .env("TMPDIR",&root).env("TEMP",&root).env("TMP",&root).env("SQLITE_TMPDIR",&root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let (send,replies)=mpsc::sync_channel(1);
+        let mut compiler=Self{child,replies};
+        let mut pipe=compiler.child.stdout.take().context("missing worker output pipe")?;
+        // Pipe reads, including partial frames, must not bypass the deadline.
+        thread::Builder::new().name("atlas-reply".into()).spawn(move||loop {
+            let frame=read_report(&mut pipe);
+            let failed=frame.is_err();
+            if send.send(frame).is_err() || failed {break;}
+        })?;
+        Ok(compiler)
+    }
+
+    fn execute(&mut self,job:&Job,allowance:u64,timeout:Duration,stop:&AtomicBool)->Result<Prepared> {
+        let start=Instant::now();
+        let mut line=serde_json::to_vec(&(job.bucket,&job.name,allowance))?;
+        line.push(b'\n');
+        ensure!(line.len()<=MAX_REQUEST as usize,"oversized worker request");
+        // A single tiny write to an empty pipe, including on the first job.
+        self.child.stdin.as_mut().context("missing worker input pipe")?.write_all(&line)?;
+        loop {
+            let left=timeout.saturating_sub(start.elapsed());
+            if left.is_zero() || stop.load(Relaxed) {
+                bail!("snapshot worker cancelled or timed out after {:.2}s",start.elapsed().as_secs_f64());
+            }
+            match self.replies.recv_timeout(left.min(Duration::from_millis(25))) {
+                Ok(frame)=>return frame,
+                Err(RecvTimeoutError::Disconnected)=>bail!("snapshot worker disconnected"),
+                Err(RecvTimeoutError::Timeout)=>{}
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    compiler:Option<Compiler>,
+    starts:usize,
+}
+
+impl Slot {
+    fn run(&mut self,dir:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicBool)->Result<Prepared> {
+        // Taking ownership guarantees a failed, cancelled or panicking job
+        // kills its worker before the supervisor attempts stage cleanup.
+        let mut old=self.compiler.take();
+        if let Some(worker)=old.as_mut() {
+            if worker.child.try_wait()?.is_some() {old=None;}
+        }
+        let mut compiler=match old {
+            Some(worker)=>worker,
+            None=>{self.starts+=1; Compiler::start(dir)?}
+        };
+        let result=compiler.execute(job,allowance,Duration::from_secs(timeout),stop)?;
+        self.compiler=Some(compiler);
+        Ok(result)
+    }
+}
+
+fn slots()->Vec<Slot> {(0..workers()).map(|_|Slot::default()).collect()}
 
 fn remove_stage(root:&Path,name:&str) ->Result<()> {
     let path=root.join(name);
@@ -219,32 +353,14 @@ fn sync_dir(dir:&Path)->Result<()> { File::open(dir)?.sync_all()?; Ok(()) }
 #[cfg(not(unix))]
 fn sync_dir(_: &Path)->Result<()> {Ok(())}
 
-fn compile(dir:&Path,root:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicBool)->Result<Prepared> {
+fn compile(slot:&mut Slot,dir:&Path,root:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicBool)->Result<Prepared> {
     let bucket=job.bucket;
     let name=&job.name;
     let path=root.join(name);
     fs::create_dir(&path)?;
     File::create_new(path.join(".sift-stage"))?;
     if job.full {File::create_new(path.join(".full"))?;}
-    let output=path.join("result.json");
-    let errors=path.join("worker.log");
-    let mut cmd=Command::new(std::env::current_exe()?);
-    for (key,_) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("SIFT_") {cmd.env_remove(key);}
-    }
-    let child=cmd.arg("--dir").arg(dir)
-        .arg("--ram-mib").arg((crate::memory::worker_mib()/workers() as u32).max(32).to_string())
-        .arg("snapshot-worker").arg(bucket.to_string()).arg(&path).arg(allowance.to_string())
-        .env("TMPDIR",&path).env("TEMP",&path).env("TMP",&path).env("SQLITE_TMPDIR",&path)
-        .stdin(Stdio::null()).stdout(File::create_new(&output)?).stderr(File::create_new(&errors)?)
-        .spawn()?;
-    let status=supervise(child,Duration::from_secs(timeout),stop)?;
-    if !status.success() {
-        let log=fs::read_to_string(&errors).unwrap_or_default();
-        bail!("Atlas worker failed ({status}): {}",log.chars().rev().take(1200).collect::<String>().chars().rev().collect::<String>());
-    }
-    ensure!(output.metadata()?.len()<=32<<20,"unexpected snapshot report");
-    let mut built:Prepared=serde_json::from_slice(&fs::read(&output)?)?;
+    let mut built=slot.run(dir,job,allowance,timeout,stop)?;
     let m=&mut built.manifest;
     m.validate(bucket)?;
     let mut added=0;
@@ -258,8 +374,6 @@ fn compile(dir:&Path,root:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicB
     }
     ensure!(added<=allowance,"worker exceeded assigned disk budget");
     m.measure(root)?;
-    fs::remove_file(output)?;
-    fs::remove_file(errors)?;
     sync_dir(&path)?;
     sync_dir(root)?;
     ensure!(!stop.load(Relaxed),"shutdown requested");
@@ -316,7 +430,7 @@ fn publish(s:&Store,root:&Path,job:&Job,m:Manifest)->Result<()> {
 }
 
 pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
-    pass(dir,timeout,stop,true,false)
+    pass(dir,timeout,stop,true,false,&mut slots())
 }
 
 fn plan(db:&Connection,root:&Path,audit:bool,maintenance:bool)->Result<Vec<(i64,bool)>> {
@@ -362,7 +476,7 @@ fn plan(db:&Connection,root:&Path,audit:bool,maintenance:bool)->Result<Vec<(i64,
     Ok(jobs)
 }
 
-fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool)->Result<Value> {
+fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:&mut [Slot])->Result<Value> {
     if !audit {
         let reader=Store::reader(dir)?;
         if !reader.db.prepare("SELECT 1 FROM atlas_pending UNION ALL
@@ -381,6 +495,7 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool)->Res
     let _owner=lock(&root.join("publish.lock"))?;
     sync_dir(&s.dir)?;
     let changed=plan(&s.db,&root,audit,maintenance)?;
+    let starts=pool.iter().map(|w|w.starts).sum::<usize>();
     let mut failures=Vec::new();
     let (mut rebuilt,mut compiled,mut compacted,mut parallel)=(0,0usize,0,0);
     let mut cursor=0;
@@ -397,10 +512,11 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool)->Res
             let name:String=s.db.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
             batch.push(Job{bucket,name,full});
         }
-        let completed=if width==1 {vec![compile(dir,&root,&batch[0],allowance,timeout,stop)]}
+        let completed=if width==1 {vec![compile(&mut pool[0],dir,&root,&batch[0],allowance,timeout,stop)]}
         else {thread::scope(|scope| {
             let parent=&root;
-            let handles=batch.iter().map(|job|scope.spawn(move||compile(dir,parent,job,allowance,timeout,stop)))
+            let handles=batch.iter().zip(pool.iter_mut()).map(|(job,slot)|
+                scope.spawn(move||compile(slot,dir,parent,job,allowance,timeout,stop)))
                 .collect::<Vec<_>>();
             handles.into_iter().map(|h|h.join().unwrap_or_else(|_|Err(anyhow::anyhow!("compiler supervisor failed"))))
                 .collect::<Vec<_>>()
@@ -426,7 +542,9 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool)->Res
     ensure!(failures.is_empty(),"{} failed ranges. {}",failures.len(),failures[0]);
     let (files,documents,tokens):(i64,i64,i64)=s.db.query_row(
         "SELECT files,documents,tokens FROM atlas_totals WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let started=pool.iter().map(|w|w.starts).sum::<usize>()-starts;
     Ok(json!({"rebuilt_buckets":rebuilt,"files":files,"documents":documents,
+        "worker_starts":started,"worker_reuses":changed.len().saturating_sub(started),
         "tokens":tokens,"compiled_documents":compiled,"compacted_buckets":compacted,
         "parallel_workers":parallel,"bytes":atlas_feed::published_bytes(&s.db)?}))
 }
@@ -435,6 +553,7 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool)->Res
 // Start early if waiting the entire interval would consume the available
 // budget. Back off failed passes and use spare time for bounded compaction.
 pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) {
+    let mut pool=slots();
     let mut audit=true;
     let mut seconds=0.25;
     let mut next=Instant::now();
@@ -442,7 +561,7 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
     while !stop.load(Relaxed) {
         let start=Instant::now();
         if start>=next {
-            match pass(dir,timeout,&stop,audit,true) {
+            match pass(dir,timeout,&stop,audit,true,&mut pool) {
                 Ok(report)=>{
                     let done=report["rebuilt_buckets"].as_u64().unwrap_or(0);
                     if done>0 {
@@ -733,6 +852,60 @@ mod tests {
         for bad in ["","0","0s","3hr","18446744073709551615h"] {assert!(duration(bad).is_err());}
     }
     #[test]
+    fn merge_debt_uses_run_sizes() {
+        let run=|id:u32,n:u64|Part{file:format!("gen-{id:032x}/0000/atlas.sft"),
+            ids:(1..=16).collect(),bytes:n,..Part::default()};
+        let mut m=Manifest{parts:vec![run(1,1<<20)],layers:5,..Manifest::default()};
+        m.parts.extend((2..=5).map(|id|run(id,256)));
+        m.recount();
+        assert!(!m.defer());
+        m.parts[0].deleted=vec![0xff,0];
+        assert!(m.defer());
+        m.parts[0].deleted.clear();
+        m.parts[4].bytes=2<<20;
+        m.recount();
+        assert!(m.defer());
+        m.parts[4].bytes=256;
+        m.recount();
+        m.layers=10;
+        assert!(m.defer());
+    }
+
+    #[test]
+    fn worker_handles_multiple_frames_and_rejects_bad_requests()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let mut store=Store::open(temp.path(),None)?;
+        atlas_feed::init(&store.db,true)?;
+        store.put(crate::store::Document{url:"https://fixture.example/one".into(),
+            title:"Test".into(),text:"Testing the persistent compiler".into(),timestamp:100,
+            ..Default::default()})?;
+        let root=temp.path().join(ROOT);
+        fs::create_dir_all(&root)?;
+        let mut commands=Vec::new();
+        for n in 1..=2 {
+            let name=format!("gen-{n:032x}");
+            fs::create_dir(root.join(&name))?;
+            File::create_new(root.join(&name).join(".sift-stage"))?;
+            commands.extend(serde_json::to_vec(&(0,name,16<<20))?);
+            commands.push(b'\n');
+        }
+        let mut output=Vec::new();
+        work_loop(temp.path(),commands.as_slice(),&mut output)?;
+        let mut input=output.as_slice();
+        for n in 1..=2 {
+            let report=read_report(&mut input)?;
+            assert_eq!(report.compiled,1);
+            assert_eq!(report.manifest.parts[0].generation(),format!("gen-{n:032x}"));
+        }
+        assert!(input.is_empty());
+        assert!(work_loop(temp.path(),&b"[0,\"../invalid\",1]\n"[..],Vec::new()).is_err());
+        assert!(work_loop(temp.path(),&[b'0';129][..],Vec::new()).is_err());
+        assert!(read_report(&mut &b"\xff\xff\xff\xff"[..]).is_err());
+        assert!(read_report(&mut &b"\x08\0\0\0abc"[..]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn sleeping_worker() {
         if std::env::var_os("SIFT_TEST_SLEEP").is_some() {thread::sleep(Duration::from_secs(30));}
     }
@@ -741,9 +914,13 @@ mod tests {
         let now=Instant::now();
         let proc=Command::new(std::env::current_exe()?)
             .args(["--exact","live::tests::sleeping_worker"]).env("SIFT_TEST_SLEEP","yes")
-            .stdout(Stdio::null()).spawn()?;
-        let result=supervise(proc, Duration::from_millis(100),&AtomicBool::new(false));
-        assert!(result.unwrap_err().to_string().contains("timed out"));
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+        let (_hold,replies)=mpsc::sync_channel(1);
+        let mut worker=Compiler{child:proc,replies};
+        let job=Job{bucket:0,name:format!("gen-{:032x}",1),full:false};
+        let result=worker.execute(&job,4096,Duration::from_millis(100),&AtomicBool::new(false));
+        drop(worker);
+        assert!(matches!(result,Err(e) if e.to_string().contains("timed out")));
         assert!(now.elapsed()<Duration::from_secs(5));
         Ok(())
     }

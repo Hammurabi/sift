@@ -184,6 +184,26 @@ pub(crate) fn enabled(db: &Connection) -> Result<bool> {
     )?.exists([])?)
 }
 
+pub(crate) fn unified(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='atlas_books'")?
+       .exists([])?)
+}
+
+// A fresh Balanced collection has no second positional index. Retain the
+// empty legacy tables for common metadata, maintenance and SQL compatibility.
+// Version 2 makes pre-0.18 writers reject this layout before modifying it.
+const UNIFIED:&str="
+    DROP TABLE atlas_feed_meta;
+    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=2));
+    INSERT INTO atlas_feed_meta VALUES(1,2);
+    CREATE TABLE atlas_books(id INTEGER PRIMARY KEY AUTOINCREMENT,data BLOB NOT NULL);
+    DROP TRIGGER IF EXISTS packed_new;
+    DROP TRIGGER IF EXISTS packed_removed;
+    CREATE TRIGGER packed_new AFTER INSERT ON docs WHEN 0 BEGIN SELECT 1; END;
+    CREATE TRIGGER packed_removed AFTER DELETE ON docs WHEN 0 BEGIN SELECT 1; END;
+    UPDATE packed_state SET pending=0,estimate=0,stale=0 WHERE id=1;
+";
+
 pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
     let count: i64 = db.query_row(
         "SELECT count(*) FROM main.sqlite_schema WHERE name IN
@@ -192,12 +212,13 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
         [], |r| r.get(0))?;
     if count > 0 {
         ensure!(count == 6 && db.prepare(
-            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=1"
-        )?.exists([])?, "incomplete or unsupported Atlas feed");
+            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
+        )?.exists([if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
         ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
                 "--balanced requires an empty store or an existing Atlas feed. Reimport the original documents into a new directory");
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(UNIFIED)?;
     }
     if requested || count > 0 {
         // Also upgrade a previously journaled store on its first writer open.

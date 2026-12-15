@@ -75,6 +75,7 @@ impl Projection {
 // closes both final slices. Compression and on-disk verification stay
 // shared with the existing standalone reader.
 struct Dictionary {
+    prefix: Vec<u32>,
     bounds: Vec<(u32,u32)>,
     keys: Vec<u8>,
     rows: Rows,
@@ -89,17 +90,30 @@ impl Dictionary {
         let mut keys = Vec::with_capacity(bytes);
         let mut rows = Vec::with_capacity(count);
         let mut bounds = Vec::with_capacity(columns.len()+1);
+        // Keep a first-byte rank table only for large runs. All 257
+        // offsets stay hot, cutting random probes into the key array.
+        let mut prefix=if columns.len()>=4096 {vec![0u32;257]} else {vec![]};
         bounds.push((0,0));
         for (k,v) in columns {
+            if !prefix.is_empty() {
+                prefix[k.as_bytes().first().copied().unwrap_or(0) as usize+1]+=1;
+            }
             keys.extend_from_slice(k.as_bytes());
             rows.extend_from_slice(&v);
             bounds.push((keys.len() as u32,rows.len() as u32));
         }
-        Ok(Self { bounds, keys, rows })
+        for i in 1..prefix.len() {
+            let previous=prefix[i-1];
+            prefix[i]+=previous;
+        }
+        Ok(Self { prefix, bounds, keys, rows })
     }
 
     fn get(&self, key:&str) -> Option<&[(u32,u32)]> {
-        let (mut lo,mut hi)=(0,self.bounds.len()-1);
+        let (mut lo,mut hi)=if self.prefix.is_empty() {(0,self.bounds.len()-1)} else {
+            let b=key.as_bytes().first().copied().unwrap_or(0) as usize;
+            (self.prefix[b] as usize,self.prefix[b+1] as usize)
+        };
         while lo<hi {
             let i=(lo+hi)/2;
             let (a,b)=self.bounds[i];
@@ -161,7 +175,8 @@ impl Segment {
             }
         }
         let columns = Dictionary::pack(index.columns)?;
-        memory += columns.keys.capacity() + 8*(columns.rows.capacity()+columns.bounds.capacity());
+        memory += columns.keys.capacity() + 4*columns.prefix.capacity()
+            + 8*(columns.rows.capacity()+columns.bounds.capacity());
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
         Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new() })
     }
@@ -425,21 +440,62 @@ fn cut(rows:&mut Vec<Point>, k:usize) {
     }
 }
 
+// Exact 1 + .08 + .04 + .03 + .05 maximum boost, rounded outwards.
+// A strict test preserves the global ID tie-break and ignores tiny FP drift.
+const BOOST_BOUND:f64=1.201;
+
+// The disk reader only needs four scalars per lexical finalist. Keep a
+// four-way cache of these signals, never of rankings. The source nonce
+// separates collections and generations, the transaction's score epoch
+// invalidates metadata and PageRank changes, including rollbacks.
+#[derive(Clone,Copy,Default)]
+struct Signal {
+    source:u64,id:i64,epoch:i64,timestamp:i64,quality:f64,seo:f64,pagerank:f64,
+}
+type Set=[Signal;4];
+thread_local! {
+    static SIGNALS:std::cell::RefCell<Vec<Set>> = const {std::cell::RefCell::new(Vec::new())};
+}
+
+fn signal(source:u64,id:i64,epoch:i64,sets:usize,fetch:impl FnOnce()->Result<Candidate>)
+    ->Result<Candidate> {
+    if sets==0 {return fetch();}
+    let hash=(id as u64 ^ source.rotate_left(21)).wrapping_mul(0x9e3779b97f4a7c15);
+    let at=((hash>>32) as usize)%sets;
+    SIGNALS.with(|slots| {
+        let mut slots=slots.borrow_mut();
+        if slots.len()!=sets {slots.resize_with(sets,Default::default);}
+        let bucket=&mut slots[at];
+        if let Some(i)=bucket.iter().position(|v|v.id==id && v.source==source && v.epoch==epoch) {
+            bucket[..=i].rotate_right(1);
+            let v=bucket[0];
+            return Ok(Candidate{quality:v.quality,timestamp:v.timestamp,seo:v.seo,pagerank:v.pagerank,
+                ..Candidate::default()});
+        }
+        let c=fetch()?;
+        bucket.rotate_right(1);
+        bucket[0]=Signal{source,id,epoch,timestamp:c.timestamp,quality:c.quality,seo:c.seo,pagerank:c.pagerank};
+        Ok(c)
+    })
+}
+
 struct Window {
     points: Vec<Point>,
     count: usize,
     wanted: usize,
     floor: f64,
+    next_floor: usize,
     tail: Option<Point>,
 }
 
 impl Window {
     fn new(wanted:usize) -> Self {
-        Self { points:Vec::with_capacity(2*WINDOW), count:0, wanted, floor:0.0, tail:None }
+        Self { points:Vec::with_capacity(2*WINDOW), count:0, wanted, floor:0.0, next_floor:wanted, tail:None }
     }
 
     #[inline]
     fn push(&mut self, segment:u32, doc:u32, id:i64, score:f64) {
+        if score*BOOST_BOUND<self.floor {return;}
         let p=Point { segment, doc, id, score };
         if self.tail.is_some_and(|tail|cmp(&p,&tail)!=Ordering::Less) {return;}
         if self.points.len()==2*WINDOW {
@@ -447,6 +503,7 @@ impl Window {
             // subsequent lexical losers, even with exact-score ties.
             self.tail=Some(*self.points.select_nth_unstable_by(WINDOW,cmp).1);
             self.points.truncate(WINDOW);
+            self.tighten();
         }
         self.points.push(p);
     }
@@ -457,16 +514,27 @@ impl Window {
     // in [1,1.20]. A skipped row cannot displace a winning row from that
     // window: everything it could displace has the same ceiling or lower.
     fn certify(&mut self) {
-        if self.wanted>0 && self.floor==0.0 && self.points.len()>=self.wanted {
-            self.floor = self.points[..self.wanted].iter()
-                .map(|p|p.score).fold(f64::INFINITY, f64::min);
-        }
+        if self.points.len()>=self.next_floor {self.tighten();}
+    }
+
+    fn tighten(&mut self) {
+        if self.wanted==0 || self.points.len()<=self.wanted {return;}
+        // Certify from the actual kth lexical point, rather than the
+        // weakest of the first k encountered. Revisit at geometric growth
+        // boundaries and when trimming the lexical window.
+        let kth=self.points.select_nth_unstable_by(self.wanted-1,cmp).1.score;
+        self.floor=self.floor.max(kth);
+        self.points.retain(|p|p.score*BOOST_BOUND>=self.floor);
+        self.next_floor=(self.points.len()+BLOCK).max(2*self.points.len());
     }
 
     fn finish(mut self, segments:&[Slice<'_>], db:Option<&Connection>, now:i64)
         -> Result<(Vec<Point>,usize)> {
         cut(&mut self.points,WINDOW);
+        self.tighten();
         let mut signals=None;
+        let mut epoch=None;
+        let sets=(crate::memory::scoring_bytes()/4).min(crate::memory::display_cache()/2)/size_of::<Set>();
         // Don't read any shared body until after the global lexical cut.
         // On disk even a very broad query needs at most WINDOW rank rows.
         for p in &mut self.points {
@@ -476,18 +544,29 @@ impl Window {
                     Candidate { timestamp:d.timestamp,quality:d.quality,seo:d.seo,
                                 pagerank:d.pagerank,..Candidate::default() }
                 }
-                Slice::Hot(_,_,false) | Slice::Cold(_)=>{
-                    if signals.is_none() {
-                        signals=Some(db.context("missing live index")?.prepare_cached(
-                            "SELECT d.quality,d.timestamp,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)
-                             FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.id=?")?);
-                    }
-                    let data=signals.as_mut().unwrap().query_row([p.id],|row|Ok(Candidate {
-                        quality:row.get(0)?,timestamp:row.get(1)?,seo:row.get(2)?,pagerank:row.get(3)?,
-                        ..Candidate::default()
-                    })).optional()?;
-                    let Some(c)=data else {p.score=0.0;continue;};
-                    c
+                seg=>{
+                    let source=match seg {
+                        Slice::Hot(s,_,_)=>s.source_id,
+                        Slice::Cold(r)=>r.source_id,
+                    };
+                    let db=db.context("missing live index")?;
+                    let stamp=match epoch {
+                        Some(e)=>e,
+                        None=>{let e=score_epoch(db)?;epoch=Some(e);e}
+                    };
+                    signal(source,p.id,stamp,sets,||{
+                        if signals.is_none() {
+                            signals=Some(db.prepare_cached(
+                                "SELECT d.quality,d.timestamp,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)
+                                 FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.id=?")?);
+                        }
+                        // A missing finalist may have contributed to the floor.
+                        // Retry on mutable search instead of losing a winner.
+                        Ok(signals.as_mut().unwrap().query_row([p.id],|row|Ok(Candidate {
+                            quality:row.get(0)?,timestamp:row.get(1)?,seo:row.get(2)?,pagerank:row.get(3)?,
+                            ..Candidate::default()
+                        }))?)
+                    })?
                 }
             };
             p.score*=c.boost(now);
@@ -511,7 +590,7 @@ fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)]
         if let Some(p) = hot.projected.get(key).filter(|_|out.wanted>0) {
             for (b, indices) in p.order.chunks(BLOCK).enumerate() {
                 out.certify();
-                if p.ceiling(b,hot.index.avg,avg,idf)*1.201 < out.floor { break; }
+                if p.ceiling(b,hot.index.avg,avg,idf)*BOOST_BOUND < out.floor { break; }
                 for &idx in indices {
                     let (d,w) = list[idx as usize];
                     if !segment.hidden(d) {out.push(s,d,segment.id(d),value(d,w));}
@@ -538,33 +617,83 @@ fn pair(expr:&Expr) -> Option<Pair> {
     }
 }
 
-// Merge two increasing sparse axes directly instead of constructing a
-// bitset and a vector of frequencies per candidate. Repeated terms receive
-// their normal separate atom credits, even if both columns are shared.
-fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, lists:&[&[(u32,u32)]],
-       avg:f64, idf:&[f64]) {
-    let (a,b) = (lists[0],lists[1]);
-    let lens = segment.lens();
-    let (mut i,mut j) = (0,0);
-    while i<a.len() || j<b.len() {
-        let x = a.get(i).map_or(u32::MAX, |t|t.0);
-        let y = b.get(j).map_or(u32::MAX, |t|t.0);
-        let d = x.min(y);
-        let mut score = 0.0;
-        let n = norm(lens[d as usize],avg);
-        if x==d {
-            score = idf[0]*packed::saturation(a[i].1,n);
-            i+=1;
-        }
-        if y==d {
-            score += idf[1]*packed::saturation(b[j].1,n);
-            j+=1;
-        }
-        if match mode { Pair::Both=>x==y, Pair::Either=>true, Pair::Except=>x<y } {
+// The support function of the sum of two independent score envelopes
+// equals their summed upper bounds, even if the maximizing documents are
+// different. An OR operand unable to win alone only needs to be evaluated
+// on the other operand's support. Once the advertised count saturates,
+// this also permits pruning a whole run without intersecting the columns.
+fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, keys:&[String],
+       lists:&[&[(u32,u32)]], avg:f64, idf:&[f64]) {
+    let (a,b)=(lists[0],lists[1]);
+    let lens=segment.lens();
+    let mut left=false;
+    let mut right=false;
+    if out.count>=WINDOW && out.wanted!=0 {
+        out.certify();
+        let bound=|i:usize| {
+            if lists[i].is_empty() {return 0.0;}
+            if let Slice::Hot(hot,_,_)=segment {
+                if let Some(p)=hot.projected.get(&keys[i]) {
+                    return p.ceiling(0,hot.index.avg,avg,idf[i]);
+                }
+            }
+            // Bounds also cover recovered phrases and cold columns.
+            idf[i]*2.2
+        };
+        let x=bound(0);
+        let y=if matches!(mode,Pair::Except) {0.0} else {bound(1)};
+        if (x+y)*BOOST_BOUND<out.floor {return;}
+        left=x*BOOST_BOUND<out.floor;
+        right=y*BOOST_BOUND<out.floor;
+    }
+    // Intersect using the shorter axis. Gallop across long gaps instead of
+    // normalizing and scoring nonmatching documents. NOT always drives on A.
+    if !matches!(mode,Pair::Either) || left || right {
+        let reverse=match mode {
+            Pair::Both=>b.len()<a.len(),
+            Pair::Except=>false,
+            Pair::Either=>left && (!right || b.len()<a.len()),
+        };
+        let (lead,mut rest,first)=if reverse {(b,a,1)} else {(a,b,0)};
+        for &(d,w) in lead {
             if segment.hidden(d) {continue;}
+            if rest.len()>=16 && rest[15].0<d {
+                rest=&rest[rest.partition_point(|p|p.0<d)..];
+            } else {
+                while rest.first().is_some_and(|p|p.0<d) {rest=&rest[1..];}
+            }
+            let other=rest.first().filter(|p|p.0==d);
+            match mode {
+                Pair::Both if other.is_none()=>continue,
+                Pair::Except if other.is_some()=>continue,
+                _=>{}
+            }
+            let n=norm(lens[d as usize],avg);
+            let mut score=idf[first]*packed::saturation(w,n);
+            if let Some(&(_,v))=other {score+=idf[1-first]*packed::saturation(v,n);}
             out.push(s,d,segment.id(d),score);
             out.count+=1;
         }
+        return;
+    }
+    let (mut i,mut j)=(0,0);
+    while i<a.len() || j<b.len() {
+        let x=a.get(i).map_or(u32::MAX,|t|t.0);
+        let y=b.get(j).map_or(u32::MAX,|t|t.0);
+        let d=x.min(y);
+        let mut score=0.0;
+        let n=norm(lens[d as usize],avg);
+        if x==d {
+            score=idf[0]*packed::saturation(a[i].1,n);
+            i+=1;
+        }
+        if y==d {
+            score+=idf[1]*packed::saturation(b[j].1,n);
+            j+=1;
+        }
+        if segment.hidden(d) {continue;}
+        out.push(s,d,segment.id(d),score);
+        out.count+=1;
     }
 }
 
@@ -692,14 +821,27 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // verified column or charges the same read again in the scoring pass.
     let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
     let mut checks=48usize;
-    let mut remaining=4usize<<20;
+    let mut remaining=crate::memory::scoring_bytes().clamp(256<<10,16<<20);
+    // Keep borrowed warm slices through the DF pass. Avoid a second binary
+    // search per run and operand while bounding the temporary pointer array.
+    let cells=segments.len().saturating_mul(keys.len());
+    let remember=cells<=32768 && segments.iter().any(|seg|matches!(seg,Slice::Hot(_,_,_)));
+    let mut warm=vec![None;if remember {cells} else {0}];
     for (i,&seg) in segments.iter().enumerate() {
         let selected=match seg {
             Slice::Hot(_,_,_)=>None,
             Slice::Cold(run)=>Some(run.selected(keys)?),
         };
         for (j,key) in keys.iter().enumerate() {
-            if let Some(rows)=seg.list(selected.as_ref(),key) {
+            let rows=match seg {
+                Slice::Hot(h,_,_) if remember=>{
+                    let rows=h.index.columns.get(key);
+                    warm[i*keys.len()+j]=rows;
+                    rows
+                }
+                _=>seg.list(selected.as_ref(),key),
+            };
+            if let Some(rows)=rows {
                 df[j]+=seg.count(rows) as u64;
             } else if let Some(db)=db {
                 if key.starts_with('^') {
@@ -728,6 +870,8 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     let avg=tokens as f64/docs as f64;
     let idf=df.into_iter().map(|d|packed::inverse_frequency(docs,d)).collect::<Vec<_>>();
     let mut out=Window::new(wanted);
+    let unary=matches!(expr,Expr::Atom(0)) && keys.len()==1;
+    let binary=pair(expr).filter(|_|keys.len()==2);
     for (i,&seg) in segments.iter().enumerate() {
         let s=i as u32;
         let selected=match seg {
@@ -737,14 +881,17 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 None=>run.selected(keys)?,
             }),
         };
-        let lists=keys.iter().enumerate().map(|(j,k)|seg.list(selected.as_ref(),k)
-            .or_else(||recovered.get(&(i,j)).map(Vec::as_slice)).unwrap_or_default())
-            .collect::<Vec<_>>();
-        if matches!(expr,Expr::Atom(0)) && keys.len()==1 {
-            single(&mut out,s,seg,&keys[0],lists[0],avg,idf[0]);
-        } else if let Some(mode)=pair(expr).filter(|_|keys.len()==2) {
-            two(&mut out,s,seg,mode,&lists,avg,&idf);
+        let list=|j:usize| {
+            let rows=if remember && selected.is_none() {warm[i*keys.len()+j]}
+                     else {seg.list(selected.as_ref(),&keys[j])};
+            rows.or_else(||recovered.get(&(i,j)).map(Vec::as_slice)).unwrap_or_default()
+        };
+        if unary {
+            single(&mut out,s,seg,&keys[0],list(0),avg,idf[0]);
+        } else if let Some(mode)=binary {
+            two(&mut out,s,seg,mode,keys,&[list(0),list(1)],avg,&idf);
         } else {
+            let lists=(0..keys.len()).map(list).collect::<Vec<_>>();
             // Retain the shared Boolean evaluator's branch-level score
             // credits for nested groups, including inner exclusions.
             let evaluation=matcher::evaluate_with(atoms,expr,seg.lens(),
@@ -1075,6 +1222,89 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn paired_run_bounds_never_drop_a_possible_winner()->Result<()> {
+        let run=seg(0..4096)?;
+        let mut mask=vec![0u8;512];
+        for i in (0..4096).step_by(7) {mask[i/8]|=1<<(i%8);}
+        let view=Slice::Hot(&run,&mask,true);
+        let keys=vec!["a".to_owned(),"b".to_owned()];
+        let a=run.index.columns.get("a").unwrap();
+        let b=run.index.columns.get("b").unwrap();
+        for avg in [1.0,100.0,run.index.avg,2_000_000.0] {
+            for idf in [[1e-6,1.0],[1.0,1e-6],[0.8,1.0]] {
+                for mode in [Pair::Both,Pair::Either,Pair::Except] {
+                    let mut truth=Vec::new();
+                    for &(d,w) in a {
+                        if view.hidden(d) {continue;}
+                        let other=b.binary_search_by_key(&d,|v|v.0).ok();
+                        if matches!(mode,Pair::Both) && other.is_none() ||
+                            matches!(mode,Pair::Except) && other.is_some() {continue;}
+                        let n=norm(view.lens()[d as usize],avg);
+                        let mut score=idf[0]*packed::saturation(w,n);
+                        if let Some(i)=other {score+=idf[1]*packed::saturation(b[i].1,n);}
+                        truth.push((d,score));
+                    }
+                    // Simulate prior high-scoring runs. Once count is capped,
+                    // pruning can ignore both weak singletons and whole runs.
+                    for floor in [0.0,0.2,1.1,2.4,3.8,10.0] {
+                        let mut out=Window::new(10);
+                        out.count=WINDOW;
+                        out.floor=floor;
+                        // Compare the surviving lexical leaders against the
+                        // independently scored subset above the same floor.
+                        two(&mut out,0,view,mode,&keys,&[a,b],avg,&idf);
+                        let mut expected=truth.iter().copied()
+                            .filter(|&(_,score)|score*BOOST_BOUND>=floor).collect::<Vec<_>>();
+                        expected.sort_unstable_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                        out.points.sort_unstable_by(cmp);
+                        let n=expected.len().min(10);
+                        assert!(out.points.len()>=n);
+                        assert_eq!(out.points.iter().take(n).map(|p|(p.doc,p.score)).collect::<Vec<_>>(),expected[..n]);
+                        if floor==10.0 {assert!(out.points.is_empty());}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_rank_boundaries_cover_compact_and_large_runs()->Result<()> {
+        for n in [12,5000] {
+            let mut columns=Columns::new();
+            for i in 0..n {columns.insert(format!("key{i}"),vec![(0,i+1)]);}
+            for k in ["","00","a","aa","être","ז","الطاقة","搜索","🍃"] {
+                columns.insert(k.into(),vec![(0,1)]);
+            }
+            let packed=Dictionary::pack(columns.clone())?;
+            assert_eq!(packed.prefix.is_empty(),n<4096);
+            for (key,list) in columns {
+                assert_eq!(packed.get(&key),Some(list.as_slice()));
+            }
+            for k in ["#","ab","key5001","🚀"] {assert!(packed.get(k).is_none());}
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signal_cache_respects_sources_epochs_and_opt_out()->Result<()> {
+        let s=next_source_id();
+        let t=next_source_id();
+        let mut calls=0;
+        let mut read=|source,epoch,sets|signal(source,8,epoch,sets,||{
+            calls+=1;
+            Ok(Candidate {timestamp:calls,..Candidate::default()})
+        }).map(|v|v.timestamp);
+        assert_eq!(read(s,1,1)?,1);
+        assert_eq!(read(s,1,1)?,1);
+        assert_eq!(read(t,1,1)?,2);
+        assert_eq!(read(s,2,1)?,3);
+        assert_eq!(read(s,1,1)?,1);
+        assert_eq!(read(s,1,0)?,4);
         Ok(())
     }
 

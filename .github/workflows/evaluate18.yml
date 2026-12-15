@@ -1,0 +1,83 @@
+name: Balanced web and multilingual evaluation
+on:
+  push:
+    branches: [sift-0.18a]
+    paths: ['src/**', 'benchmarks/evaluate18.py', 'Cargo.*', '.github/workflows/evaluate18.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PREVIOUS: 51f1944a98d25061357734e17f1bb7d8d4c095bf
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+          persist-credentials: false
+      - name: Record host and toolchain
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: restore
+        with:
+          key: web18-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            scale-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            balanced-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Build candidate
+        run: |
+          cargo build --release --locked --bin sift
+          mkdir -p candidate/licenses
+          cp target/release/sift candidate/
+          cp licenses/* candidate/licenses/
+          candidate/sift --version
+      - uses: actions/upload-artifact@v5
+        with:
+          name: web18-binary
+          path: candidate/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build pinned 0.17a
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          cargo clean --release -p sift
+          cargo build --manifest-path previous/Cargo.toml --release --locked --bin sift
+          cp target/release/sift target/sift-previous
+          cargo clean --manifest-path previous/Cargo.toml --release -p sift
+      - name: Save dependencies and baseline executable
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Compare one WET stream and graded multilingual queries
+        run: |
+          target/sift-previous --version
+          python3 -I benchmarks/evaluate18.py candidate/sift target/sift-previous --output "$RUNNER_TEMP/evaluate18.json"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: web18-measurements
+          path: ${{ runner.temp }}/evaluate18.json
+          retention-days: 30
+          if-no-files-found: error

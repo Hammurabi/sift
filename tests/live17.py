@@ -82,8 +82,12 @@ def exercise(binary, root):
         return {p: p.read_bytes() for p in (directory / "atlas-live").rglob("atlas.sft")}
 
     def refresh(count, expected):
-        report = call("atlas", "refresh")
+        # One process must compile both independent ranges. An unchanged
+        # refresh must not launch even an idle compiler.
+        report = call("--snapshot-workers", "1", "atlas", "refresh")
         assert report["rebuilt_buckets"] == count and report["documents"] == expected, report
+        assert report["worker_starts"] == min(count, 1), report
+        assert report["worker_reuses"] == max(0, count - 1), report
         files = snapshots()
         assert report["files"] == len(files), report
         assert report["bytes"] == sum(map(len, files.values())), report

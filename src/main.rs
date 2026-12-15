@@ -85,7 +85,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     #[command(hide=true)]
-    SnapshotWorker { bucket: i64, stage: PathBuf, allowance: u64 },
+    SnapshotWorker,
     /// Build, check or search an independent compiled lexical snapshot.
     Atlas {
         #[command(subcommand)]
@@ -333,8 +333,8 @@ fn run() -> Result<Value> {
     ensure!(!args.compact_atlas || matches!(args.action,Some(Action::Atlas{command:sift::atlas16::Command::Refresh})),
             "--compact-atlas requires atlas refresh");
     sift::live::configure(args.snapshot_workers,args.ram_mb,args.compact_atlas);
-    if let Some(Action::SnapshotWorker {bucket,stage,allowance}) = &args.action {
-        return sift::live::worker(&dir,*bucket,stage,*allowance);
+    if let Some(Action::SnapshotWorker) = &args.action {
+        return sift::live::worker(&dir);
     }
     if args.balanced && !args.auto.emergency_read_only && matches!(&args.action, None |
             Some(Action::Init { .. } | Action::Import(_) | Action::Crawl(_) | Action::Seed(_))) {
@@ -389,7 +389,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
-        Action::SnapshotWorker {..} | Action::Compile(_) | Action::Atlas { .. } | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
+        Action::SnapshotWorker | Action::Compile(_) | Action::Atlas { .. } | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
         Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;

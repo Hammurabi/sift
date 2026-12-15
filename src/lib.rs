@@ -14,6 +14,7 @@ pub mod segments;
 pub mod server;
 pub mod store;
 pub mod atlas_feed;
+mod book;
 mod atlas_build;
 mod atlas_file;
 mod atlas_source;
