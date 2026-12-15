@@ -402,6 +402,7 @@ fn publish(s:&Store,root:&Path,job:&Job,m:Manifest)->Result<()> {
          ON CONFLICT(bucket) DO UPDATE SET token=excluded.token,manifest=excluded.manifest",
          params![bucket,token,body,m.invalidated])?;
     ensure!(changed==1,"bucket changed during refresh, retrying on next pass");
+    crate::seal19::install(&tx,bucket,&root.join(&job.name),&m)?;
     tx.execute("DELETE FROM atlas_touches WHERE id BETWEEN ? AND ?",
         [bucket*WIDTH+1,(bucket*WIDTH).saturating_add(WIDTH)])?;
     tx.execute("UPDATE atlas_totals SET documents=documents+?,tokens=tokens+?,files=files+? WHERE id=1",
@@ -540,6 +541,20 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
         cursor+=width;
     }
     ensure!(failures.is_empty(),"{} failed ranges. {}",failures.len(),failures[0]);
+    if rebuilt>0 && crate::seal19::enabled(&s.db)? {
+        // Drain freed capture pages in bounded transactions. SQLite emits
+        // one row per moved page, so step each statement to completion.
+        let free:i64=s.db.query_row("PRAGMA freelist_count",[],|row|row.get(0))?;
+        for _ in 0..(free+255)/256 {
+            if stop.load(Relaxed) {break;}
+            let mut vacuum=s.db.prepare("PRAGMA incremental_vacuum(256)")?;
+            let mut moved=vacuum.query([])?;
+            let mut count=0;
+            while moved.next()?.is_some() {count+=1;}
+            if count<256 {break;}
+        }
+        let _=s.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
+    }
     let (files,documents,tokens):(i64,i64,i64)=s.db.query_row(
         "SELECT files,documents,tokens FROM atlas_totals WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let started=pool.iter().map(|w|w.starts).sum::<usize>()-starts;

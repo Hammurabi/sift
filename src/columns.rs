@@ -469,6 +469,11 @@ impl Reader {
     pub(crate) fn decode(&mut self, db: &Connection, id: i64, packed: &[u8],
                          title: &str, url: &str) -> Result<(String, String)> {
         match packed.first() {
+            Some(&crate::leaf19::TAG) => {
+                ensure!(packed.len()==1 && title.is_empty(),"invalid compact display");
+                let (title,body,_)=crate::leaf19::load(db,id)?;
+                Ok((title,body))
+            }
             Some(&crate::book::TAG) => {
                 ensure!(title.is_empty(),"unexpected document book title");
                 self.books.get(db,id,packed)
@@ -530,9 +535,11 @@ impl Reader {
 // Recompress only the affected small group and leave every other pointer
 // intact. This runs before the main DELETE, in the same writer transaction.
 pub(crate) fn forget(db: &Connection, url: &str) -> Result<()> {
+    crate::leaf19::forget(db,url)?;
     crate::book::forget(db,url)?;
     let member: Option<(i64, Vec<u8>)> = db.prepare_cached(
-        "SELECT id,body FROM docs WHERE url=? AND substr(body,1,1)=x'e9'"
+        concat!("SELECT id,body FROM docs WHERE ", store::urls::predicate!("?1"),
+                " AND substr(body,1,1)=x'e9'")
     )?.query_row([url], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
     if let Some((id, tag)) = member {
         let group = key(&tag)?;

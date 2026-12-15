@@ -29,20 +29,21 @@ fn document(db: &Connection, lookup: Lookup) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
     let base = urls::expand(&tx, "SELECT d.id,d.url,title,lang,tier,body,description,
         lower(hex(digest)),timestamp,quality FROM docs d WHERE ")?;
-    let (field, key) = match (lookup.url, lookup.digest) {
+    let (predicate, key) = match (lookup.url, lookup.digest) {
         (Some(address), None) => {
             let canonical = canonical_url(&address)?;
             let key = urls::key(&tx, &canonical, false)?.into_owned();
-            ("url", rusqlite::types::Value::Text(key))
+            (urls::predicate!("?1"), rusqlite::types::Value::Text(key))
         }
         (None, Some(hash)) => {
             let digest = blake3::Hash::from_hex(hash).map_err(|_| anyhow!("invalid body digest"))?;
-            ("digest", rusqlite::types::Value::Blob(digest.as_bytes().to_vec()))
+            ("substr(digest,1,8)=substr(?1,1,8) AND digest=?1",
+             rusqlite::types::Value::Blob(digest.as_bytes().to_vec()))
         }
         _ => return Err(anyhow!("provide either url or digest")),
     };
     // Keep the predicate on the indexed column, never on its expansion.
-    let mut stmt = tx.prepare_cached(&format!("{base}{field}=?"))?;
+    let mut stmt = tx.prepare_cached(&format!("{base}{predicate}"))?;
     let mut rows = stmt.query([key])?;
     let row = rows.next()?.context("document is not indexed")?;
     let id: i64 = row.get(0)?;
@@ -467,5 +468,3 @@ mod tests {
         Ok(())
     }
 }
-
-

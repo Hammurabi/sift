@@ -152,7 +152,14 @@ pub(crate) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
     store.db.busy_timeout(Duration::from_millis(250))?;
     let tx=store.db.unchecked_transaction()?;
     let full=stage.join(".full").exists();
-    let (mut m,changes,batch)=capture(&tx,bucket,stage,allowance,full)?;
+    let sealed=crate::seal19::sealed(&tx,bucket)?;
+    if !sealed {
+        if let Some(manifest)=crate::seal19::prepare(&tx,bucket,stage,allowance)? {
+            let count=manifest.docs;
+            return Ok(json!({"manifest":manifest,"compiled":count}));
+        }
+    }
+    let (mut m,changes,batch)=capture(&tx,bucket,stage,allowance,full && !sealed)?;
     tx.commit()?;
     if !changes.is_empty() {mask(&mut m,&dir.join(ROOT),&changes)?;}
     let compiled=batch.count;
@@ -161,6 +168,11 @@ pub(crate) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let mut parts=Vec::new();
         batch.finish(stage,allowance,&mut parts)?;
         m.parts.extend(parts);
+    }
+    if sealed && full {
+        // A compact store has no independent full-text replay copy.
+        // Fail closed on loss or corruption of its primary publication.
+        crate::seal19::merge(stage,&dir.join(ROOT),&mut m,allowance)?;
     }
     m.recount();
     Ok(json!({"manifest":m,"compiled":compiled}))

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub(crate) type Columns = BTreeMap<String, Vec<(u32, u32)>>;
 const LEGACY: &[u8; 8] = b"SIFT-LX\x01";
 const MAGIC: &[u8; 8] = b"SIFT-LX\x02";
+const COMPACT: &[u8; 8] = b"SIFT-LX\x03";
 const FOOTER: usize = MAGIC.len() + 4 + 32;
 const MAX_DOCS: usize = 4096;
 const MAX_KEY: usize = 65536;
@@ -23,6 +24,7 @@ const MAX_META: usize = 32 << 20;
 const MAX_BLOOM: usize = 1 << 20;
 const MAX_BLOCK: usize = 128 << 10;
 const GROUP: usize = 12 << 10;
+const COMPACT_GROUP: usize = 48 << 10;
 
 fn put(dst: &mut Vec<u8>, mut x: usize) {
     while x >= 128 {
@@ -394,6 +396,89 @@ fn unpack_rows(input: &mut Input<'_>, docs: usize, keep: bool, adaptive: bool) -
     Ok(rows)
 }
 
+// V3 separates a front-coded dictionary from the high-entropy row payloads.
+// Each list can use ordinary IDs or physical coordinates in a co-occurrence
+// layout. Reordering is local to this file. Even lists using the second
+// coordinate system return strictly sorted, original document ordinals.
+const SINGLES: [u32; 16] = [5, 25, 2, 10, 15, 20, 30, 7, 27, 35, 12, 17, 40, 45, 50, 4];
+
+fn layout(docs: usize, columns: &Columns) -> Result<Vec<u16>> {
+    if docs < 256 || columns.len() < 256 { return Ok(Vec::new()); }
+    let mut features = vec![Vec::new(); docs];
+    for (id, list) in columns.values().enumerate() {
+        if !(2..=64).contains(&list.len()) { continue; }
+        for &(d, _) in list {
+            let row = features.get_mut(d as usize).context("invalid layout ordinal")?;
+            if row.len() < 128 { row.push(id as u64); }
+        }
+    }
+    let order = crate::placement16::order(&features);
+    if order.iter().copied().eq(0..docs) { return Ok(Vec::new()); }
+    Ok(order.into_iter().map(|d| d as u16).collect())
+}
+
+fn compact_rows(out: &mut Vec<u8>, docs: usize, rows: &[(u32,u32)], inverse: &[u16])
+    -> Result<usize> {
+    let start = out.len();
+    // Validate before applying any permutation. Preserve all v2 choices,
+    // including the integer outer product with sparse residuals.
+    pack_rows(out, docs, rows)?;
+    if let &[(doc, weight)] = rows {
+        if let Some(i) = SINGLES.iter().position(|&w| w == weight) {
+            out.truncate(start);
+            out.extend_from_slice(&((doc as u16) | (i as u16) << 12).to_le_bytes());
+            return Ok(3);
+        }
+    }
+    let mut mode = 0;
+    if rows.len() >= 2 && out.len() - start > 2 {
+        let mut trial = |kind, candidate: &[(u32,u32)]| -> Result<()> {
+            let data = crate::codec16::encode(candidate, docs as u32)?;
+            if data.len() < out.len() - start {
+                out.truncate(start);
+                out.extend_from_slice(&data);
+                mode = kind;
+            }
+            Ok(())
+        };
+        trial(1, rows)?;
+        if !inverse.is_empty() && rows.len() >= 4 {
+            let mut placed = rows.iter().map(|&(d,w)| (u32::from(inverse[d as usize]), w))
+                .collect::<Vec<_>>();
+            placed.sort_unstable_by_key(|r| r.0);
+            trial(2, &placed)?;
+        }
+    }
+    Ok(mode)
+}
+
+fn expand_compact(data: &[u8], mode: usize, docs: usize, order: &[u16])
+    -> Result<Vec<(u32,u32)>> {
+    match mode {
+        0 => {
+            let mut src = Input(data);
+            let rows = unpack_rows(&mut src, docs, true, true)?;
+            ensure!(src.0.is_empty(), "trailing compact Atlas rows");
+            Ok(rows)
+        }
+        1 => crate::codec16::decode(data, docs as u32),
+        2 => {
+            ensure!(order.len() == docs, "missing Atlas layout");
+            let mut rows = crate::codec16::decode(data, docs as u32)?;
+            for entry in &mut rows { entry.0 = u32::from(order[entry.0 as usize]); }
+            rows.sort_unstable_by_key(|r| r.0);
+            Ok(rows)
+        }
+        3 => {
+            let word = u16::from_le_bytes(data.try_into()?) as usize;
+            let id = word & 4095;
+            ensure!(id < docs, "invalid compact Atlas ordinal");
+            Ok(vec![(id as u32, SINGLES[word >> 12])])
+        }
+        _ => anyhow::bail!("invalid compact Atlas mode"),
+    }
+}
+
 fn probes(key: &str, bytes: usize) -> impl Iterator<Item = usize> {
     let digest = blake3::hash(key.as_bytes());
     let a = u32::from_le_bytes(digest.as_bytes()[..4].try_into().unwrap());
@@ -425,14 +510,21 @@ pub(crate) struct Directory {
     blocks: Vec<Block>,
     digest: [u8; 32],
     adaptive: bool,
+    compact: bool,
+    order: Vec<u16>,
     modified: Option<SystemTime>,
     size: usize,
 }
 
 fn flush(out: &mut BufWriter<File>, meta: &mut Vec<u8>, raw: &mut Vec<u8>,
-         written: &mut usize) -> Result<()> {
+         written: &mut usize, payload: &mut Vec<u8>, compact: bool) -> Result<()> {
+    if compact {
+        let length = raw.len() as u32;
+        raw.append(payload);
+        raw.extend_from_slice(&length.to_le_bytes());
+    }
     ensure!(raw.len() <= MAX_BLOCK, "oversized Atlas block");
-    let data = zstd::bulk::compress(raw, 3)?;
+    let data = zstd::bulk::compress(raw, if compact {9} else {3})?;
     *written += data.len();
     ensure!(*written <= MAX_FILE && data.len() <= 2 * MAX_BLOCK, "Atlas file limit exceeded");
     put(meta, data.len());
@@ -443,13 +535,32 @@ fn flush(out: &mut BufWriter<File>, meta: &mut Vec<u8>, raw: &mut Vec<u8>,
 }
 
 pub(crate) fn write(path: &Path, lens: &[u32], columns: &Columns) -> Result<()> {
+    write_run(path, lens, columns, false)
+}
+
+pub(crate) fn write_compact(path: &Path, lens: &[u32], columns: &Columns) -> Result<()> {
+    write_run(path, lens, columns, true)
+}
+
+fn write_run(path: &Path, lens: &[u32], columns: &Columns, compact: bool) -> Result<()> {
     ensure!((1..=MAX_DOCS).contains(&lens.len()) && columns.len() <= MAX_KEYS
         && columns.values().map(Vec::len).sum::<usize>() <= MAX_ROWS, "oversized Atlas run");
     let mut out = BufWriter::new(File::create_new(path)?);
     let mut meta = Vec::new();
     put(&mut meta, lens.len());
     for &len in lens { put(&mut meta, len as usize); }
-    let bytes = columns.len().clamp(8, MAX_BLOOM).next_power_of_two();
+    let mut inverse = Vec::new();
+    if compact {
+        let order = layout(lens.len(), columns)?;
+        inverse.resize(order.len(), 0u16);
+        put(&mut meta, order.len());
+        for (i, &id) in order.iter().enumerate() {
+            inverse[id as usize] = i as u16;
+            meta.extend_from_slice(&id.to_le_bytes());
+        }
+    }
+    let demand = if compact { columns.len().div_ceil(2) } else { columns.len() };
+    let bytes = demand.clamp(8, MAX_BLOOM).next_power_of_two();
     let mut bloom = vec![0u8; bytes];
     for key in columns.keys() {
         for p in probes(key, bytes) { bloom[p >> 3] |= 1 << (p & 7); }
@@ -458,33 +569,50 @@ pub(crate) fn write(path: &Path, lens: &[u32], columns: &Columns) -> Result<()> 
     meta.extend_from_slice(&bloom);
     let mut written = 0;
     let mut raw = Vec::new();
+    let mut payload = Vec::new();
     let mut previous: &[u8] = &[];
     for (key, rows) in columns {
         ensure!(!key.is_empty() && key.len() <= MAX_KEY, "invalid Atlas key size");
-        let own = rows.len() >= 512;
-        if !raw.is_empty() && own { flush(&mut out, &mut meta, &mut raw, &mut written)?; }
+        let own = !compact && rows.len() >= 512;
+        let large = compact && raw.len()+payload.len()+key.len()+rows.len()*7+64 > MAX_BLOCK;
+        if !raw.is_empty() && (own || large) {
+            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?;
+        }
         if raw.is_empty() {
             put(&mut meta, key.len());
             meta.extend_from_slice(key.as_bytes());
             previous = &[];
         }
         let shared = previous.iter().zip(key.as_bytes()).take_while(|(a, b)| a == b).count();
-        put(&mut raw, shared);
-        put(&mut raw, key.len() - shared);
-        raw.extend_from_slice(&key.as_bytes()[shared..]);
-        pack_rows(&mut raw, lens.len(), rows)?;
+        if compact {
+            let len = key.len() - shared;
+            put(&mut raw, (shared << 4) | (len-1).min(15));
+            if len >= 16 { put(&mut raw, len-16); }
+            raw.extend_from_slice(&key.as_bytes()[shared..]);
+            let start = payload.len();
+            let mode = compact_rows(&mut payload, lens.len(), rows, &inverse)?;
+            put(&mut raw, ((payload.len() - start) << 2) | mode);
+        } else {
+            put(&mut raw, shared);
+            put(&mut raw, key.len() - shared);
+            raw.extend_from_slice(&key.as_bytes()[shared..]);
+            pack_rows(&mut raw, lens.len(), rows)?;
+        }
         previous = key.as_bytes();
-        if raw.len() >= GROUP || own { flush(&mut out, &mut meta, &mut raw, &mut written)?; }
+        let limit = if compact {COMPACT_GROUP} else {GROUP};
+        if raw.len()+payload.len() >= limit || own {
+            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?;
+        }
         ensure!(meta.len() <= MAX_META, "Atlas directory exceeds limit");
     }
-    if !raw.is_empty() { flush(&mut out, &mut meta, &mut raw, &mut written)?; }
+    if !raw.is_empty() { flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?; }
     ensure!(meta.len() <= MAX_META, "Atlas directory exceeds limit");
-    let data = zstd::bulk::compress(&meta, 3)?;
+    let data = zstd::bulk::compress(&meta, if compact {9} else {3})?;
     ensure!(written + data.len() + FOOTER <= MAX_FILE, "Atlas file limit exceeded");
     out.write_all(&data)?;
     out.write_all(blake3::hash(&data).as_bytes())?;
     out.write_all(&(data.len() as u32).to_le_bytes())?;
-    out.write_all(MAGIC)?;
+    out.write_all(if compact { COMPACT } else { MAGIC })?;
     out.flush()?;
     out.get_ref().sync_all()?;
     drop(out);
@@ -567,7 +695,8 @@ impl Directory {
         file.seek(SeekFrom::End(-(FOOTER as i64)))?;
         let mut footer = [0; FOOTER];
         file.read_exact(&mut footer)?;
-        let adaptive = &footer[36..] == MAGIC;
+        let compact = &footer[36..] == COMPACT;
+        let adaptive = compact || &footer[36..] == MAGIC;
         ensure!(adaptive || &footer[36..] == LEGACY, "unknown Atlas run format");
         let digest: [u8; 32] = footer[..32].try_into()?;
         let stored = u32::from_le_bytes(footer[32..36].try_into()?) as usize;
@@ -579,6 +708,18 @@ impl Directory {
         ensure!(docs > 0, "empty Atlas run");
         let mut lens = Vec::with_capacity(docs);
         for _ in 0..docs { lens.push(input.number(u32::MAX as usize)? as u32); }
+        let mut order = Vec::new();
+        if compact {
+            let count = input.number(docs)?;
+            ensure!(count == 0 || count == docs, "invalid Atlas layout size");
+            let mut seen = [false; MAX_DOCS];
+            for _ in 0..count {
+                let id = u16::from_le_bytes(input.take(2)?.try_into()?);
+                ensure!((id as usize) < docs && !seen[id as usize], "bad Atlas permutation");
+                seen[id as usize] = true;
+                order.push(id);
+            }
+        }
         let len = input.number(MAX_BLOOM)?;
         ensure!(len >= 8 && len.is_power_of_two(), "invalid Atlas Bloom filter");
         let bloom = input.take(len)?.to_vec();
@@ -596,14 +737,14 @@ impl Directory {
             offset += size as u64;
         }
         ensure!(offset == end, "unreferenced Atlas blocks");
-        Ok(Self { path: path.into(), lens, bloom, blocks, digest, adaptive, modified, size })
+        Ok(Self { path: path.into(), lens, bloom, blocks, digest, adaptive, compact, order, modified, size })
     }
 
     pub(crate) fn lens(&self) -> &[u32] { &self.lens }
 
     pub(crate) fn memory_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.path.as_os_str().len() + self.lens.capacity() * 4
-            + self.bloom.capacity() + self.blocks.capacity() * std::mem::size_of::<Block>()
+            + self.order.capacity()*2 + self.bloom.capacity() + self.blocks.capacity() * std::mem::size_of::<Block>()
             + self.blocks.iter().map(|b| b.first.capacity() + 32).sum::<usize>()
     }
 
@@ -658,11 +799,26 @@ impl Directory {
                 if limit > 0 { HOT.with(|c| c.borrow_mut().insert(b.tag, data.clone(), limit)); }
                 data
             };
-            let mut input = Input(&raw);
+            let (mut input, mut payload) = if self.compact {
+                let (frame, length) = raw.split_at(raw.len().checked_sub(4).context("missing Atlas dictionary")?);
+                let n = u32::from_le_bytes(length.try_into()?) as usize;
+                ensure!(n > 0 && n < frame.len(), "bad Atlas dictionary length");
+                let (keys, payload) = frame.split_at(n);
+                (Input(keys), Input(payload))
+            } else { (Input(&raw), Input(&[])) };
             word.clear();
             while !input.0.is_empty() {
-                let prefix = input.number(word.len())?;
-                let size = input.number(MAX_KEY - prefix)?;
+                let (prefix, size) = if self.compact {
+                    let code = input.number((word.len()<<4) | 15)?;
+                    let prefix = code >> 4;
+                    let mut size = (code & 15) + 1;
+                    if size == 16 { size += input.number(MAX_KEY)?; }
+                    ensure!(prefix+size <= MAX_KEY, "oversized compact Atlas key");
+                    (prefix, size)
+                } else {
+                    let prefix = input.number(word.len())?;
+                    (prefix, input.number(MAX_KEY - prefix)?)
+                };
                 let suffix = input.take(size)?;
                 ensure!(size > 0 && (word.is_empty() || &word[prefix..] < suffix),
                         "invalid Atlas key ordering");
@@ -679,7 +835,15 @@ impl Directory {
                     Select::Prefix(list) => !key.starts_with(':') && !key.starts_with('^')
                         && list.iter().any(|k| key.starts_with(k.as_str())),
                 };
-                let rows = unpack_rows(&mut input, self.lens.len(), keep, self.adaptive)?;
+                let rows = if self.compact {
+                    let code = input.number((MAX_BLOCK<<2) | 3)?;
+                    let data = payload.take(code >> 2)?;
+                    ensure!(!data.is_empty(), "missing compact Atlas rows");
+                    if keep { expand_compact(data, code & 3, self.lens.len(), &self.order)? }
+                    else { Vec::new() }
+                } else {
+                    unpack_rows(&mut input, self.lens.len(), keep, self.adaptive)?
+                };
                 terms += 1;
                 postings += rows.len();
                 ensure!(terms <= MAX_KEYS && postings <= MAX_ROWS, "oversized Atlas run");
@@ -688,6 +852,7 @@ impl Directory {
                     emit(key, rows)?;
                 }
             }
+            ensure!(payload.0.is_empty(), "unreferenced compact Atlas rows");
         }
         Ok(())
     }
@@ -711,7 +876,9 @@ impl Directory {
     }
 
     pub(crate) fn verify(&self) -> Result<()> {
-        ensure!(Self::open(&self.path)?.digest == self.digest, "Atlas footer changed");
+        let now = Self::open(&self.path)?;
+        ensure!(now.digest == self.digest && self.compact == now.compact && self.adaptive == now.adaptive,
+                "Atlas footer changed");
         self.visit(Select::All, |_, _| Ok(()))
     }
 }
@@ -720,6 +887,63 @@ impl Directory {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn compact_coordinates_and_palettes() -> Result<()> {
+        let docs = 4096;
+        let mut bytes = Vec::new();
+        for &weight in SINGLES.iter().chain(&[u32::MAX]) {
+            let rows = [(4095, weight)];
+            bytes.clear();
+            let mode = compact_rows(&mut bytes, docs, &rows, &[])?;
+            assert_eq!(expand_compact(&bytes, mode, docs, &[])?, rows);
+            if SINGLES.contains(&weight) { assert_eq!(bytes.len(), 2); }
+        }
+        // Even IDs followed by odd IDs collapse a scattered list to one run.
+        let order = (0..4096u16).step_by(2).chain((1..4096u16).step_by(2)).collect::<Vec<_>>();
+        let inverse = (0..4096u16).map(|id| id/2 + 2048*(id%2)).collect::<Vec<_>>();
+        let rows = (0..4096u32).step_by(2).map(|id| (id, 5)).collect::<Vec<_>>();
+        bytes.clear();
+        let mode = compact_rows(&mut bytes, docs, &rows, &inverse)?;
+        assert_eq!(mode, 2);
+        assert_eq!(expand_compact(&bytes, mode, docs, &order)?, rows);
+        assert!(expand_compact(&bytes, mode, docs, &[]).is_err());
+        assert!(expand_compact(&bytes[1..], mode, docs, &order).is_err());
+        assert!(expand_compact(&[12, 0], 3, 10, &[]).is_err());
+        assert!(compact_rows(&mut bytes, docs, &[(4096, 5)], &inverse).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn compact_file_reuses_directory_and_verifies_all_blocks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("compact.sft");
+        let mut cols = Columns::new();
+        for i in 0..4096u32 {
+            let rows = (0..1024).filter(|d| d%32==i%32)
+                .map(|d| (d, if d==i {u32::MAX} else {5})).collect();
+            cols.insert(format!("word{i:04}"), rows);
+        }
+        cols.insert(":1first".into(), vec![(3,25)]);
+        cols.insert("^example phrase".into(), vec![(7,5)]);
+        cols.insert("نص".repeat(MAX_KEY / 4), vec![(3,5),(1000,7)]);
+        cols.insert("末".into(), vec![(1023, 2)]);
+        cols.insert("é".into(), vec![]);
+        let lens = vec![37; 1024];
+        write_compact(&path, &lens, &cols)?;
+        let directory = Directory::open(&path)?;
+        assert!(directory.compact && directory.blocks.len() > 1);
+        assert_eq!(directory.lens(), lens);
+        assert_eq!(directory.all()?, cols);
+        assert_eq!(directory.prefixes(&["word03".into()])?.len(), 100);
+        assert_eq!(directory.select(&["word0035".into()])?["word0035"], cols["word0035"]);
+        directory.verify()?;
+        let mut damaged = fs::read(&path)?;
+        damaged[0] ^= 1;
+        fs::write(&path, damaged)?;
+        assert!(directory.verify().is_err());
+        Ok(())
+    }
 
     #[test]
     fn monotone_codes_cover_dense_sparse_and_boundary_lists() -> Result<()> {

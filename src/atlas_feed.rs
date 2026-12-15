@@ -191,11 +191,13 @@ pub(crate) fn unified(db:&Connection)->Result<bool> {
 
 // A fresh Balanced collection has no second positional index. Retain the
 // empty legacy tables for common metadata, maintenance and SQL compatibility.
-// Version 2 makes pre-0.18 writers reject this layout before modifying it.
+// Version 3 is only created on a new collection. Older writers fail closed.
 const UNIFIED:&str="
     DROP TABLE atlas_feed_meta;
-    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=2));
-    INSERT INTO atlas_feed_meta VALUES(1,2);
+    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=3));
+    INSERT INTO atlas_feed_meta VALUES(1,3);
+    CREATE TABLE atlas_sealed(bucket INTEGER PRIMARY KEY);
+    CREATE TABLE atlas_leaves(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
     CREATE TABLE atlas_books(id INTEGER PRIMARY KEY AUTOINCREMENT,data BLOB NOT NULL);
     DROP TRIGGER IF EXISTS packed_new;
     DROP TRIGGER IF EXISTS packed_removed;
@@ -213,7 +215,7 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
     if count > 0 {
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
-        )?.exists([if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
+        )?.exists([if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
         ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?
                 && !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?
@@ -251,6 +253,11 @@ pub(crate) fn save(db: &Connection, id: i64, data: &[u8]) -> Result<()> {
 
 pub(crate) fn check(db: &Connection) -> Result<()> {
     if enabled(db)? {
+        if crate::seal19::enabled(db)? {
+            crate::leaf19::check(db)?;
+            ensure!(!db.prepare("SELECT 1 FROM atlas_sealed LEFT JOIN atlas_publications USING(bucket)
+                WHERE manifest IS NULL LIMIT 1")?.exists([])?, "missing primary Atlas publication");
+        }
         // pragma_foreign_key_check in Store::check already covers orphan rows.
         ensure!(!db.prepare(
             "SELECT 1 FROM docs d

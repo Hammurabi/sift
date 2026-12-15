@@ -145,6 +145,15 @@ fn decode(db: &Connection, reader: &mut columns::Reader, row: &Row<'_>, verify: 
         tier: "full".into(), ..Document::default()
     };
     let bytes = row.get_ref(8)?.as_blob().context("missing Atlas source")?;
+    if packed == [crate::leaf19::TAG] {
+        // The digest belongs to the accepted body. A retained prefix cannot
+        // reproduce it. The sealed book authenticates its own kept spans.
+        ensure!(bytes.len()==TAG+1 && bytes[0]==SHARED &&
+            row.get_ref(7)?.as_blob()?.len()==32, "invalid sealed capture");
+        d.text=display;
+        d.tier="passage".into();
+        return Ok(d);
+    }
     let shared = bytes.first() == Some(&SHARED);
     if shared {
         let (header, rest) = bytes.split_at_checked(1+TAG).context("truncated Atlas source")?;

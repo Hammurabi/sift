@@ -895,9 +895,9 @@ fn seeds_waiting(db: &Connection) -> Result<bool> {
 fn rotate_schedule(db: &Connection, source: &str, depth: u16, max_queue: usize,
                    choices: &[(Url, i64)]) -> Result<usize> {
     let mut eligible = db.prepare_cached(
-        "SELECT NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)
+        concat!("SELECT NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)
             AND NOT EXISTS (SELECT 1 FROM skim_queue WHERE url=?1)
-            AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?2)"
+            AND NOT EXISTS (SELECT 1 FROM docs WHERE ", crate::store::urls::predicate!("?2"), ")")
     )?;
     for (u, score) in choices.iter().take(32) {
         if *score < 25 || !eligible.query_row(
@@ -956,7 +956,8 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
         "SELECT q.url,q.hops,q.failures,q.etag,q.modified,q.refresh_step,q.last_good,q.feed_stamp,q.published
          FROM skim_queue q WHERE q.rowid=?"
     )?;
-    let mut lookup = db.prepare_cached("SELECT digest FROM docs WHERE url=?")?;
+    let mut lookup = db.prepare_cached(concat!("SELECT digest FROM docs WHERE ",
+        crate::store::urls::predicate!("?1")))?;
     let t = millis();
     let mut origins = HashSet::new();
     let mut out = Vec::new();
@@ -1414,10 +1415,10 @@ fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
         let Schedule { url, depth, hops, due, step, etag, modified, expendable,
                        revalidate, target, choices, last_good, feed_stamp, dates } = entry;
         if let Some(published) = dates.published.filter(|_| dates.indexed) {
-            tx.prepare_cached("INSERT INTO skim_publication(id,published)
-                 SELECT id,?1 FROM docs WHERE url=?2
+            tx.prepare_cached(concat!("INSERT INTO skim_publication(id,published)
+                 SELECT id,?1 FROM docs WHERE ", crate::store::urls::predicate!("?2"), "
                  ON CONFLICT(id) DO UPDATE SET published=excluded.published
-                 WHERE published<>excluded.published")?
+                 WHERE published<>excluded.published"))?
                 .execute(params![published,crate::store::urls::key(&tx,&url,false)?])?;
         }
         let count = queue_len(&tx)?;
@@ -1552,9 +1553,9 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     // which have already exhausted several backoff intervals.
                     if continuous && j.failures >= 3 && j.digest.is_none()
                         && store.db.execute(
-                            "DELETE FROM skim_queue WHERE url=?1
-                             AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?3)
-                             AND (SELECT n_queue FROM live_counts WHERE id=1)>=?2",
+                            concat!("DELETE FROM skim_queue WHERE url=?1
+                             AND NOT EXISTS (SELECT 1 FROM docs WHERE ", crate::store::urls::predicate!("?3"), ")
+                             AND (SELECT n_queue FROM live_counts WHERE id=1)>=?2"),
                             params![j.url, (cfg.max_queue - cfg.max_queue / 10) as i64,
                                     crate::store::urls::key(&store.db, &j.url, false)?],
                         )? > 0
@@ -1619,7 +1620,8 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                                 updated += 1;
                                 if let Some(old) = &j.digest {
                                     changed = Some(store.db.query_row(
-                                        "SELECT EXISTS(SELECT 1 FROM docs WHERE url=?2 AND digest<>?1)",
+                                        concat!("SELECT EXISTS(SELECT 1 FROM docs WHERE ",
+                                            crate::store::urls::predicate!("?2"), " AND digest<>?1)"),
                                         params![old, crate::store::urls::key(&store.db, &j.url, false)?],
                                         |r| r.get::<_, bool>(0),
                                     )?);

@@ -337,7 +337,11 @@ impl Store {
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
         if version < 9 { tx.execute_batch("PRAGMA user_version=9;")?; }
-        tx.execute_batch(SCHEMA)?;
+        if fresh && feed_requested && !compact {
+            urls::init_sampled(&tx)?;
+        } else {
+            tx.execute_batch(SCHEMA)?;
+        }
         // Legacy stores keep their full unique index without a table rewrite.
         if fresh { tx.execute_batch(include_str!("digests.sql"))?; }
         if compact && fresh { urls::init(&tx)?; }
@@ -608,7 +612,8 @@ impl Store {
                 && (source == Source::Live || !withdrawal(&self.db, &d.url, Marker::Check)?)
                 && !self
                     .db
-                    .prepare_cached("SELECT 1 FROM docs WHERE url=? AND timestamp>?")?
+                    .prepare_cached(concat!("SELECT 1 FROM docs WHERE ",
+                        urls::predicate!("?1"), " AND timestamp>?2"))?
                     .exists(params![urls::key(&self.db, &d.url, false)?, d.timestamp])?
             {
                 d.embedding =
@@ -649,7 +654,8 @@ impl Store {
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let (Some(tape), Some(doc)) = (&mut self.tape, replay) {
-                        let id = tx.prepare_cached("SELECT id FROM docs WHERE url=?")?
+                        let id = tx.prepare_cached(concat!("SELECT id FROM docs WHERE ",
+                            urls::predicate!("?1")))?
                             .query_row([urls::key(&tx,&doc.url,false)?], |r|r.get::<_,u32>(0))?;
                         tape.push(id,&doc)?;
                     }
@@ -845,9 +851,11 @@ fn purge(db: &Connection, url: &str) -> Result<bool> {
     let key = urls::key(db, url, false)?;
     let url = key.as_ref();
     crate::columns::forget(db, url)?;
-    db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE url=?)")?
+    db.prepare_cached(concat!("DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE ",
+        urls::predicate!("?1"), ")"))?
         .execute([url])?;
-    Ok(db.prepare_cached("DELETE FROM docs WHERE url=?")?.execute([url])? != 0)
+    Ok(db.prepare_cached(concat!("DELETE FROM docs WHERE ", urls::predicate!("?1")))?
+        .execute([url])? != 0)
 }
 
 // A capture time alone must not invalidate every term position or graph edge.
@@ -1062,7 +1070,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         return Ok(Outcome::Blocked);
     }
     let old: Option<(i64, i64, i64)> = db
-        .prepare_cached("SELECT id,timestamp,size FROM docs WHERE url=?")?
+        .prepare_cached(concat!("SELECT id,timestamp,size FROM docs WHERE ", urls::predicate!("?1")))?
         .query_row([urls::key(db, &d.url, false)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     if old.is_some_and(|(_, t, _)| t > d.timestamp) {
@@ -1076,7 +1084,11 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             if ts != d.timestamp {
                 db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
                     .execute(params![d.timestamp,id])?;
-                if feed { crate::atlas_feed::save(db, id, &crate::atlas_source::retime(db,id,&d)?)?; }
+                // A sealed record's timestamp is a score signal only. Its
+                // original term vector must never be rebuilt from a prefix.
+                if feed && !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ec'")?.exists([id])? {
+                    crate::atlas_feed::save(db, id, &crate::atlas_source::retime(db,id,&d)?)?;
+                }
             }
             return Ok(Outcome::Updated);
         }
@@ -1152,7 +1164,8 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                 db, id, row.get_ref(1)?.as_blob()?, row.get_ref(0)?.as_str()?, &d.url)?;
             (title, text, row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, bool>(4)?)
         };
-        if title == d.title && prior == 0 && class == 0 && (!unified || text==kept) {
+        if title == d.title && prior == 0 && class == 0 && (!unified || (text==kept &&
+            !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ec'")?.exists([id])?)) {
             // Preserve the original ID, its posting membership and any
             // unchanged display group. Do not touch indexed columns just
             // because a link target or vector changed.

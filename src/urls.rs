@@ -1,8 +1,39 @@
-//! Exact URL interning. Only the two copies in docs (row and unique index)
-//! are encoded. FTS, the frontier, link identities and blocks use full URLs.
+//! Exact URL storage. New Balanced stores keep one canonical URL and index
+//! two slices. Prefix-interned stores retain their original key format.
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::borrow::Cow;
+
+// Most keys start with an HTTP scheme. Sample past it and at the tail.
+// The final comparison is always against the complete key, even if all
+// slices collide. Older stores use their existing unique URL index.
+macro_rules! predicate {
+    ($arg:literal) => {
+        concat!("substr(url,9,7)=substr(", $arg, ",9,7) AND substr(url,-7)=substr(",
+                $arg, ",-7) AND url IS ", $arg)
+    };
+}
+pub(crate) use predicate;
+
+pub(super) fn init_sampled(db: &Connection) -> Result<()> {
+    // Rowid already breaks timestamp ties in ascending order. Changing
+    // these declarations only on creation leaves old tables untouched.
+    let schema = super::SCHEMA
+        .replace("url TEXT NOT NULL UNIQUE,", "url TEXT NOT NULL,")
+        .replace("docs(timestamp DESC,id)", "docs(timestamp DESC)");
+    db.execute_batch(&schema)?;
+    db.execute_batch(concat!(
+        "CREATE INDEX url_candidates ON docs(substr(url,9,7),substr(url,-7));
+         CREATE TRIGGER unique_url_insert BEFORE INSERT ON docs
+         WHEN EXISTS (SELECT 1 FROM docs WHERE ", predicate!("NEW.url"), ")
+         BEGIN SELECT RAISE(ABORT,'duplicate document URL'); END;
+         CREATE TRIGGER unique_url_update BEFORE UPDATE OF url ON docs
+         WHEN OLD.url IS NOT NEW.url AND EXISTS (
+            SELECT 1 FROM docs WHERE ", predicate!("NEW.url"), " AND id<>OLD.id)
+         BEGIN SELECT RAISE(ABORT,'duplicate document URL'); END;"
+    ))?;
+    Ok(())
+}
 
 pub fn enabled(db: &Connection) -> Result<bool> {
     Ok(db.prepare_cached(
@@ -74,4 +105,46 @@ pub fn check(db: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Connection, Result, init_sampled};
+
+    #[test]
+    fn sampled_keys_are_exact_and_indexed() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        init_sampled(&db)?;
+        // A later writer runs the ordinary IF NOT EXISTS declarations.
+        db.execute_batch(super::super::SCHEMA)?;
+        let a = "https://example.test/one/common-tail";
+        let b = "https://example.test/two/common-tail";
+        let add = "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,
+                     body,digest,description,size,utility)
+                   VALUES(?1,'example.test','','en','full',123,1,X'00',randomblob(32),'',42,1)";
+        db.execute(add, [a])?;
+        db.execute(add, [b])?;
+        assert_eq!(db.query_row("SELECT count(*) FROM docs WHERE
+            substr(url,9,7)=substr(?1,9,7) AND substr(url,-7)=substr(?1,-7)",
+            [a], |r| r.get::<_, i64>(0))?, 2);
+        assert!(db.execute(add, [a]).is_err());
+        assert!(db.execute("UPDATE docs SET url=? WHERE id=2", [a]).is_err());
+        let lookup = concat!("SELECT id FROM docs WHERE ", predicate!("?1"));
+        let id = |url: &str| db.query_row(lookup, [url], |r| r.get::<_, i64>(0));
+        assert_eq!((id(a)?, id(b)?), (1, 2));
+        let plan = db.query_row(&format!("EXPLAIN QUERY PLAN {lookup}"), [b],
+            |r| r.get::<_, String>(3))?;
+        assert!(plan.contains("SEARCH") && plan.contains("url_candidates"), "{plan}");
+        let query = "SELECT id FROM docs ORDER BY timestamp DESC,id LIMIT 10";
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {query}"))?;
+        let plans = stmt.query_map([], |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(plans.iter().any(|line| line.contains("by_time")));
+        assert!(plans.iter().all(|line| !line.contains("TEMP B-TREE")));
+        assert_eq!(db.execute(concat!("DELETE FROM docs WHERE ", predicate!("?1")), [a])?, 1);
+        assert_eq!(id(b)?, 2);
+        db.execute(add, [a])?;
+        assert_eq!(id(a)?, 3);
+        Ok(())
+    }
 }

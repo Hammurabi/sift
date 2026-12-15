@@ -613,8 +613,8 @@ pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
 fn inspect_snapshot(db: &Connection, url: &str) -> Result<Value> {
     let url = canonical_url(url)?;
     let (id, seo, pagerank, bits, links): (i64, f64, f64, i64, Option<Vec<u8>>) = db.query_row(
-        "SELECT d.id,COALESCE(r.seo,0),COALESCE(r.pagerank,0),COALESCE(r.signals,0),r.links
-           FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.url=?",
+        concat!("SELECT d.id,COALESCE(r.seo,0),COALESCE(r.pagerank,0),COALESCE(r.signals,0),r.links
+           FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE ", crate::store::urls::predicate!("?1")),
         [crate::store::urls::key(db, &url, false)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     ).optional()?.context("URL is not indexed")?;
     let mut factors = json!({});

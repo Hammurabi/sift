@@ -761,9 +761,13 @@ fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u3
     let tape=if crate::atlas_feed::unified(db)? {
         let sql=crate::store::urls::expand(db,"SELECT d.body,d.url FROM docs d WHERE d.id=?")?;
         let (tag,url):(Vec<u8>,String)=db.prepare_cached(&sql)?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let fields=crate::book::normalized(db,id,&tag,&url)?;
-        let cost=size_of::<Tape>()+128+fields.iter().map(String::capacity).sum::<usize>();
-        Tape{fields,cost}
+        if tag==[crate::leaf19::TAG] {
+            Tape::new(&crate::atlas_source::load(db,id)?)?
+        } else {
+            let fields=crate::book::normalized(db,id,&tag,&url)?;
+            let cost=size_of::<Tape>()+128+fields.iter().map(String::capacity).sum::<usize>();
+            Tape{fields,cost}
+        }
     } else {
         Tape::new(&crate::atlas_source::load(db,id)?)?
     };
@@ -981,6 +985,9 @@ fn load_document(db:&Connection,id:i64,evidence:bool)->Result<Option<Doc>> {
         .optional()?;
     let Some((digest,seo,pagerank))=stats else {return Ok(None);};
     let mut doc=display(crate::atlas_source::load(db,id)?,0,seo,pagerank,evidence);
+    if evidence && doc.tier=="passage" {
+        doc.quotes=crate::leaf19::load(db,id)?.2;
+    }
     doc.digest=digest.as_slice().try_into()?;
     Ok(Some(doc))
 }

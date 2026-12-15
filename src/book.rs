@@ -229,9 +229,32 @@ impl Reader {
     }
 }
 
+// Remove a published range atomically. Only books straddling a boundary
+// can have members outside the range, and those must survive intact.
+pub(crate) fn retire(db:&Connection,ids:&[i64])->Result<()> {
+    let mut keys=std::collections::BTreeSet::new();
+    let mut q=db.prepare_cached("SELECT body FROM docs WHERE id=?")?;
+    for &id in ids {
+        let p:Vec<u8>=q.query_row([id],|row|row.get(0))?;
+        keys.insert(key(&p)?);
+    }
+    let mut count=0;
+    for k in keys {
+        let book=decode(&read(db,k)?)?;
+        let keep=book.rows.iter().filter(|r|ids.binary_search(&r.id).is_err())
+            .map(|r|Item{id:r.id,title:book.text(&r.fields[0]),body:book.text(&r.fields[1])})
+            .collect::<Vec<_>>();
+        count+=book.rows.len()-keep.len();
+        replace(db,k,&keep)?;
+    }
+    ensure!(count==ids.len(),"missing input during publication");
+    Ok(())
+}
+
 pub(crate) fn forget(db:&Connection,url:&str)->Result<()> {
     let row:Option<(i64,Vec<u8>)>=db.prepare_cached(
-        "SELECT id,body FROM docs WHERE url=? AND substr(body,1,1)=x'ed'")?
+        concat!("SELECT id,body FROM docs WHERE ", crate::store::urls::predicate!("?1"),
+                " AND substr(body,1,1)=x'ed'"))?
         .query_row([url],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if let Some((id,tag))=row {
         let k=key(&tag)?;
