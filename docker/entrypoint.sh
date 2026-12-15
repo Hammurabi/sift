@@ -18,6 +18,7 @@ if [ "${SIFT_SERVE_ONLY:-false}" = true ]; then
 fi
 
 set -- "$@" --bind 0.0.0.0:8787 \
+    --wal-mib-per-hour "${SIFT_WAL_MIB_PER_HOUR:-0}" \
     --search-workers "${SIFT_SEARCH_WORKERS:-4}" \
     --seed-workers "${SIFT_SEED_WORKERS:-4}" --crawl-workers "${SIFT_CRAWL_WORKERS:-16}" \
     --seed-source "${SIFT_SEED_SOURCE:-cci}" --seed-files "${SIFT_SEED_FILES:-0}" \

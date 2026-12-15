@@ -166,7 +166,7 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
 fn run() -> Result<Value> {
     let args = Cli::parse();
     let (readers,writers) = match &args.action {
-        None => (args.auto.search_workers, 4),
+        None => (args.auto.search_workers, 4 + if args.auto.no_seed { 0 } else { args.auto.seed_workers.min(16) }),
         Some(Action::Serve {workers,..}) => (*workers, 0),
         _ => (1, 0),
     };

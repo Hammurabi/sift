@@ -148,22 +148,28 @@ fn legacy(db: &Connection) -> Result<()> {
 /// solver to avoid writing two scratch tables on each explicit rebuild.
 /// Larger graphs use scratch in the capped database, dropped atomically.
 pub fn rebuild(db: &mut Connection, iterations: u32) -> Result<Value> {
+    rebuild_with_cap(db, iterations, crate::memory::rank_sources().clamp(1, LIVE_SOURCES))
+}
+
+fn rebuild_with_cap(db: &mut Connection, iterations: u32, cap: usize) -> Result<Value> {
     ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     legacy(&tx)?;
     let n: i64 = tx.query_row("SELECT count(*) FROM ranks", [], |r| r.get(0))?;
+    // Let a constrained process spill earlier. The explicit rebuild includes
+    // all sources either way. This cutoff never truncates the graph.
     let sources: i64 = tx.query_row(
         "SELECT count(*) FROM (SELECT id FROM ranks INDEXED BY rank_sources
-         WHERE links IS NOT NULL LIMIT ?1)", [LIVE_SOURCES as i64 + 1], |r| r.get(0)
+         WHERE links IS NOT NULL LIMIT ?1)", [cap as i64 + 1], |r| r.get(0)
     )?;
     // The limit counts link sources, so a large text-only WET store also
     // qualifies. In this transaction there are no concurrent replacements.
-    if sources <= LIVE_SOURCES as i64 {
+    if sources <= cap as i64 {
         let halt = AtomicBool::new(false);
-        let graph = Graph::load(&tx, usize::try_from(n)?, LIVE_SOURCES, &halt)?;
+        let graph = Graph::load(&tx, usize::try_from(n)?, cap, &halt)?;
         let (mass, mut report) = solve(&graph, n as usize, iterations, &halt)?;
         let mut updates = 0;
-        if n > LIVE_SOURCES as i64 {
+        if n > cap as i64 {
             // Graph::load omits isolated nodes in this case. Reset obsolete
             // scores without first resetting every connected document.
             let members: std::collections::HashSet<_> = graph.nodes.iter().map(|x| x.id).collect();
@@ -535,6 +541,38 @@ mod tests {
         assert!(inspect(&s.db, a).is_err());
         assert!(rebuild(&mut s.db, 0).is_err());
         s.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_and_spilled_rebuilds_include_all_sources() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let a = "https://source.example/a";
+        let b = "https://source.example/b";
+        let c = "https://external.example/c";
+        let d = "https://external.example/d";
+        s.put(page(a, "Source", &[b,c]))?;
+        s.put(page(b, "Cycle", &[a]))?;
+        s.put(page(c, "Target", &[]))?;
+        s.put(page(d, "Unlinked", &[]))?;
+        let scores = |db: &Connection| -> Result<Vec<f64>> {
+            let mut query = db.prepare("SELECT pagerank FROM ranks ORDER BY id")?;
+            let values = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(values)
+        };
+        let spilled = rebuild_with_cap(&mut s.db, 20, 1)?;
+        assert_eq!(spilled["scratch"], "database");
+        assert_eq!(spilled["edges"], 3);
+        let before = scores(&s.db)?;
+        assert!(before[2] > 0.0 && before[3] == 0.0);
+        s.db.execute("UPDATE ranks SET pagerank=0.5", [])?;
+        let sparse = rebuild_with_cap(&mut s.db, 20, 2)?;
+        assert_eq!(sparse["scratch"], "memory");
+        assert_eq!(sparse["edges"], 3);
+        for (x,y) in before.into_iter().zip(scores(&s.db)?) {
+            assert!((x-y).abs() < 1e-12);
+        }
         Ok(())
     }
 

@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --release --locked
-      - name: Test automatic packing, broad-query replay and result ordering
+      - name: Check 0.8 consolidation, broad-query replay and exact ordering
         run: python -I benchmarks/scale.py target/release/sift
       - name: Stream a larger web sample and verify consolidation
         run: python -I benchmarks/scale.py target/release/sift --wet

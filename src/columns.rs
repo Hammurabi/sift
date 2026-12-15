@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 const DERIVED: u8 = 0xe8;
 const GROUP: u8 = 0xe9;
 const WIDTH: usize = 8;
+const SPAN: i64 = 2 * WIDTH as i64;
 const TITLE: usize = 1024;
 const DISPLAY: usize = 1536;
 const MAX_GROUP: usize = 1 + WIDTH * (12 + TITLE + DISPLAY);
@@ -115,7 +116,7 @@ fn expand(data: &[u8], group: i64) -> Result<Vec<Cell>> {
     for i in 0..n {
         let p = 1 + i * 8;
         let id = i64::from_le_bytes(raw[p..p+8].try_into()?);
-        ensure!(id > previous && id >= group && id - group < WIDTH as i64, "invalid display id");
+        ensure!(id > previous && id >= group && id - group < SPAN, "invalid display id");
         previous = id;
         let tn = length(0, i);
         let sn = length(1, i);
@@ -138,45 +139,83 @@ fn fetch(db: &Connection, group: i64) -> Result<Vec<Cell>> {
     expand(row.get_ref(0)?.as_blob()?, group)
 }
 
-/// Only newly inserted adjacent documents in this transaction can group.
-/// A batch tail remains in its original representation. No merge or restart
-/// revisits a previously committed document just to improve compression.
+/// Group only fresh records from this transaction. Look for an identical
+/// 48-byte shingle in the first few pages before staging any candidates.
+/// A missed similarity only affects the physical representation.
+const STAGED: [u8; 9] = [0xea; 9];
 #[derive(Default)]
 pub(crate) struct Batch {
+    enabled: bool,
     cells: Vec<Cell>,
-    bytes: usize,
+    frames: Vec<Vec<u8>>,
 }
 
 impl Batch {
+    pub(crate) fn for_docs(docs: &[store::Document]) -> Self {
+        let mut batch = Self::default();
+        if docs.len() >= WIDTH {
+            let mut seen = std::collections::HashSet::with_capacity(32);
+            batch.enabled = docs.iter().take(32).filter_map(|d| d.text.as_bytes().get(64..112))
+                .any(|sample| !seen.insert(sample));
+        }
+        batch
+    }
+
+    fn eligible(&self, title: &str, text: &str) -> bool {
+        self.enabled && !title.is_empty() && (128..=DISPLAY).contains(&text.len())
+    }
+
+    // Insert the final pointer-sized value now. Writing the entire excerpt
+    // and shrinking it later would strand space in SQLite's earlier pages.
+    pub(crate) fn stage<'a>(&self, title: &'a str, text: &str, packed: &'a [u8]) -> (&'a str, &'a [u8]) {
+        if self.eligible(title, text) { ("", &STAGED) } else { (title, packed) }
+    }
+
     pub(crate) fn add(&mut self, db: &Connection, id: i64, title: &str,
-                      text: &str, size: usize) -> Result<()> {
-        if title.is_empty() || text.len() > DISPLAY { return Ok(()); }
-        if self.cells.last().is_some_and(|c| c.id != id - 1) {
-            self.cells.clear();
-            self.bytes = 0;
+                      text: &str, frame: Vec<u8>) -> Result<()> {
+        if !self.eligible(title, text) { return Ok(()); }
+        if self.cells.first().is_some_and(|c| id - c.id >= SPAN) {
+            self.finish(db)?;
         }
         self.cells.push(Cell { id, title: title.into(), text: text.into() });
-        self.bytes += title.len() + size;
-        if self.cells.len() < WIDTH { return Ok(()); }
+        self.frames.push(frame);
+        if self.cells.len() == WIDTH { self.finish(db)?; }
+        Ok(())
+    }
+
+    pub(crate) fn finish(&mut self, db: &Connection) -> Result<()> {
+        if self.cells.is_empty() { return Ok(()); }
         let cells = std::mem::take(&mut self.cells);
-        let bytes = std::mem::take(&mut self.bytes);
+        let frames = std::mem::take(&mut self.frames);
         let first = cells[0].id;
-        let data = compress(&cells)?;
-        // Account for group table and page slack as well as all pointers.
-        // Avoid oversized SQLite overflow records and marginal gains.
-        if data.len() > 3600 || 4 * (data.len() + 128 + WIDTH * 9) > 3 * bytes {
-            return Ok(());
+        let last = cells.last().unwrap().id;
+        let bytes: usize = cells.iter().zip(&frames).map(|(c, f)| c.title.len() + f.len()).sum();
+        if cells.len() >= 4 {
+            let data = compress(&cells)?;
+            // Include the pointer cost and a group-table overhead allowance.
+            // Avoid large overflow records and changes for marginal savings.
+            if data.len() <= 3600 && 4 * (data.len() + 128 + cells.len() * 9) <= 3 * bytes {
+                // A later document in this batch may already have replaced
+                // or evicted one of these rows. Never retain withdrawn data.
+                let live: i64 = db.prepare_cached(
+                    "SELECT count(*) FROM docs WHERE id BETWEEN ? AND ? AND body=?"
+                )?.query_row(params![first, last, &STAGED[..]], |r| r.get(0))?;
+                if live == cells.len() as i64 {
+                    db.prepare_cached("INSERT INTO display_groups(id,data) VALUES(?,?)")?
+                        .execute(params![first, data])?;
+                    let changed = db.prepare_cached(
+                        "UPDATE docs SET body=? WHERE id BETWEEN ? AND ? AND body=?"
+                    )?.execute(params![&reference(first)[..], first, last, &STAGED[..]])?;
+                    ensure!(changed == cells.len(), "display group publication failed");
+                    return Ok(());
+                }
+            }
         }
-        // The same batch may have replaced or evicted an earlier member.
-        // Never introduce a reference to text already withdrawn.
-        let live: usize = db.prepare_cached("SELECT count(*) FROM docs WHERE id BETWEEN ? AND ?")?
-            .query_row([first, id], |r| r.get(0))?;
-        if live != WIDTH { return Ok(()); }
-        db.prepare_cached("INSERT INTO display_groups(id,data) VALUES(?,?)")?
-            .execute(params![first, data])?;
-        let changed = db.prepare_cached("UPDATE docs SET title='',body=? WHERE id BETWEEN ? AND ?")?
-            .execute(params![&reference(first)[..], first, id])?;
-        ensure!(changed == WIDTH, "display group publication failed");
+        // Unprofitable groups and partial replacements stay independent.
+        let mut stmt = db.prepare_cached("UPDATE docs SET title=?,body=? WHERE id=? AND body=?")?;
+        for (c, data) in cells.into_iter().zip(frames) {
+            stmt.execute(params![c.title, data, c.id, &STAGED[..]])?;
+        }
         Ok(())
     }
 }
@@ -335,6 +374,38 @@ mod tests {
         }
         assert!(!store.db.prepare("SELECT 1 FROM display_groups")?.exists([])?);
         store.check()
+    }
+
+    #[test]
+    fn mixed_tiers_and_inflight_replacements_never_expose_staging() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path(), None)?;
+        let mut docs: Vec<_> = (0..12).map(story).collect();
+        docs[2].tier = "full".into();
+        docs[2].text.push_str(&"A long full document ".repeat(110));
+        docs[3].title = "First headline".into();
+        let mut replacement = story(3);
+        replacement.text.push_str(" A correction.");
+        replacement.timestamp += 1;
+        docs.insert(5, replacement);
+        let outcomes = store.put_batch(docs)?;
+        assert_eq!(outcomes[5], Outcome::Updated);
+        assert_eq!(title(&store.db, 3)?, story(3).title);
+        assert_eq!(title(&store.db, 2)?, story(2).title);
+        assert!(!store.db.prepare("SELECT 1 FROM docs WHERE body=?")?
+            .exists([&STAGED[..]])?);
+        store.check()?;
+        // A failed sidecar write must roll back both the document rows and
+        // the transient placeholders, even on a subsequent writer connection.
+        store.db.execute_batch(
+            "CREATE TRIGGER reject_group BEFORE INSERT ON display_groups BEGIN
+             SELECT RAISE(ABORT,'no group'); END;"
+        )?;
+        assert!(store.put_batch((20..28).map(story).collect()).is_err());
+        drop(store);
+        let reopened = Store::open(tmp.path(), None)?;
+        assert_eq!(reopened.stats()?["documents"], 12);
+        reopened.check()
     }
 
     #[test]

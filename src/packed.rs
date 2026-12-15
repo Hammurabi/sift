@@ -42,7 +42,8 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
             "SELECT count(*),coalesce(sum(filters),0),coalesce(sum(shared),0),coalesce(sum(chunks),0),
              coalesce(sum(placements),0),coalesce(sum(reused),0) FROM packed_cost")?
             .query_row([], |r|Ok([r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?]))?;
-        out["format"]=json!("positional-v2");
+        let current=db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='sift_epoch'")?.exists([])?;
+        out["format"]=json!(if current {"positional-v3"} else {"positional-v2"});
         out["legacy_segments"]=json!(segments-built);
         out["routing_bytes"]=json!(filters);
         out["shared_bytes"]=json!(shared);

@@ -67,7 +67,7 @@ def finished(old, new, store, expected):
     assert cli(new, store, "check")["integrity"] == "ok"
     stats = cli(new, store, "stats")
     idx = stats["index"]
-    assert idx["format"] == "positional-v2" and idx["segments"] > 0
+    assert idx["format"] == "positional-v3" and idx["segments"] > 0
     assert idx["legacy_segments"] == idx["pending_documents"] == idx["stale_documents"] == 0
     assert stats["documents"] == idx["packed_documents"] == len(expected["survey"])
     assert snapshot(new, store) == expected

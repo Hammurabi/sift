@@ -77,6 +77,9 @@ pub struct Config {
     /// Minimum seconds between bounded merges. Zero disables this timer.
     #[arg(long,default_value_t=900)]
     pub maintenance_interval_secs:u32,
+    /// Pace automatic collection by SQLite WAL payload MiB per hour. Zero monitors only.
+    #[arg(long,default_value_t=0)]
+    pub wal_mib_per_hour:u32,
 }
 
 pub fn storage_bytes(s:&str)->std::result::Result<u64,String> {
@@ -146,6 +149,12 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
     let mut samples=std::collections::VecDeque::from([(Instant::now(),0_u64,0_u64)]);
     let mut due_check=Instant::now();
     while !halt.load(Ordering::Relaxed) {
+        crate::wear::collect(&store.db);
+        if crate::wear::paused() {
+            view.lock().unwrap().state="paused";
+            tick(&halt,500);
+            continue;
+        }
         if store.pressured().unwrap_or(true) {
             view.lock().unwrap().state="paused";
             if let Err(e)=store.relieve_pressure(){ eprintln!("Skim pressure recovery: {e:#}"); }
@@ -216,6 +225,8 @@ fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<(
     let mut rank_retry=0;
     let mut maintain_retry=0;
     while !halt.load(Ordering::Relaxed) {
+        crate::wear::collect(&s.db);
+        if crate::wear::paused() { tick(&halt,1000); continue; }
         if due(maintained,started,cfg.maintenance_interval_secs) && now()>=maintain_retry {
             match s.maintain().and_then(|_|{
                 s.db.execute("UPDATE service SET maintained=? WHERE id=1",[now()])?;
@@ -225,7 +236,8 @@ fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<(
                 Err(e)=>{eprintln!("Maintenance deferred: {e:#}");maintain_retry=now()+60;}
             }
         }
-        if due(ranked,started,cfg.rank_interval_secs) && now()>=rank_retry {
+        crate::wear::collect(&s.db);
+        if !crate::wear::paused() && due(ranked,started,cfg.rank_interval_secs) && now()>=rank_retry {
             match ranking::refresh(&mut s.db,20,&halt).and_then(|_|{
                 s.db.execute("UPDATE service SET ranked=? WHERE id=1",[now()])?;
                 Ok(())
@@ -272,6 +284,7 @@ fn heartbeat(lease:&mut Heartbeat,db:&Connection,started:i64,running:bool,
         "SELECT ranked,maintained FROM service WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let info=json!({
         "running":running, "started_at":started,
+        "write_pacing":crate::wear::report(), "memory":crate::memory::report(),
         "bootstrap":bootstrap::summary(db,&boot.lock().unwrap(),workers)?,
         "crawl":view.lock().unwrap().clone(),
         "last_rank":ranked,"last_maintain":maintained
@@ -285,6 +298,7 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
     let _owner=acquire(dir)?;
     let s=Store::open(dir,budget)?;
+    crate::wear::start(cfg.wal_mib_per_hour);
     let root=s.dir.clone();
     let crawl_cfg=crawl::Crawl {
         urls:cfg.start_urls.clone(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,

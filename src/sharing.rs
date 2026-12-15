@@ -331,7 +331,7 @@ impl<'a> Builder<'a> {
 // a placement-table lookup, even when its segment also shares other terms.
 type CacheEntry = (blake3::Hash,usize,Rc<Vec<Chunk>>);
 thread_local! {
-    // At most four small placement directories per worker. Key by stored
+    // At most sixteen budgeted placement directories per worker. Key by stored
     // bytes and slot count, including across multiple database snapshots.
     static HOT: RefCell<Vec<CacheEntry>> = const {RefCell::new(Vec::new())};
 }

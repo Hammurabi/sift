@@ -26,6 +26,8 @@ jobs:
         run: rustup default stable
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
+      - name: Verify memory scaling, bounded metadata and result parity
+        run: python -I tests/memory.py ${{ matrix.binary }}
       - name: Check positional segments with and without a mutable tail
         run: python -I tests/packed.py ${{ matrix.binary }}
       - name: Verify shared passages across edits and boundaries

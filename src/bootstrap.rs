@@ -145,6 +145,7 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
             let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             scheduled+=crawl::seed_urls(&tx,&urls,max_queue)? as u64;
             tx.commit()?;
+            crate::wear::collect(&store.db);
             Ok(())
         })?;
         // Count newly scheduled URLs, excluding full queues, duplicate
@@ -160,6 +161,7 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
                 .map(|d|d.url.clone()).collect();
             sampled+=urls.len();
             store.admit_batch(batch)?;
+            crate::wear::collect(&store.db);
             if !urls.is_empty() {
                 let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 crawl::seed_urls(&tx,&urls,(max_queue/4).max(1))?;
@@ -171,6 +173,7 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
     // Failure, cancellation or partial output leaves this bit unset. A later
     // replay is safe because admission checks URL, capture time and content.
     finish(&mut store.db,job.source,*i,accepted)?;
+    crate::wear::collect(&store.db);
     Ok(None)
 }
 
@@ -217,7 +220,9 @@ pub(crate) fn run(
             }
             pressure_check=clock+Duration::from_secs(3);
         }
-        if !paused && active<workers && clock>=release &&
+        crate::wear::collect(&store.db);
+        let backoff = paused || crate::wear::paused();
+        if !backoff && active<workers && clock>=release &&
             jobs.peek().is_some_and(|Reverse((when,_,_))|*when<=clock) {
             let Reverse((_,attempt,job))=jobs.pop().unwrap();
             if attempt>0 { retrying-=1; }
@@ -237,7 +242,7 @@ pub(crate) fn run(
         {
             let mut p=state.lock().unwrap();
             p.active=active;
-            p.state=if paused {"paused"} else if retrying>0 && active==0 {"retrying"} else {"running"};
+            p.state=if backoff {"paused"} else if retrying>0 && active==0 {"retrying"} else {"running"};
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok((job,attempt,result))=>{

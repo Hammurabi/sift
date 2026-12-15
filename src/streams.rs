@@ -467,4 +467,94 @@ mod tests {
         assert!(Blocks::new(&split,6000,posts.len()-1,50.).is_err());
         Ok(())
     }
+
+    // Time integer decoding alone, then the same top-64 task with a heap.
+    // Source rows are fixed and shared between both implementations. The
+    // clustered case deliberately puts the high-frequency winners first.
+    #[test]
+    #[ignore="diagnostic of integer streams before lexicon compression"]
+    fn measure_posting_codec_streams()->Result<()> {
+        use std::{cmp::Reverse,collections::BinaryHeap,hint::black_box,time::{Duration,Instant}};
+        type Item=(u64,Reverse<u32>);
+        let query=|data:&[u8],lengths:&[u32],n:usize,avg:f64|->Result<(Vec<Reverse<Item>>,usize)> {
+            let mut winners=BinaryHeap::<Reverse<Item>>::new();
+            let mut skipped=0;
+            let mut offer=|d:u32,w:u32,cut:f64|->f64 {
+                let tf=f64::from(w)/5.0;
+                let penalty=1.2*(0.25+0.75*f64::from(lengths[d as usize])/avg);
+                let score=(tf*2.2)/(tf+penalty);
+                if score<cut {return cut;}
+                winners.push(Reverse((score.to_bits(),Reverse(d))));
+                if winners.len()>64 {winners.pop();}
+                if winners.len()<64 {return 0.;}
+                let &Reverse((s,_))=winners.peek().unwrap();
+                f64::from_bits(s)
+            };
+            let mut threshold=0.;
+            if let Some(prefix)=impacts(data)? {
+                let mut blocks=Blocks::new(prefix,lengths.len(),n,avg)?;
+                while let Some(block)=blocks.next()? {
+                    if block.upper()*(1.0+64.0*f64::EPSILON)<threshold {
+                        skipped+=1;
+                        continue;
+                    }
+                    block.score(|doc,w|{
+                        threshold=offer(doc,w,threshold);
+                        Ok(())
+                    })?;
+                }
+            } else {
+                for (doc,w) in frequencies(data,lengths.len(),None)? {
+                    threshold=offer(doc,w,threshold);
+                }
+            }
+            Ok((winners.into_sorted_vec(),skipped))
+        };
+        for (case,stride) in [("sparse",8u32),("dense",1),("clustered",1)] {
+            let mut seed=421u32;
+            let mut random=|| {
+                seed^=seed<<13;
+                seed^=seed>>17;
+                seed^=seed<<5;
+                seed
+            };
+            let lengths:Vec<u32>=(0..MAX_DOCS).map(|_|1200+random()%1000).collect();
+            let avg=lengths.iter().map(|&x|f64::from(x)).sum::<f64>()/lengths.len() as f64;
+            let mut posts=Vec::new();
+            for base in (0..MAX_DOCS as u32).step_by(stride as usize) {
+                let doc=base+random()%stride;
+                let mut positions=vec![random()%800];
+                if random()%5==0 {positions.push(800+random()%64);}
+                if random()%11==0 {positions.push(864+random()%64);}
+                if case=="clustered" && doc<512 {positions.extend(930..975);}
+                posts.push(Posting{doc,positions});
+            }
+            let old=encode(&posts)?;
+            let selected=encode_ordered(&posts,&lengths)?;
+            assert_eq!(decode(&selected,MAX_DOCS)?,posts);
+            assert_eq!(frequencies(&selected,MAX_DOCS,None)?,frequencies(&old,MAX_DOCS,None)?);
+            let (top,skipped)=query(&selected,&lengths,posts.len(),avg)?;
+            assert_eq!(query(&old,&lengths,posts.len(),avg)?.0,top);
+            let prefix=if selected.starts_with(TAG) {header(&selected,MAX_DOCS)?.2} else {selected.len()};
+            let frames=[&old,&selected];
+            let rounds=2_097_152/posts.len();
+            let mut times=[[Duration::ZERO;2];2];
+            for r in 0..rounds {
+                for mode in [r%2,1-r%2] {
+                    let data=black_box(frames[mode]);
+                    let now=Instant::now();
+                    black_box(frequencies(data,MAX_DOCS,None)?);
+                    times[mode][0]+=now.elapsed();
+                    let now=Instant::now();
+                    black_box(query(data,&lengths,posts.len(),avg)?);
+                    times[mode][1]+=now.elapsed();
+                }
+            }
+            let [[old_tf,old_top],[new_tf,new_top]]=times.map(|row|row.map(|d|rounds as f64/d.as_secs_f64()));
+            println!("STREAMS {case} postings={} old_bytes={} new_bytes={} impact_bytes={prefix} blocked={} skipped_blocks={skipped} old_tf_docs_s={:.0} new_tf_docs_s={:.0} old_top64_s={old_top:.0} new_top64_s={new_top:.0}",
+                posts.len(),old.len(),selected.len(),impacts(&selected)?.is_some(),
+                old_tf*posts.len() as f64,new_tf*posts.len() as f64);
+        }
+        Ok(())
+    }
 }

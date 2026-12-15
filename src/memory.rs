@@ -16,9 +16,11 @@ struct Plan {
 impl Plan {
     fn new(mib: u32, readers: usize, writers: usize, http: u32) -> Self {
         let readers = readers.clamp(1, 256);
-        let writers = writers.min(8);
+        let writers = writers.min(20);
         Self { mib, readers, connections: readers + writers,
-            packers: writers.clamp(1, 3), http: http.min(mib * 5 / 100).min(256) }
+            // SQLite serializes packers on this database. Reserve a single
+            // staging tape even if many archive workers are downloading.
+            packers: 1, http: http.min(mib * 5 / 100).min(256) }
     }
     fn share(&self, percent: usize, count: usize) -> usize {
         let bytes = u64::from(self.mib) * MIB as u64 * percent as u64 / 100 / count as u64;
@@ -48,6 +50,7 @@ pub(crate) fn scoring_bytes() -> usize { plan().reader(2) }
 pub(crate) fn tape_bytes() -> usize { plan().share(8,plan().packers).min(32 * MIB) }
 pub(crate) fn http_mib() -> u32 { plan().http }
 pub(crate) fn batch_docs() -> usize { (plan().mib as usize / 2).clamp(32, 1024) }
+pub(crate) fn rank_sources() -> usize { (plan().mib as usize * 16).min(12_500) }
 
 pub(crate) fn report() -> Value {
     let p = plan();
@@ -56,6 +59,7 @@ pub(crate) fn report() -> Value {
         "readers":p.readers, "connection_slots":p.connections,
         "sqlite_kib_per_connection":page_kib(), "mmap_bytes_per_connection":mmap_bytes(),
         "http_cache_mib":p.http,"import_batch_docs":batch_docs(),"staging_bytes_per_packer":tape_bytes(),
+        "max_rank_sources_in_memory":rank_sources(),
         "per_reader_bytes": {"bounds":bounds_bytes(),"routing":routing_bytes(),
             "document_maps":map_bytes(),"dictionary":dictionary_bytes(),
             "placements":placement_bytes(),"scoring":scoring_bytes()}

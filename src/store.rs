@@ -483,7 +483,7 @@ impl Store {
             }
             let mut output = Vec::with_capacity(n);
             let mut samples = Vec::new();
-            let mut display = crate::columns::Batch::default();
+            let mut display = crate::columns::Batch::for_docs(&docs);
             for d in docs {
                 if source == Source::Import && withdrawal(&tx, &d.url, Marker::Check)? {
                     output.push(Outcome::Blocked);
@@ -500,6 +500,7 @@ impl Store {
                 }
                 output.push(outcome);
             }
+            display.finish(&tx)?;
             tx.commit()?;
             // Failed batches and duplicate captures never train the model.
             for sample in samples {self.admission.learn(sample);}
@@ -844,13 +845,14 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         reference=format!("@{}",host.len());
         reference.as_str()
     } else {host};
+    let (row_title, row_body) = display.stage(stored_title, kept, &packed);
     db.prepare_cached(
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )?.execute(params![d.url,host,stored_title,d.lang,tier,d.timestamp,d.quality,packed,
+    )?.execute(params![d.url,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
         digest.as_bytes().as_slice(),"",size as i64,(admission_quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
     let id = db.last_insert_rowid();
-    display.add(db, id, stored_title, kept, packed.len())?;
+    display.add(db, id, stored_title, kept, packed)?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
         .execute(params![id, d.title, d.text, d.url])?;
     crate::ranking::record(db, id, &d)?;
