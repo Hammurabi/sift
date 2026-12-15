@@ -1,9 +1,9 @@
 name: Check benchmark measurements
 on:
   push:
-    paths: ['benchmarks/suite/**', 'benchmarks/*12.py', 'docs/evidence-0.12.json', 'docs/coverage12.svg', 'docs/measurements-0.12.json', 'docs/comparison12.md', 'docs/suite12-*.svg', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+    paths: ['benchmarks/suite/**', 'benchmarks/*16.py', 'docs/coverage16.svg', 'docs/measurements-0.16.json', 'benchmarks/*12.py', 'docs/evidence-0.12.json', 'docs/coverage12.svg', 'docs/measurements-0.12.json', 'docs/comparison12.md', 'docs/suite12-*.svg', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
   pull_request:
-    paths: ['benchmarks/suite/**', 'benchmarks/*12.py', 'docs/evidence-0.12.json', 'docs/coverage12.svg', 'docs/measurements-0.12.json', 'docs/comparison12.md', 'docs/suite12-*.svg', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+    paths: ['benchmarks/suite/**', 'benchmarks/*16.py', 'docs/coverage16.svg', 'docs/measurements-0.16.json', 'benchmarks/*12.py', 'docs/evidence-0.12.json', 'docs/coverage12.svg', 'docs/measurements-0.12.json', 'docs/comparison12.md', 'docs/suite12-*.svg', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,10 @@ jobs:
           python3 -I benchmarks/suite/test_suite.py
           python3 -I benchmarks/test_quality12.py
           python3 -I benchmarks/test_evidence12.py
+          python3 -I benchmarks/report16.py
+          python3 -I benchmarks/judged16.py --self-test
+          python3 -I benchmarks/grammar16.py self-test
+          python3 -I benchmarks/dimensions16.py --self-test
       - name: Verify the published tables and charts
         run: |
           set -euo pipefail

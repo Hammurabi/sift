@@ -3,15 +3,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.13-tensor"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.15.0--dev-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.16.0--dev-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release15.md">What changed in 0.15</a> ·
+  <a href="docs/release16.md">What changed in 0.16</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -22,6 +22,17 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+[**0.16 Atlas**](docs/release16.md) · [Build a snapshot](docs/release16.md#build-and-search) · [Results and memory](docs/release16.md#storage-and-memory) · [Raw measurements](docs/measurements-0.16.json) · [0.15](docs/release15.md) · [0.14](docs/release14.md) · [0.13](docs/release13.md)
+
+**One file reproduced all 106 web rankings in both ordinary and evidence-only search.** On 20,955 Common Crawl pages, Atlas Passages used **1,020.25 bytes per page**, down 41.3% from 0.15 Layered. After removing the source databases, the reader matched all 1,045 ordinary and 967 strict URLs in the same order as the full positional index. Atlas Balanced reached **827.84 bytes per page** with the same ordinary rankings and 936 strict matches. [Compare six profiles](#atlas-on-whole-web-pages)
+
+On **5,183 SciFact papers**, the word-only snapshot with rare numbers occupied **257.37 bytes per paper** and reproduced all 600 top-100 rankings for 300 clean claims and 300 typo variants. Clean nDCG@10 was **0.6724** for both readers. [Judged retrieval](docs/release16.md#judged-retrieval-on-scifact)
+
+Atlas is an optional read-only CLI for selected vocabulary and evidence. It opens the compressed file into memory. For crawling, updates, the HTTP API or unrestricted positional search, use the regular index. [Query limits](docs/release16.md#query-guarantees-and-limits) · [Geometric placement](docs/placement16.md) · [64-byte vector study](docs/dimensions16.md) · [Shared text fragments](docs/grammar16.md)
+
+<details>
+<summary>Previous results for the 0.15 streaming compiler</summary>
 
 [**0.15 development results**](docs/release15.md) · [Raw measurements](docs/measurements-0.15.json) · [Compile a collection](docs/release15.md#compile-once-from-the-source) · [Reversible snapshots](docs/release15.md#reversible-snapshots) · [0.14](docs/release14.md) · [0.13](docs/release13.md)
 
@@ -41,6 +52,8 @@ On **300 judged SciFact claims**, a word-focused configuration matched the full 
 </details>
 
 [Spelling and aliases](docs/language15.md) · [Incremental shards](docs/shards15.md) · [Budget tuning](docs/tune15.md) · [Vector experiments](docs/semantic15.md) · [64-byte codes on real questions](docs/dimensions15.md) · [Integer factorization](docs/factor15.md)
+
+</details>
 
 [**0.12 benchmarks**](#search-performance) · 5,520 warm top-ten searches/s on one logical CPU · 41.6% smaller passage stores with full postings and shorter excerpts · [All eleven changes](docs/release12.md)
 
@@ -88,7 +101,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13, 0.14 or 0.15 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13, 0.14, 0.15 or 0.16 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 
@@ -226,6 +239,16 @@ The [paired write test](docs/performance.md#write-volume) recorded **45.8% less 
 Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to pause automatic work near the configured budget. For recovery, `--emergency-read-only` opens only the search listener. [Online backups and integrity checks](docs/operations.md#snapshot-and-restore)
 
 ## Search performance
+
+### Atlas on whole web pages
+
+![Storage, ordinary rankings and strict URL overlap on the same 20,955 pages](docs/coverage16.svg)
+
+The chart compares complete Atlas files with live SQLite storage. **Shared** counts reference URLs recovered in each top ten. **In order** counts identical ordinary lists. **Strict** requires verified body evidence. The first ten queries alone gave every Atlas profile 100/100, while the full 106 exposed missing words and phrases. These figures measure agreement with the positional reference. SciFact provides a separate relevance test.
+
+Passages opened in 2.24 seconds, peaked at 287.89 MiB of RAM and measured 3.82 ms p95 once open, including evidence checks. Balanced opened in 1.76 seconds and measured 2.24 ms p95. These are batch measurements on one logical CPU. The historical multi-engine trials below use a different workload.
+
+[Full results](docs/release16.md#web-results) · [Reproduce](docs/release16.md#reproduction-and-checks) · [Verify the chart](benchmarks/report16.py) · [Earlier whole-page results](docs/release15.md#web-retrieval)
 
 ### Nine engines on 100,000 web passages
 
@@ -544,6 +567,8 @@ python -I tests/ops10.py ./target/release/sift
 python -I tests/release11.py ./target/release/sift
 python -I tests/distill12.py ./target/release/sift
 python -I tests/hybrid12.py ./target/release/sift
+python -I tests/atlas16.py ./target/release/sift
+python -I benchmarks/report16.py
 python -I benchmarks/suite/test_suite.py
 python -I benchmarks/test_quality12.py
 python -I benchmarks/test_evidence12.py
