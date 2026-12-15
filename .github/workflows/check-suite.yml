@@ -1,0 +1,25 @@
+name: Check benchmark measurements
+on:
+  push:
+    paths: ['benchmarks/suite/**', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+  pull_request:
+    paths: ['benchmarks/suite/**', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify fixtures, ranking metrics and SQLite
+        run: python3 -I benchmarks/suite/test_suite.py
+      - name: Verify the published tables and charts
+        run: |
+          set -euo pipefail
+          python3 -I benchmarks/suite/report.py docs/measurements-suite.json "$RUNNER_TEMP/check"
+          for path in "$RUNNER_TEMP"/check/*; do
+            cmp "$path" "docs/$(basename "$path")"
+          done

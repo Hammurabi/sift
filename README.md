@@ -182,6 +182,59 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ## Search performance
 
+### Nine engines on the same passages
+
+[All measurements](docs/comparison.md) · [Raw results and fixture hashes](docs/measurements-suite.json) · [Reproduce locally](benchmarks/suite/protocol.md) · [Run in Actions](https://github.com/Hammurabi/sift/actions/workflows/suite.yml)
+
+We indexed **100,000 English passages** from the November 2026 Common Crawl. Each configuration ran alone. The client and engine shared one logical CPU. We checked document counts before and after restart, sampled stored fields, and checked the IDs returned by each search.
+
+**Typesense needed a separate web run.** Its initial restart passed a health check while the document count was incomplete. On a second machine with the same CPU model, the health endpoint returned success at 28,000 records. The adapter waited for all 100,000 before timing. SIFT and Elasticsearch ran there as controls. Use the “Separate run” group for those comparisons. [Recovery measurements](docs/comparison.md#post-restart-rerun)
+
+Each passage has a synthetic URL, a constant title and up to 1,536 bytes of normalized text. This makes field retention comparable and URLs unusually cheap. Treat the storage figures as a test of short passages. The [complete web import](#storage-and-search-in-010) below includes real URLs and longer pages.
+
+![Logical bytes per passage and indexing throughput across nine engines and three additional SIFT configurations](docs/suite-storage.svg)
+
+**Lucene used the least disk among the full positional indexes in the main run**, at 1,072 bytes per passage. SIFT used 1,512 by default and 1,329 with lossless tokens. Both SIFT modes used exactly 47,587,328 bytes for the index trees. The display codec cut the total by **12.1%**, while indexing fell from 3,790 to 2,823 passages/s.
+
+Discovery averaged **612 bytes**. All 100,000 records entered the sparse tier. It returned hits for 236 of 240 queries and reproduced the complete body for just one of the 66 sampled records. It serves a different purpose from a full-text archive.
+
+The default SIFT build wrote about **1.45 GB** at the host level for 144 MB of input. Token compression brought it to 1.42 GB. The smaller store barely changed the initial write volume. These counters cover a batch build and cannot predict SSD lifetime. [Memory, writes and concurrent updates](docs/comparison.md#indexing-and-memory)
+
+### Retrieving ten ranked IDs
+
+One client issued 240 OR queries drawn from the passages. The chart uses logarithmic scales and shows the median rate of three shuffled passes and the p95 across all 720 requests after the first pass. SQLite runs in process. The other local readers use pipes, and the four servers use loopback HTTP. Those costs are included. None of the timings include UI rendering or snippet selection.
+
+![Warm top-ten throughput and 95th percentile latency by query path](docs/suite-search.svg)
+
+PISA returned **16,693 queries/s** with a static, nonpositional index and a separately counted display store. Tantivy was the fastest local positional reader at **6,582 queries/s**. SIFT 0.10 served **2,203** by default. Fetching one stored result per search brought that to 2,033 and reduced the token mode from 2,401 to 1,716.
+
+#### After a longer warm-up
+
+On a separate machine we held all eight local readers open, warmed each with 10,080 searches and rotated the order for eight rounds. Each reader answered 9,600 timed queries on the same 100,000 passages. Compare the rows within this table.
+
+| Local reader | Median queries/s | Eight-round range | p95 ms |
+| --- | ---: | ---: | ---: |
+| SIFT 0.9 | 1,684 | 1,672–1,696 | 1.190 |
+| SIFT 0.10 | 1,662 | 1,649–1,671 | 1.210 |
+| SIFT 0.10 with tokens | 1,922 | 1,881–1,932 | 1.062 |
+| SQLite FTS5 | 93 | 93–94 | 51.045 |
+| Lucene | 474 | 470–476 | 2.519 |
+| Tantivy | 4,790 | 4,767–4,867 | 0.511 |
+| PISA, static | 12,056 | 11,940–12,120 | 0.244 |
+| SIFT discovery, sparse | 4,399 | 4,368–4,425 | 0.430 |
+
+The default 0.10 release was 1.3% slower than 0.9 in this replay and 1.0% faster in the shorter run. **There is no consistent throughput gain for the default reader.** The ID test skips display decoding. A higher rate there cannot establish that a codec makes full search faster. [Full percentiles and protocol](docs/comparison.md#local-readers-after-10080-warm-up-searches)
+
+### What gets lost when the index shrinks?
+
+![English and Arabic retrieval quality on adapted SciFact and XQuAD questions](docs/suite-quality.svg)
+
+On 300 scientific claims and 240 Arabic questions, **default and lossless SIFT had identical aggregate scores**. Discovery reduced nDCG@10 from 0.609 to 0.277 on science and from 0.827 to 0.469 on Arabic. For research that needs a supporting passage, keep the full index.
+
+The score rewards putting relevant results near the top. These tests shorten both queries and passages. SciFact uses the BEIR test judgments. Arabic uses the annotated parent paragraph from XQuAD. Meilisearch and Typesense rank a union of individual term searches. Small differences between the BM25 readers may reflect ties. [MRR and recall](docs/comparison.md#ranking) · [Inputs and limitations](benchmarks/suite/protocol.md#inputs-and-judgments)
+
+The following historical tests use their own corpora and timing rules. Compare versions within each test.
+
 ### Storage and search in 0.10
 
 ![Five storage policies on 20,955 Common Crawl pages](docs/storage10.svg)
@@ -219,13 +272,23 @@ These are separate [service measurements](docs/performance.md#process-startup-an
 | HTTP on a stable collection | 1,049 | 1,903 | 4.59 ms |
 | HTTP while importing 4,096 pages | 553 | 1,173 | 8.03 ms |
 
-### SIFT, Lucene and SQLite FTS5
+### Replaying the 50,000-document benchmark
 
-![Same-run comparison of SIFT, Lucene and SQLite, returning ten document IDs](docs/engines.svg)
+![Earlier SIFT 0.8, Lucene and SQLite test returning ten ranked internal IDs](docs/engines.svg)
 
-**Lucene led on throughput and p95. SIFT had the lowest p99.** The [comparison harness](benchmarks/engines.py) gave all three engines the same 50,000 synthetic bodies and 20 queries on one logical CPU. Each trial warmed 10,000 searches before timing 5,000.
+The chart shows the original 0.8 run. We repeated the [same harness](benchmarks/engines.py) with 0.10. The generated bodies have the same SHA-256 hash, and the 20 queries and Lucene JAR match. Each run covers all six engine orders with 10,000 warm-up and 5,000 timed searches per trial.
 
-The chart stops at ten ranked **IDs**. It excludes snippets, HTTP and response caches. The APIs and scoring implementations differ. The harness checks counts and a known set of IDs. These timings describe retrieval speed on this fixture. [Ranges, versions and limitations](docs/performance.md#cross-engine-retrieval)
+| Engine | Earlier queries/s | Replay queries/s | Replay p50 | Replay p95 | Replay p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lucene 9.12.3 | 10,807 | 10,215 | 0.046 ms | 0.093 ms | 3.087 ms |
+| SIFT 0.8 → 0.10 | 8,540 | 9,733 | 0.105 ms | 0.189 ms | 0.201 ms |
+| SQLite FTS5 | 399 | 495 | 1.182 ms | 6.129 ms | 9.881 ms |
+
+**Lucene had the highest median throughput. SIFT had the lowest p99.** The two runs used different machines and SQLite versions (3.46.1 and 3.45.1). Compare engines within each column. The change across columns cannot isolate a release effect.
+
+This test times internal IDs on repetitive synthetic text. It excludes field retrieval and HTTP. For the 100,000-passage test above, every adapter has to return external IDs and retain a display copy. That extra work matters, especially for readers that load IDs from stored documents.
+
+[Earlier methods and ranges](docs/performance.md#cross-engine-retrieval) · [Earlier data](docs/measurements-0.8.json) · [Replay data](docs/measurements-replay.json) · [Replay log](https://github.com/Hammurabi/sift/actions/runs/49461095150/job/152258063265)
 
 <details>
 <summary><b>Published benchmarks from other projects</b></summary>
@@ -317,6 +380,7 @@ python -I tests/sites.py ./target/release/sift
 python -I tests/discovery.py ./target/release/sift
 python -I tests/api10.py ./target/release/sift
 python -I tests/ops10.py ./target/release/sift
+python -I benchmarks/suite/test_suite.py
 ```
 
-Each index runs on one machine. SIFT ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See [benchmark commands and limitations](docs/performance.md) before planning a deployment.
+Each index runs on one machine. SIFT ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See the [comparison protocol](benchmarks/suite/protocol.md) and [earlier performance tests](docs/performance.md) before planning a deployment.

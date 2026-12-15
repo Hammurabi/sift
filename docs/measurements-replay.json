@@ -1,0 +1,242 @@
+{
+  "source": "https://github.com/Hammurabi/sift/actions/runs/49461095150/job/152258063265",
+  "harness": "benchmarks/engines.py",
+  "release_build": "804d6de17534bafe212547dd62ca5f46c5662145",
+  "host": "Model name: INTEL(R) XEON(R) PLATINUM 8573C",
+  "configuration": {
+    "cpu": 0,
+    "documents": 50000,
+    "lucene": "9.12.3",
+    "lucene_jar_sha256": "b64a3f8098a7572034fb30085cdee01b34ec81fb0e5a31b471536af58dc6c01b",
+    "queries": [
+      "sentinel",
+      "w199",
+      "w18",
+      "w77",
+      "w3999",
+      "w2281",
+      "topic0",
+      "topic3",
+      "topic11",
+      "featured",
+      "topic0 AND w333",
+      "topic3 AND w404",
+      "topic9 AND w1",
+      "featured AND w48",
+      "featured AND topic7",
+      "w999 OR w177",
+      "w771 OR w6",
+      "w82 OR topic2",
+      "w3890 OR w70",
+      "topic6 OR topic12"
+    ],
+    "sha256": "554edc71b66367e594612c99e794c724ac7a431594b004b26685b09d3960ba6e",
+    "sift": "sift 0.10.0",
+    "sqlite": "3.45.1",
+    "timed": 5000,
+    "tokens_per_body": 98,
+    "warmup": 10000
+  },
+  "footprints": {
+    "lucene_index_with_source_ids_bytes": 10533882,
+    "sift_segments": 2,
+    "sift_whole_store_bytes": 34611200,
+    "sqlite_contentless_bytes": 21934080
+  },
+  "trials": [
+    {
+      "engine": "sift",
+      "p50_us": 104.89099999999999,
+      "p95_us": 185.863,
+      "p99_us": 201.627,
+      "queries_per_second": 9736.080085334017,
+      "slot": 1,
+      "trial": 1
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 45.644,
+      "p95_us": 87.106,
+      "p99_us": 3097.946,
+      "queries_per_second": 10470.0024,
+      "slot": 2,
+      "trial": 1
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1181.232,
+      "p95_us": 5465.982,
+      "p99_us": 9877.078,
+      "queries_per_second": 495.54891826716823,
+      "slot": 3,
+      "trial": 1
+    },
+    {
+      "engine": "sift",
+      "p50_us": 104.817,
+      "p95_us": 187.934,
+      "p99_us": 197.901,
+      "queries_per_second": 9747.620991721713,
+      "slot": 1,
+      "trial": 2
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1184.33,
+      "p95_us": 6154.392,
+      "p99_us": 9908.362,
+      "queries_per_second": 494.4668564415034,
+      "slot": 2,
+      "trial": 2
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 47.36,
+      "p95_us": 91.671,
+      "p99_us": 3082.1,
+      "queries_per_second": 10319.4473,
+      "slot": 3,
+      "trial": 2
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 47.161,
+      "p95_us": 90.732,
+      "p99_us": 3088,
+      "queries_per_second": 10382.7356,
+      "slot": 1,
+      "trial": 3
+    },
+    {
+      "engine": "sift",
+      "p50_us": 105.53800000000001,
+      "p95_us": 189.815,
+      "p99_us": 202.434,
+      "queries_per_second": 9711.531598287025,
+      "slot": 2,
+      "trial": 3
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1197.37,
+      "p95_us": 6451.19,
+      "p99_us": 9894.676,
+      "queries_per_second": 494.0790964268836,
+      "slot": 3,
+      "trial": 3
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 45.933,
+      "p95_us": 94.282,
+      "p99_us": 3059.301,
+      "queries_per_second": 10011.4956,
+      "slot": 1,
+      "trial": 4
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1182.953,
+      "p95_us": 6050.432,
+      "p99_us": 9879.066,
+      "queries_per_second": 495.8100936375103,
+      "slot": 2,
+      "trial": 4
+    },
+    {
+      "engine": "sift",
+      "p50_us": 104.618,
+      "p95_us": 189.358,
+      "p99_us": 200.654,
+      "queries_per_second": 9724.199095173775,
+      "slot": 3,
+      "trial": 4
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1174.249,
+      "p95_us": 6103.167,
+      "p99_us": 9867.028,
+      "queries_per_second": 496.3720900061262,
+      "slot": 1,
+      "trial": 5
+    },
+    {
+      "engine": "sift",
+      "p50_us": 105.525,
+      "p95_us": 189.99699999999999,
+      "p99_us": 201.92100000000002,
+      "queries_per_second": 9730.026462928112,
+      "slot": 2,
+      "trial": 5
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 46.177,
+      "p95_us": 96.558,
+      "p99_us": 3092.304,
+      "queries_per_second": 10111.3436,
+      "slot": 3,
+      "trial": 5
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1181.624,
+      "p95_us": 6481.021,
+      "p99_us": 9882.438,
+      "queries_per_second": 495.3501568453901,
+      "slot": 1,
+      "trial": 6
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 45.93,
+      "p95_us": 94.174,
+      "p99_us": 3085.191,
+      "queries_per_second": 9985.494,
+      "slot": 2,
+      "trial": 6
+    },
+    {
+      "engine": "sift",
+      "p50_us": 104.57900000000001,
+      "p95_us": 188.73499999999999,
+      "p99_us": 201.23999999999998,
+      "queries_per_second": 9753.181863909167,
+      "slot": 3,
+      "trial": 6
+    }
+  ],
+  "medians": [
+    {
+      "engine": "sift",
+      "p50_us": 104.85399999999998,
+      "p95_us": 189.04649999999998,
+      "p99_us": 201.43349999999998,
+      "qps_max": 9753.181863909167,
+      "qps_min": 9711.531598287025,
+      "queries_per_second": 9733.053274131064,
+      "rounds": 6
+    },
+    {
+      "engine": "lucene",
+      "p50_us": 46.055,
+      "p95_us": 92.92250000000001,
+      "p99_us": 3086.5955,
+      "qps_max": 10470.0024,
+      "qps_min": 9985.494,
+      "queries_per_second": 10215.39545,
+      "rounds": 6
+    },
+    {
+      "engine": "sqlite_fts5",
+      "p50_us": 1182.2885,
+      "p95_us": 6128.779500000001,
+      "p99_us": 9880.752,
+      "qps_max": 496.3720900061262,
+      "qps_min": 494.0790964268836,
+      "queries_per_second": 495.44953755627915,
+      "rounds": 6
+    }
+  ]
+}
