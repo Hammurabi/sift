@@ -25,12 +25,16 @@ The server checks the socket peer, the exact HTTP Host including the published p
 
 | Field | Meaning |
 | --- | --- |
-| `format` | `positional-v1` on a current store, including before the first rollover |
+| `format` | `positional-v2` on schema 4, `positional-v1` on a read-only 0.6 directory |
 | `packed_documents` | Live document IDs in sealed segments |
 | `pending_documents` | Searchable documents in the writable FTS5 tail |
 | `stale_documents` | Retired slots awaiting reclamation |
 | `segments`, `blocks` | Segment and term-page counts |
-| `packed_payload_bytes` | Stored map and term-page blobs, including unreclaimed slots. Excludes SQLite overhead, the writable tail, document rows, vectors and other tables. |
+| `legacy_segments` | Sealed 0.6 segments awaiting conversion by `pack` |
+| `shared_chunks`, `placements` | Unique shared passages and the number of stored occurrences |
+| `reused_tokens` | Copies of body token positions represented by shared references beyond the first placement |
+| `shared_bytes`, `routing_bytes` | Compressed placement data and optional routing filter blobs |
+| `packed_payload_bytes` | Maps, term pages, placement and routing blobs including unreclaimed slots. Excludes SQLite overhead, the writable tail, document rows and vectors. |
 
 The two live document counts sum to `documents`. For capacity use `database_used_bytes` and total `bytes` alongside the [index breakdown](index.md).
 

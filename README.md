@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.6.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.7.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -35,20 +35,31 @@
 
 ## Packed index
 
-[Download the tested Linux and Windows builds](https://github.com/Hammurabi/sift/actions/runs/49291326655) · [Index design](docs/index.md) · [Reproduce these numbers](docs/index.md#reproduce-the-measurements)
+[Linux and Windows builds](https://github.com/Hammurabi/sift/actions/runs/49424165298) · [Architecture](docs/index.md) · [Run the benchmarks](docs/index.md#reproduce-the-measurements)
 
-**0.6 keeps every indexed position.** New pages are searchable immediately. SIFT packs older postings into compressed, checksummed segments in the same database. Exact phrases still work beyond the end of a stored snippet.
+**Exact phrase search, even where the snippet ends.** SIFT 0.7 stores repeated passages once per segment when that wins the compressed size comparison. It remembers where each copy belongs. New pages remain searchable while older pages are packed.
 
-| Corpus | Index space saved | Live database saved | Searches/s before → after | Packed p95 |
-| --- | ---: | ---: | ---: | ---: |
-| 4,906 Common Crawl pages | **20.5%** | 14.5% | 773 → **1,352** | 1.26 ms |
-| 10,000 generated documents | **47.9%** | 17.4% | 617 → **1,237** | 1.78 ms |
+| During ingestion | During search |
+| --- | --- |
+| Compare Rice, fixed-width and combinatorial encodings | Skip segments that cannot contain a required word |
+| Reuse repeated title and URL text inside short display copies | Eliminate 128-document blocks that cannot reach the current cutoff |
+| Learn which URL families yield useful content for the bytes fetched | Rebuild exact offsets across shared passage boundaries |
 
-Both rows compare the same documents before and after packing on [one logical Linux CPU](https://github.com/Hammurabi/sift/actions/runs/49291326558). The baseline uses optimized FTS5. Each phase runs 400 warm, serial top-ten queries. All 18 test queries returned the same ordered top ten before and after packing.
+**28 of 28 comparison queries matched** on candidate count and the ordered URLs, titles and snippets in the first ten results. One Linux logical CPU ran four alternating rounds of 200 warm lexical searches per build and phase.
 
-**How much fits?** The [larger run](docs/sizing.md#measured-on-sift-06) retained 20,955 web pages at **4,157 bytes/page** after packing. The 120,000 generated records averaged 860 bytes/page. The 1.5-billion-page target on a 2 TB drive requires about 877 bytes/page under SIFT's storage policy.
+| Packed corpus | Live bytes/page | Live size vs 0.6 | Searches/s | Throughput vs 0.6 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Web, 4,906 | 4,043 | -1.9% | 1,523 | -6.6% | 1.14 ms |
+| Templates, 4,096 | 687 | -6.0% | 1,058 | +7.3% | 1.76 ms |
+| Generated, 10,000 | 827 | -3.5% | 1,405 | -0.7% | 1.63 ms |
 
-For an existing store, stop writers and back up the directory before the first 0.6 write. Upgrade every reader. The first write updates the schema. To convert the existing index immediately, run
+On the November 2026 Common Crawl sample, 347 shared passages represented 138,941 repeated token positions. The web index shrank 1.3%, while reading the packed collection took longer. A [repeat comparison](https://github.com/Hammurabi/sift/actions/runs/49423323563) measured a 7.5% web throughput drop. The byte figures count live database pages.
+
+**A whole archive object** retained 20,955 web pages at **4,093 live bytes/page**. That run reached **505 searches/s** with p95 of **2.62 ms** after packing. The 1.5-billion-page goal would allow about **877 bytes per page** under the 2 TB policy, including the index and metadata. The web measurements are still well above that target.
+
+See the [0.7 versus 0.6 comparison](https://github.com/Hammurabi/sift/actions/runs/49423718142) and the [larger consolidation checks](https://github.com/Hammurabi/sift/actions/runs/49423718090) for workloads, timings and limitations. The [capacity worksheet](docs/sizing.md) covers the 1–2 TB budget.
+
+For an existing store, stop writers and back up the directory before the first 0.7 write. Upgrade every reader. The first write updates the schema. To convert the existing index immediately, run
 
 ```sh
 sift --dir ./sift-data pack
@@ -60,7 +71,7 @@ Automatic collection packs batches on its own. [Operations](docs/operations.md#u
 
 ## JavaScript pages
 
-[Headless browser tests](https://github.com/Hammurabi/sift/actions/runs/49285707177) · [Performance measurements](docs/rendering.md#performance)
+[Headless browser tests](https://github.com/Hammurabi/sift/actions/runs/49421776958) · [Performance measurements](docs/rendering.md#performance)
 
 **Three stages, one index.** Skim looks for the article in the server response, reads selected publishing data on thin pages and can send the remaining JavaScript shells to a separate Chromium worker. The engine still runs on its own. Neither Chromium nor Python is installed by the Rust build.
 
@@ -167,7 +178,7 @@ Open `http://192.168.1.20:8787/` from a second computer. The same address serves
 
 ## Optional Docker for Linux
 
-The [0.6 Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49291326531) contains the engine and embedded UI. The separate Chromium worker and search database are excluded. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
+The [0.7 Linux amd64 image](https://github.com/Hammurabi/sift/actions/runs/49424165362) contains the engine and embedded UI. The separate Chromium worker and search database are excluded. The test verified a private IPv4 listener, a custom port, clean shutdown and search after container replacement.
 
 From the repository root, choose one deployment.
 
@@ -200,7 +211,7 @@ PageRank uses actual followed links and redistributes dangling mass. Explore app
 
 ## Performance
 
-See the [0.6 packed index comparison](#packed-index) for current retrieval and storage results. The [crawler measurements](docs/rendering.md#performance) cover HTML parsing and JavaScript on synthetic pages. The search and storage results below use the named earlier builds.
+See the [0.7 packed index comparison](#packed-index) for current retrieval and storage results. The [crawler measurements](docs/rendering.md#performance) cover HTML parsing and JavaScript on synthetic pages. The search and storage results below use the named earlier builds.
 
 **10,000 generated documents · 500 searches · 1 client**
 
@@ -350,13 +361,14 @@ The default budget is **1 TB** and the maximum is **2 TB**, in decimal bytes. Th
 
 ## Scope of this release
 
-SIFT 0.6 is a single-machine engine. Its native crawler handles HTML and structured content. A separate sandboxed Linux worker can run JavaScript. PDF extraction is unsupported. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
+SIFT 0.7 is a single-machine engine. Its native crawler handles HTML and structured content. A separate sandboxed Linux worker can run JavaScript. PDF extraction is unsupported. It ships without trained model weights. Supply vectors or configure [compatible model services](docs/api.md#optional-hybrid-retrieval) to enable semantic search. The original 1.5-billion-page goal and 2,500-page-per-second crawler target remain unverified. There is no measured billion-page capacity for this implementation.
 
 ## Development
 
 ```sh
 cargo test --locked --release --all-targets
 python -I tests/packed.py ./target/release/sift
+python -I tests/sharing.py ./target/release/sift
 python -I tests/http.py ./target/release/sift
 python -I tests/cache.py ./target/release/sift
 python -I tests/runtime.py ./target/release/sift

@@ -1,10 +1,10 @@
 # Packed positional index
 
-SIFT 0.6 moves searchable terms and their positions from a writable FTS5 index into small immutable segments. The engine stores both forms inside `sift.sqlite3`. A search sees one committed generation, including pages that arrived seconds ago.
+SIFT 0.7 moves searchable terms and their positions from a writable FTS5 index into small immutable segments. The engine stores both forms inside `sift.sqlite3`. A search sees one committed generation, including pages that arrived seconds ago.
 
 ## Packing an existing directory
 
-Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.6 binary for every process that opens the upgraded store.
+Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.7 binary for every process that opens the upgraded store.
 
 ```sh
 sift --dir ./sift-data stats
@@ -13,7 +13,7 @@ sift --dir ./sift-data check
 sift --dir ./sift-data stats
 ```
 
-The first write upgrades the schema to version 3. The read path also recognizes legacy versions 1 and 2. To downgrade, restore the pre-upgrade backup. Older readers have no way to search sealed segments.
+The first write upgrades the schema to version 4. Read-only search also recognizes versions 1, 2 and 3. Existing 0.6 segments remain readable. A manual pack rewrites any remaining legacy segments. The `stats` command reports the number still awaiting conversion in `index.legacy_segments`. Display blobs and host fields on old, unchanged rows keep their original encoding. To downgrade, restore the pre-upgrade backup. Earlier binaries cannot decode the new postings.
 
 `pack` takes the automatic collection lock. It records the highest pending ID, seals through that point, reclaims deleted slots and joins eligible adjacent runs. Its report includes `sealed`, `rewrites`, `before`, `after` and `elapsed_ms`. It needs temporary space for each replacement and its journal. If space runs short, release long-running readers, free disk space and rerun the command. Committed work survives interruption. One pending slice may scan the remaining FTS vocabulary, so allow time for large legacy migrations.
 
@@ -30,6 +30,22 @@ New stores pack automatically. A committed batch can trigger a rollover at **16,
 
 The integer encoder prices competing codes exactly. For a gap with bit length `l`, a split at `k` costs `k + 1` bits if `l <= k`, or `2*l - k` otherwise. A single sweep over a histogram finds the least expensive split and compares it with a fixed-width representation. Dense sequences can need **zero gap bits**. Headers and term data still take space. This is lossless and uses no trained model.
 
+## What changed in 0.7
+
+**Integer codes.** In addition to fixed and split codes, the encoder evaluates Rice codes for skewed gaps and combinatorial ranks for dense membership. For a block of 32 possible ordinals with `k` holes, there are `C(32,k)` distinct patterns. The encoder stores the count and the rank of the actual pattern using a small table of binomial coefficients. It prices headers and selects an extension only when the result saves at least a byte. This changes neither position precision nor field weights.
+
+**Shared passages.** The packer reconstructs body token ordinals from the inverted lists in memory. It finds content-defined boundaries after 32–256 tokens. The hash groups candidates, then a full token comparison establishes equality. A passage must recur at least three times across two or more documents to qualify. SIFT represents a repeated passage by virtual postings and a compressed set of document and start-offset pairs. A real document ID never owns the shared copy. Deleting the first page leaves the other placements intact.
+
+The writer stages at most 32 MiB of encoded term records for this decision. It streams oversized runs directly. This limit applies to the staging tape only. Token arrays, candidate edits, compressed page trials, dictionaries and SQLite caches also consume memory. The writer compares complete compressed page streams, placement bytes and an overhead allowance before selecting sharing. A corpus with many duplicate passages can still be smaller using ordinary positional lists. The real document frequency stays in the term directory in either representation.
+
+Phrase matching restores absolute positions before comparing offsets, including across passage boundaries. A keyword query can distribute frequencies directly to real documents without materializing positions. For dense overlaps SIFT accumulates by local document ordinal. Dense one-term searches with metadata filters can scan each document range once and intersect sorted IDs. Sparse matches keep individual row lookups. All queries reapply deletions.
+
+**Metadata and display copies.** New rows can refer to the host already contained in the canonical URL. Short display copies compete against the original Zstandard frame using title or URL prefix reuse, raw bytes, compressed suffixes and range asymmetric numeral systems (rANS). The extra header and checksum must fit inside the old byte count. The long-text path still uses Zstandard. No external model or shared dictionary file is needed.
+
+**Routing.** Eligible segments store checksummed slices of a blocked Bloom filter. SIFT groups the same slice across segments so a range lookup can rule out absent words before visiting individual dictionaries. Filters are optional and skipped on small or poorly amortized segments. Queries start using them at four segments. A missing or invalid filter falls back to an exact lookup. A possible match always goes through the term dictionary. Prefix queries still visit the corresponding dictionary range. Segments published before the four-segment threshold can acquire filters when they are rewritten.
+
+**Block-max scoring.** Fully packed stores without retired slots use a specialized scorer for flat AND or OR queries of 2–16 ordinary terms. It calculates global document frequencies, partitions the ordinal space into 128-document windows and builds an optimistic BM25 bound from the maximum frequency per term and the shortest document in the window. The threshold can rise only after a filter-qualified result enters the heap. A strict comparison plus floating-point slack preserves ties. The disjunction path also tests which terms are necessary to beat the cutoff. This skips scoring work after the frequency lists are read. At the buffer limit the engine streams a second pass. Mixed stores, phrases, exclusions and nested expressions retain the general evaluator.
+
 ## Retrieval and updates
 
 - Exact terms use a frequency decoder that skips fixed-width position bits where possible. Phrases retain ordered offsets and cannot cross a field boundary. Prefixes expand within the requested range. Boolean intersections use bitsets and population counts over local document IDs.
@@ -42,6 +58,68 @@ The Common Crawl seed path streams WET over HTTP. Sealing removes the correspond
 
 ## Reproduce the measurements
 
+The [0.7 comparison](https://github.com/Hammurabi/sift/actions/runs/49423718142) builds [0.6](https://github.com/Hammurabi/sift/tree/68506cf8829e1bf5d883a11da123876d49ff1000) and the candidate with the same Rust toolchain. The two processes build separate stores. For the web sample a single HTTPS response feeds both standard input pipes in 64 KiB blocks. The benchmark never writes the archive to disk. The harness checks the same ordered document IDs, URLs and content digests, then verifies candidate counts and top result URLs, titles and snippets. It alternates the two executables across four rounds of 200 serial searches per phase and pins the process to one logical CPU on Linux.
+
+| Packed corpus | Build | Index bytes | Live database bytes | Searches/s | p95 | Pack time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Generated, 10,000 | 0.6 | 1,949,696 | 8,564,736 | 1,415 | 1.63 ms | 0.36 s |
+| Generated, 10,000 | 0.7 | 1,953,792 | 8,265,728 | 1,405 | 1.63 ms | 0.37 s |
+| Templates, 4,096 | 0.6 | 159,744 | 2,994,176 | 986 | 2.04 ms | 0.44 s |
+| Templates, 4,096 | 0.7 | 167,936 | 2,813,952 | 1,058 | 1.76 ms | 0.51 s |
+| Web, 4,906 | 0.6 | 13,283,328 | 20,217,856 | 1,631 | 1.06 ms | 2.00 s |
+| Web, 4,906 | 0.7 | 13,107,200 | 19,836,928 | 1,523 | 1.14 ms | 2.20 s |
+
+All 28 queries matched on candidate count and ordered top-ten URL, title and snippet in both phases. Each timing is the median of four rounds, except for pack time, which measures one consolidation. Live bytes count SQLite pages in use. Index bytes include the writable FTS5 structures, packed tables and their SQLite indexes. Free pages, the write-ahead log and other files can raise actual disk use. The stores had no vectors or populated frontier.
+
+The web prefix retained 4,906 of 5,000 eligible records. SIFT shared 347 passages across 1,875 placements. The placement table used 5,877 payload bytes and represented 138,941 repeated token positions. The index shrank 1.33% and the live database shrank 1.88%. Packing took 0.20 seconds longer. Packed web throughput fell 6.6%. A [second run](https://github.com/Hammurabi/sift/actions/runs/49423323563) with the same engine code measured a 7.5% drop and identical byte counts. The two hosted jobs had different absolute timings. Timing ratios compare the two executables within each run.
+
+The regular template fixture already compresses well as a stream of positional gaps. SIFT rejected sharing on both synthetic workloads. Extra tables raised index allocation by 8,192 bytes on templates and 4,096 bytes on the generated fixture. Savings in document storage outweighed that cost. The complete live stores shrank 6.02% and 3.49% respectively.
+
+#### Searches per second before and after explicit packing
+
+| Corpus | 0.6 before pack | 0.7 before pack | 0.6 after pack | 0.7 after pack |
+| --- | ---: | ---: | ---: | ---: |
+| Generated | 637 | 651 | 1,415 | 1,405 |
+| Templates | 308 | 307 | 986 | 1,058 |
+| Web | 817 | 793 | 1,631 | 1,523 |
+
+Automatic packing had not triggered on these smaller inputs. Larger stores below exercise a mixture of writable and packed data. These are warm, single-client lexical searches with ranking and snippets. They exclude HTTP caching, model calls and concurrent crawling.
+
+#### Isolated operations
+
+The [Linux diagnostics](https://github.com/Hammurabi/sift/actions/runs/49424165298) break down three operations on synthetic inputs.
+
+- **Dense integers**. A single term occurs at offset zero in all but one document out of every 128. Its 65,024 postings took 711 bytes with the adaptive codec and 8,135 with the legacy codec. Less regular lists saved between 0 and 2.2% in the same diagnostic.
+- **Routing**. Of the 127 irrelevant segments per test query, the Bloom filters excluded 90.64% over 1,024 lookups. The filter data occupied 172,032 bytes across 128 segments. The test also checked every required segment.
+- **Display text**. The 128 short samples used 13,363 bytes with the adaptive encoder and 16,088 with Zstandard. The adaptive path encoded 190,141 and decoded 708,771 records/s. The corresponding Zstandard rates were 327,611 and 924,195 records/s.
+
+These figures isolate favorable and unfavorable patterns. Whole-index costs include the remaining terms, maps, dictionaries and SQLite structures.
+
+With both release binaries available locally, run the offline fixtures and migration checks as follows. The last command streams the same Common Crawl sample into both temporary stores.
+
+```sh
+python -I tests/sharing.py ./target/release/sift
+python -I benchmarks/test_stream.py
+python -I benchmarks/migration.py ./sift-0.6 ./target/release/sift
+python -I benchmarks/compare.py ./sift-0.6 ./target/release/sift
+python -I benchmarks/compare.py ./sift-0.6 ./target/release/sift --workload wet
+```
+
+The [larger run](https://github.com/Hammurabi/sift/actions/runs/49423718090) checks automatic packing and consolidation on a whole web archive object and 120,000 generated documents. It compares the new scorer with the general scorer on a query that forces a second pass, then intentionally damages optional routing data in a disposable fixture.
+
+| Corpus | Pending before pack | Final segments | Mixed searches/s | Packed searches/s | Packed p95 | Live bytes/page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generated, 120,000 | 5,312 | 4 | 122 | 333 | 8.24 ms | 826 |
+| Web, 20,955 | 8,552 | 6 | 166 | 505 | 2.62 ms | 4,093 |
+
+Each phase ran 100 warm serial top-ten searches on one logical CPU. The mixed phase still had searchable FTS5 records. The packed phase had none. Both corpora returned the same ordered URLs on all ten queries before and after packing. On the generated data, five other queries retained their top 100, including a four-term disjunction that exceeded the scoring buffer. Repeating them with 224 deliberately corrupted filter slices in a temporary store also returned the same results.
+
+The web job streamed a complete November 2026 WET object after three HTTP 503 responses and backoff. Of 21,261 eligible records, 306 were duplicates. The 20,955 retained pages included 2,321 full and 18,634 passage records. SIFT shared 630 passages across 3,039 placements. The 10,021 bytes of placement data represented 201,386 repeated token positions. This web run used no optional routing filters. The generated store used 87,552 bytes of them. No WET files remained.
+
+See [sizing](sizing.md) for the gap to the storage target. The tests measure retrieval on these particular inputs. They do not establish web relevance, useful pages fetched per second, or the behavior of a billion-document collection.
+
+### Running the other workloads
+
 Build the locked release binary and use Python with SQLite support for FTS5 contentless deletion and `dbstat`. The two `--wet` commands access Common Crawl. The other workloads are local. Every run creates a temporary directory.
 
 ```sh
@@ -52,6 +130,8 @@ python -I benchmarks/index.py ./target/release/sift --wet
 python -I benchmarks/scale.py ./target/release/sift
 python -I benchmarks/scale.py ./target/release/sift --wet
 ```
+
+### Earlier 0.6 measurements
 
 The [comparison](https://github.com/Hammurabi/sift/actions/runs/49291326558) optimizes the FTS5 tree before measuring. It repeats the same workload after packing in place. Each phase warms the queries and times 400 serial lexical top-ten searches on one logical CPU. The comparison checks ordered result URLs independently of the timing loop. It measures allocated pages for FTS5 and packed tables and indexes with `dbstat`. Live database size excludes free pages and sidecars. A file can retain reusable free pages after a merge.
 
@@ -75,8 +155,8 @@ The [larger workload](https://github.com/Hammurabi/sift/actions/runs/49291530595
 
 The mixed measurements include newly arrived pages in FTS5 as well as sealed runs. Both corpora retained the ordered top ten on all ten queries after consolidation. The web sample completed one WET object and held 2,321 full and 18,634 passage records. The generated workload used 50% compact records and included two queries that match the entire collection. The broad Boolean query exercises the second pass. A large writable tail can materially slow searches, especially when terms occur often. Check `pending_documents` and compare both phases when measuring a live deployment.
 
-These measurements exclude HTTP, external models, cold-cache load, parallel clients and simultaneous crawling. Matching a small query suite is a regression check. Search relevance and capacity at a billion documents still need separate evaluation. A search currently probes each segment's dictionary. Segment count, common terms, stale slots and the writable tail can dominate latency as the corpus grows.
+These measurements exclude HTTP, external models, cold-cache load, parallel clients and simultaneous crawling. Matching a small query suite is a regression check. Search relevance and capacity at a billion documents still need separate evaluation. Version 0.6 probed every segment dictionary. Segment count, common terms, stale slots and the writable tail can dominate latency as the corpus grows.
 
 ## Implementation
 
-[Codec](../src/posting.rs) · [Term directory](../src/lexicon.rs) · [Segments and scoring](../src/packed.rs) · [Boolean and phrase matching](../src/matcher.rs) · [Unicode normalization](../src/tokenize.rs) · [Schema](../src/packed.sql)
+[Shared passages](../src/sharing.rs) · [Routing](../src/routing.rs) · [Block maxima](../src/pruning.rs) · [Display text](../src/text_codec.rs) · [Codec](../src/posting.rs) · [Term directory](../src/lexicon.rs) · [Segments and scoring](../src/packed.rs) · [Boolean and phrase matching](../src/matcher.rs) · [Unicode normalization](../src/tokenize.rs) · [Schema](../src/packed.sql)

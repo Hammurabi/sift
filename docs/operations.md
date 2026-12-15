@@ -19,7 +19,7 @@ The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB.
 
 ### Upgrade and consolidate
 
-Stop automatic collection and other writers, then back up the directory before the first 0.6 write. That write upgrades the schema. Keep all readers on 0.6 or newer. A previous binary cannot read the packed postings.
+Stop automatic collection and other writers, then back up the directory before the first 0.7 write. That write upgrades the schema to version 4. Keep all readers on 0.7 or newer. A previous binary cannot read the packed postings.
 
 ```sh
 sift --dir ./sift-data pack
@@ -29,11 +29,19 @@ sift --dir ./sift-data stats
 
 Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
 
+An existing 0.6 directory can be searched before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
+
 ### What the limit covers
 
-The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares incoming quality against the weakest retained record with a cost penalty. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
+The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares the incoming record with a shortlist of low-utility records. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
 
 At high occupancy, an incoming record can displace up to eight less useful pages if the estimated gain justifies the combined cost. A failed admission leaves existing records intact. Automatic collection skips low-utility candidates and continues. The manual importer can stop on a full signal. When the database and sidecars exceed 90% of the budget, automatic collection pauses and tries to checkpoint the WAL. A failed transaction can roll back its entire batch. Existing batches stay committed. Long-lived readers can delay checkpoints. A bounded merge and incremental vacuum run with `maintain`. Inspect actual bytes, the free disk and SSD writes after sustained updates. **For an absolute physical limit use a dedicated volume or filesystem quota.** SQLite's main database limit does not cap every transient WAL write. Do not promise a fixed number of pages.
+
+### Capacity and discovery models
+
+The writer samples small windows of newly indexed bodies into a 64 KiB session-local frequency sketch. Once it has enough observations, familiar wording can reduce admission value by up to 20%. The ranking delivered to search clients keeps the original quality score. When space is tight, the writer sorts up to 32 eviction candidates again using their current PageRank and SEO. The base utility is `(adjusted quality + 0.05) / sqrt(estimated bytes)`. The protection multiplier is `1 + 0.35 × PageRank + 0.10 × SEO` for these candidates. It affects replacement only.
+
+Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. The model starts fresh on restart. Neither model needs a training service or a search log.
 
 ## Automatic collection
 

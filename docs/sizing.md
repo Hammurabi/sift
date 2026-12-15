@@ -9,6 +9,24 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
+## Measured on SIFT 0.7
+
+The [one-CPU comparison](https://github.com/Hammurabi/sift/actions/runs/49423718142) imported a prefix of the same November 2026 WET object as the [larger consolidation run](https://github.com/Hammurabi/sift/actions/runs/49423718090). Each store used automatic tier selection for web pages. The measurements are after explicit packing.
+
+| Packed corpus | Index bytes | Live database bytes | Index B/page | Live B/page |
+| --- | ---: | ---: | ---: | ---: |
+| Web, 4,906 | 13,107,200 | 19,836,928 | 2,672 | 4,043 |
+| Web, 20,955 | 57,356,288 | 85,766,144 | 2,737 | 4,093 |
+| Generated, 120,000 | 23,273,472 | 99,135,488 | 194 | 826 |
+| Templates, 4,096 | 167,936 | 2,813,952 | 41 | 687 |
+| Generated, 10,000 | 1,953,792 | 8,265,728 | 195 | 827 |
+
+The complete object averaged **4,093 live bytes per web page**, up from 4,043 in its prefix. Sharing does not guarantee falling average size. Compared with the 0.6 full-object measurement below, 0.7 used 1.54% fewer live bytes and 0.56% fewer index bytes. The web index alone averaged 2,737 bytes per page.
+
+At that measured cost, 1,316 GB divided by 4,092.87 bytes gives **about 322 million pages** before allowing for a populated frontier, vectors or churn. This calculation assumes constant cost per page. Reaching 1.5 billion pages at the same threshold would require another **78.6% reduction**. The generated set is short and repetitive, and half of its documents use compact display copies. Its 826 bytes per page do not establish the same capacity for the web.
+
+These byte counts include the live pages of the main database. A production installation also needs room for its queue, sidecars, model data, deletions and compaction. A single archive object is a small, order-dependent sample. Measure more than one slice of your intended corpus.
+
 ## Measured on SIFT 0.6
 
 The [one-CPU comparison](https://github.com/Hammurabi/sift/actions/runs/49291326558) and [larger consolidation test](https://github.com/Hammurabi/sift/actions/runs/49291530595) read the same November 2026 archive object with `--seed pilot-a`. The smaller sample is a prefix of the larger one. Both use automatic tier selection.
@@ -55,7 +73,7 @@ SIFT 0.2 uses a [different field layout](ranking.md#compression-without-dropping
 
 ## Measure your corpus
 
-1. Choose a fresh directory on the intended drive. Set a filesystem quota or use a dedicated volume if the physical ceiling is mandatory. Put the input archive, source code, logs and backups outside the store. Account for those files separately if they share a disk.
+1. Choose a fresh directory on the intended drive. Set a filesystem quota or use a dedicated volume if the physical ceiling is mandatory. Keep any user-supplied source files, logs and backups outside the store. Account for those files separately if they share a disk.
 2. Set the operating budget at or below the available capacity. Account for existing files and filesystem overhead. Run `init`, then collect `stats` for the empty store.
 3. Populate the expected crawl queue and suppression list. Record the new `database_used_bytes` as fixed overhead. Include the actual queue size you expect to maintain.
 4. Import a sample that covers languages, domains, page lengths and duplicate rates. Use the same model settings and tier mix as the planned service. Start with 10,000 records, then repeat at 100,000 and a million if practical.

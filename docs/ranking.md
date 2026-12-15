@@ -65,7 +65,7 @@ No additional per-document embeddings are required. The reported scores describe
 
 ## Compression without dropping phrase search
 
-SIFT 0.6 computes document frequencies and average length across all live segments and the pending FTS5 tail. Title, body and URL frequencies use weights 5, 1 and 0.4. A packed posting records exact positions for every indexed field. The [packed index](index.md) can migrate those positions from an existing directory with `sift --dir ./sift-data pack`.
+SIFT computes document frequencies and average length across all live segments and the pending FTS5 tail. Title, body and URL frequencies use weights 5, 1 and 0.4. A packed posting records exact positions for every indexed field. The [packed index](index.md) can migrate those positions from an existing directory with `sift --dir ./sift-data pack`.
 
 The vector reader keeps the same asymmetric similarity score. Exhaustive scans visit each row once, and the selection step partitions candidates at the requested cutoff before sorting the winners. Equal scores still prefer the smaller document ID.
 
