@@ -42,6 +42,9 @@ jobs:
         run: python -I tests/compact19.py ${{ matrix.binary }}
       - name: Check coalescing of live snapshot edits
         run: python -I tests/batch20.py ${{ matrix.binary }}
+      - name: Check publication over half of a 20 MB budget
+        if: runner.os == 'Linux'
+        run: python -I tests/elastic20.py ${{ matrix.binary }}
       - name: Verify delta publication, masking and compaction
         run: python -I tests/deltas17.py ${{ matrix.binary }}
       - name: Verify compressed retrieval against exhaustive scoring

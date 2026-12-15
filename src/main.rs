@@ -43,7 +43,7 @@ struct Cli {
     /// Continuously publish Atlas Balanced snapshots and serve live searches between refreshes.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
-    /// Use two equal storage slots and publish self-contained Balanced files in a fresh store.
+    /// Publish self-contained Balanced files with a shared storage budget in a fresh store.
     /// The published format retains selected vocabulary and passages. Keep your original input.
     #[arg(long="snapshot-swap", visible_alias="experimental-projection", global = true, requires = "balanced")]
     experimental_projection: bool,

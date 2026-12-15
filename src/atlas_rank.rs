@@ -113,19 +113,64 @@ impl Projection {
     }
 }
 
-// A second SQLite-like object graph of individually allocated posting
-// lists and keys would dominate tiny columns. Keep one sorted byte array,
-// one contiguous row array, and two 32-bit offsets per key. A sentinel
-// closes both final slices. Compression and on-disk verification stay
-// shared with the existing standalone reader.
+// Rank each front-coded offset relative to its 16-key group. A normal
+// Atlas key has at most 512 bytes and a draft has at most 32,768 rows.
+// 15 * 512 fits 13 bits, and 15 * 32,768 fits the other 19. Longer
+// field-only keys and complete standalone indexes can use wide escapes.
+#[derive(Default)]
+struct Offsets {
+    bases:Vec<(u32,u32)>,
+    relative:Vec<u32>,
+    wide:BTreeMap<usize,(u32,u32)>,
+}
+
+impl Offsets {
+    fn new(n:usize)->Self {
+        Self{bases:Vec::with_capacity(n.div_ceil(16)),relative:Vec::with_capacity(n),
+             wide:BTreeMap::new()}
+    }
+
+    fn push(&mut self,point:(u32,u32)) {
+        let i=self.relative.len();
+        if i%16==0 {self.bases.push(point);}
+        let base=self.bases[i/16];
+        let a=point.0-base.0;
+        let b=point.1-base.1;
+        let delta=if a<8192 && b<524_288 {a | (b<<13)} else {u32::MAX};
+        if delta==u32::MAX {self.wide.insert(i,point);}
+        self.relative.push(delta);
+    }
+
+    #[inline]
+    fn get(&self,i:usize)->(usize,usize) {
+        let delta=self.relative[i];
+        let (a,b)=if delta==u32::MAX {self.wide[&i]} else {
+            let (x,y)=self.bases[i>>4];
+            (x+(delta&8191),y+(delta>>13))
+        };
+        (a as usize,b as usize)
+    }
+
+    fn len(&self)->usize {self.relative.len()}
+    fn bytes(&self)->usize {self.relative.capacity()*4+self.bases.capacity()*8+self.wide.len()*96}
+}
+
 struct Dictionary {
     prefix: Vec<u32>,
-    bounds: Vec<(u32,u32)>,
+    bounds: Offsets,
     keys: Vec<u8>,
     rows: Rows,
 }
 
 impl Dictionary {
+    // A monotone partition, also valid for one-byte and empty keys.
+    // Avoid a full 65,537-entry directory in every shard.
+    #[inline]
+    fn bucket(key:&[u8])->usize {
+        (usize::from(key.first().copied().unwrap_or(0))<<5) |
+            (usize::from(key.get(1).copied().unwrap_or(0))>>3)
+    }
+
     fn pack(columns:super::Columns) -> Result<Self> {
         let bytes = columns.keys().map(String::len).sum::<usize>();
         let count = columns.values().map(Vec::len).sum::<usize>();
@@ -137,14 +182,12 @@ impl Dictionary {
             "oversized resident Atlas dictionary");
         let mut keys = Vec::with_capacity(bytes);
         let mut rows = Vec::with_capacity(count);
-        let mut bounds = Vec::with_capacity(columns.len()+1);
-        // Keep a first-byte rank table only for large runs. All 257
-        // offsets stay hot, cutting random probes into the key array.
-        let mut prefix=if columns.len()>=4096 {vec![0u32;257]} else {vec![]};
+        let mut bounds=Offsets::new(columns.len()+1);
+        let mut prefix=if columns.len()>=4096 {vec![0u32;8193]} else {vec![]};
         bounds.push((0,0));
         for (k,v) in columns {
             if !prefix.is_empty() {
-                prefix[k.as_bytes().first().copied().unwrap_or(0) as usize+1]+=1;
+                prefix[Self::bucket(k.as_bytes())+1]+=1;
             }
             keys.extend_from_slice(k.as_bytes());
             rows.extend_from_slice(&v);
@@ -158,22 +201,22 @@ impl Dictionary {
     }
 
     fn bytes(&self)->usize {
-        self.keys.capacity()+4*self.prefix.capacity()+8*(self.rows.capacity()+self.bounds.capacity())
+        self.keys.capacity()+4*self.prefix.capacity()+8*self.rows.capacity()+self.bounds.bytes()
     }
 
     fn get(&self, key:&str) -> Option<&[(u32,u32)]> {
         let (mut lo,mut hi)=if self.prefix.is_empty() {(0,self.bounds.len()-1)} else {
-            let b=key.as_bytes().first().copied().unwrap_or(0) as usize;
+            let b=Self::bucket(key.as_bytes());
             (self.prefix[b] as usize,self.prefix[b+1] as usize)
         };
         while lo<hi {
             let i=(lo+hi)/2;
-            let (a,b)=self.bounds[i];
-            let (c,d)=self.bounds[i+1];
-            match self.keys[a as usize..c as usize].cmp(key.as_bytes()) {
+            let (a,b)=self.bounds.get(i);
+            let (c,d)=self.bounds.get(i+1);
+            match self.keys[a..c].cmp(key.as_bytes()) {
                 Ordering::Less => lo=i+1,
                 Ordering::Greater => hi=i,
-                Ordering::Equal => return Some(&self.rows[b as usize..d as usize]),
+                Ordering::Equal => return Some(&self.rows[b..d]),
             }
         }
         None
@@ -305,8 +348,8 @@ impl Segment {
         let main=&segment.index.columns;
         let mut covered=std::collections::HashSet::<&[u8]>::new();
         if !exact_words {
-            covered.extend(main.bounds.windows(2).filter_map(|pair|{
-                let key=&main.keys[pair[0].0 as usize..pair[1].0 as usize];
+            covered.extend((0..main.bounds.len()-1).filter_map(|i|{
+                let key=&main.keys[main.bounds.get(i).0..main.bounds.get(i+1).0];
                 (!key.starts_with(b"^")).then_some(key)
             }));
         }
@@ -2079,6 +2122,29 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn relative_offsets_preserve_wide_and_reserved_coordinates() {
+        let mut table=Offsets::new(67);
+        let mut expected=Vec::new();
+        for group in 0..4 {
+            for j in 0..16 {
+                let (x,y)=match group {
+                    0=>(j*512,j*32768),
+                    1=>(j*2000,j*32),
+                    2=>(j*100,j*100000),
+                    _=>if j==0 {(0,0)} else {(8191,524287)},
+                };
+                let point=(group*100_000+x,group*2_000_000+y);
+                table.push(point);
+                expected.push(point);
+            }
+        }
+        assert!(!table.wide.is_empty());
+        for (i,(a,b)) in expected.into_iter().enumerate() {
+            assert_eq!(table.get(i),(a as usize,b as usize));
+        }
     }
 
     #[test]

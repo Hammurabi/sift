@@ -427,8 +427,8 @@ fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32,delta:bool)->Result<Vec<u8>
 fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
     let mut r=Input(raw);
     ensure!((1..=MAX_DOCS).contains(&n),"invalid atlas document count");
-    let tag=r.num(n+1)?;
-    if tag==n+1 {return doc20::unpack(r,n);}
+    let tag=r.num(n+2)?;
+    if tag>n {return doc20::unpack(r,n,tag==n+1);}
     let delta=tag==n;
     if !delta {r=Input(raw);}
     let mut out=Vec::with_capacity(n);

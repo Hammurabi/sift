@@ -88,7 +88,7 @@ pub(super) fn inflate(bytes:&[u8],n:usize)->Result<Vec<u8>> {
 
 pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
     let mut raw=Vec::new();
-    put(&mut raw,docs.len()+1);
+    put(&mut raw,docs.len()+2);
     for &i in order {put(&mut raw,i);}
     for &i in order {put(&mut raw,docs[i].len as usize);}
     for &i in order {raw.extend(docs[i].timestamp.to_le_bytes());}
@@ -128,9 +128,8 @@ pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
             put(&mut raw,*off-end);
             put(&mut raw,s.len());
             end=*off+s.len();
-            // The separator improves cross-field matches. It is never
-            // included in a literal or used to join disjoint intervals.
-            text.push(b' ');
+            // The structural plane already describes every boundary.
+            // Avoid adding filler bytes to the literal alphabet.
             text.extend_from_slice(s.as_bytes());
         }
         ensure!(raw.len()+text.len()<=MAX_RAW,"split joint document frame");
@@ -150,7 +149,7 @@ pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
     Ok(file)
 }
 
-pub(super) fn unpack(mut r:Input<'_>,n:usize)->Result<Vec<Doc>> {
+pub(super) fn unpack(mut r:Input<'_>,n:usize,separated:bool)->Result<Vec<Doc>> {
     let mut docs=(0..n).map(|_|Doc::default()).collect::<Vec<_>>();
     let mut order=Vec::with_capacity(n);
     let mut seen=vec![false;n];
@@ -200,7 +199,7 @@ pub(super) fn unpack(mut r:Input<'_>,n:usize)->Result<Vec<Doc>> {
         for _ in 0..count {
             let offset=end+layout.num(2<<20)?;
             let len=layout.num(16384)?;
-            ensure!(offset<=2<<20 && len>0 && text.byte()?==b' ',"invalid joint quotation");
+            ensure!(offset<=2<<20 && len>0 && (!separated || text.byte()?==b' '),"invalid joint quotation");
             d.quotes.push((offset,std::str::from_utf8(text.take(len)?)?.to_owned()));
             end=offset+len;
         }
