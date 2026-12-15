@@ -1,0 +1,65 @@
+name: Evidence 12
+on:
+  push:
+    paths: ['.github/workflows/trials12.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [wet, vector, cross, quality, parity]
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore release binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 49474040515 -n base11 -D "$RUNNER_TEMP"
+          gh run download 49475084636 -n rc12 -D "$RUNNER_TEMP"
+          mkdir -p target/old
+          tar xzf "$RUNNER_TEMP/base.tar.gz" -C target/old
+          tar xzf "$RUNNER_TEMP/rc12.tar.gz"
+          lscpu | head -24
+      - name: Evaluation 1
+        run: |
+          set -euo pipefail
+          old=target/old/target/release/sift
+          new=target/release/sift
+          "$old" --version
+          "$new" --version
+          case "${{ matrix.task }}" in
+            wet)
+              python3 -I benchmarks/validation12.py --old "$old" --new "$new" --full-object --output "$RUNNER_TEMP/wet.json";;
+            quality)
+              python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/qweb" --limit 18000
+              python3 -I benchmarks/suite/corpus.py arabic "$RUNNER_TEMP/qar"
+              python3 -I benchmarks/quality12.py --old "$old" --new "$new" --web "$RUNNER_TEMP/qweb" --arabic "$RUNNER_TEMP/qar" --output "$RUNNER_TEMP/quality12.json";;
+            vector)
+              python3 -m venv "$RUNNER_TEMP/ref"
+              source "$RUNNER_TEMP/ref/bin/activate"
+              python3 -m pip install numpy==2.2.6
+              python3 -I tools/projections.py residual-test
+              python3 -I benchmarks/vector12.py --old "$old" --new "$new";;
+            cross)
+              python3 -m venv "$RUNNER_TEMP/ref"
+              source "$RUNNER_TEMP/ref/bin/activate"
+              python3 -m pip install numpy==2.2.6 onnxruntime==1.22.1 tokenizers==0.21.4
+              python3 -I tools/crosslingual.py "$new" --output "$RUNNER_TEMP/cross.json" --residual;;
+            parity)
+              python3 -I tests/release11.py "$new" "$old"
+              mkdir -p target/suite/sift11
+              cp target/old/target/release/examples/benchmark_reader target/suite/sift11/benchmark_reader
+              python3 -I benchmarks/suite/parity12.py
+              python3 -I .github/check_versions.py "$old" "$new";;
+          esac
