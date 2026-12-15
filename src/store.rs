@@ -337,7 +337,7 @@ impl Store {
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
         if version < 9 { tx.execute_batch("PRAGMA user_version=9;")?; }
-        if fresh && feed_requested && !compact {
+        if fresh && crate::atlas_feed::projecting(dir) && !compact {
             urls::init_sampled(&tx)?;
         } else {
             tx.execute_batch(SCHEMA)?;
@@ -364,7 +364,7 @@ impl Store {
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
         tx.execute_batch(include_str!("epoch.sql"))?;
-        crate::atlas_feed::init(&tx, feed_requested)?;
+        crate::atlas_feed::initialize(&tx, feed_requested, crate::atlas_feed::projecting(dir))?;
         crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
@@ -1086,7 +1086,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                     .execute(params![d.timestamp,id])?;
                 // A sealed record's timestamp is a score signal only. Its
                 // original term vector must never be rebuilt from a prefix.
-                if feed && !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ec'")?.exists([id])? {
+                if feed && !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ee'")?.exists([id])? {
                     crate::atlas_feed::save(db, id, &crate::atlas_source::retime(db,id,&d)?)?;
                 }
             }
@@ -1165,7 +1165,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             (title, text, row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, bool>(4)?)
         };
         if title == d.title && prior == 0 && class == 0 && (!unified || (text==kept &&
-            !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ec'")?.exists([id])?)) {
+            !db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND body=x'ee'")?.exists([id])?)) {
             // Preserve the original ID, its posting membership and any
             // unchanged display group. Do not touch indexed columns just
             // because a link target or vector changed.

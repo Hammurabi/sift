@@ -11,6 +11,13 @@ pub(crate) fn enabled(db:&Connection)->Result<bool> {
     Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='atlas_sealed' AND type='table'")?.exists([])?)
 }
 
+pub(crate) const WARNING: &str =
+    "Experimental compact ranges retain selected terms and body excerpts. Results and evidence can be incomplete.";
+
+pub(crate) fn any(db:&Connection)->Result<bool> {
+    Ok(enabled(db)? && db.prepare_cached("SELECT 1 FROM atlas_sealed LIMIT 1")?.exists([])?)
+}
+
 pub(crate) fn sealed(db:&Connection,bucket:i64)->Result<bool> {
     Ok(enabled(db)? && db.prepare_cached("SELECT 1 FROM atlas_sealed WHERE bucket=?")?.exists([bucket])?)
 }
@@ -96,7 +103,7 @@ pub(crate) fn install(db:&Connection,bucket:i64,stage:&Path,manifest:&Manifest)-
     let ids=leaf19::install(db,stage)?;
     ensure!(manifest.parts.len()==1 && ids==manifest.parts[0].ids,"compact evidence ID mismatch");
     book::retire(db,&ids)?;
-    let mut stmt=db.prepare_cached("UPDATE docs SET body=x'ec',tier='passage'
+    let mut stmt=db.prepare_cached("UPDATE docs SET body=x'ee',tier='passage'
         WHERE id=? AND substr(body,1,1)=x'ed'")?;
     for &id in &ids {
         ensure!(stmt.execute([id])?==1,"capture changed before seal");

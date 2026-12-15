@@ -91,7 +91,7 @@ impl Capture {
     }
 }
 
-fn capture(db:&Connection,bucket:i64,stage:&Path,allowance:u64,full:bool)
+fn capture(db:&Connection,bucket:i64,stage:&Path,allowance:u64,full:bool,sealed:bool)
     ->Result<(Manifest,BTreeSet<i64>,Capture)> {
     let low=bucket*WIDTH+1;
     let high=low.saturating_add(WIDTH-1);
@@ -100,10 +100,11 @@ fn capture(db:&Connection,bucket:i64,stage:&Path,allowance:u64,full:bool)
         [bucket],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let prior:Option<String>=db.query_row("SELECT manifest FROM atlas_publications WHERE bucket=?",
         [bucket],|r|r.get(0)).optional()?;
+    ensure!(!sealed || prior.is_some(),"missing primary Atlas manifest, restore backup");
     let mut m:Manifest=if full {Manifest::default()} else {
         prior.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default()
     };
-    if m.watermark!=0 {m.validate(bucket)?;}
+    if sealed || m.watermark!=0 {m.validate(bucket)?;}
     m.token=token;
     m.invalidated=invalidated;
     let mut changes=BTreeSet::new();
@@ -112,7 +113,10 @@ fn capture(db:&Connection,bucket:i64,stage:&Path,allowance:u64,full:bool)
         for id in q.query_map([low,m.watermark],|row|row.get::<_,i64>(0))? {changes.insert(id?);}
     }
     let mut batch=Capture::default();
-    let mut push=|id,d|batch.push(stage,allowance,id,d);
+    let mut push=|id,d:Document| {
+        ensure!(!sealed || d.tier=="full","cannot regenerate sealed postings from excerpts");
+        batch.push(stage,allowance,id,d)
+    };
     if !changes.is_empty() {
         atlas_source::load_range(db,low,m.watermark,Some(&changes),&mut push)?;
     }
@@ -159,7 +163,8 @@ pub(crate) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
             return Ok(json!({"manifest":manifest,"compiled":count}));
         }
     }
-    let (mut m,changes,batch)=capture(&tx,bucket,stage,allowance,full && !sealed)?;
+    let (mut m,changes,batch)=capture(&tx,bucket,stage,allowance,full && !sealed,sealed)?;
+    if sealed {m.measure(&dir.join(ROOT)).context("invalid primary Atlas generation, restore backup")?;}
     tx.commit()?;
     if !changes.is_empty() {mask(&mut m,&dir.join(ROOT),&changes)?;}
     let compiled=batch.count;

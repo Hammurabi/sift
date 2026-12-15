@@ -8,9 +8,9 @@ use rusqlite::Connection;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
-const GLOBAL: usize = 40_960;
-const SCRIPT: usize = 12_288;
-const PHRASES: usize = 8_192;
+const GLOBAL: usize = 36_864;
+const SCRIPT: usize = u16::MAX as usize - GLOBAL;
+const PHRASES: usize = 3_072;
 const CANDIDATES: usize = 1_700_000;
 const LITERAL_BYTES: usize = 48 << 20;
 const MAX_TOKENS: usize = 16 << 20;
@@ -70,8 +70,6 @@ impl Census {
         let mut words = self.words.into_iter().map(|(key, (_, df))| {
             let priority = if key.chars().all(char::is_alphabetic) {
                 4
-            } else if key.chars().any(char::is_alphabetic) {
-                2
             } else {
                 1
             };
@@ -92,6 +90,7 @@ impl Census {
         for (_, Reverse(df), key) in words { out.admit(key, df); }
         let mut pools = BTreeMap::<u32, Vec<_>>::new();
         for (priority, df, word) in tail.drain(..) {
+            if !word.chars().all(char::is_alphabetic) {continue;}
             if let Some(c) = word.chars().find(|c| !c.is_ascii() && c.is_alphabetic()) {
                 // Pool the large contiguous East Asian blocks as units.
                 let script = match c as u32 {
@@ -148,16 +147,20 @@ impl Vocabulary {
         self.terms.get(word).copied().unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn contains(&self, word: &str) -> bool {
         self.df(word) != 0
     }
 
+    #[cfg(test)]
     pub(crate) fn df(&self, word: &str) -> u32 {
         self.terms.get(word).map_or(0, |&i| self.support[i as usize - 1])
     }
 
     fn materialize_field(&self, code: u16) -> bool {
-        self.support[code as usize - 1] >= self.documents.div_ceil(400)
+        // Large cohorts keep full title and URL in the primary record.
+        // Query the originals on demand instead of duplicating both indexes.
+        self.documents < 1024 && self.support[code as usize - 1] >= self.documents.div_ceil(400)
     }
 
     fn walk(&self, doc: &Document, mut emit: impl FnMut(usize, u16, Gram)) -> Result<u32> {
@@ -221,6 +224,10 @@ impl Vocabulary {
         // components occur mainly together is more useful per posting than
         // the accidental product of several ubiquitous function words.
         let df = |i: u16| self.support[i as usize - 1] as u64;
+        let mut lengths = vec![0; self.support.len()+1];
+        for (word, &code) in &self.terms {
+            lengths[code as usize] = word.chars().count();
+        }
         let mut scores = counts.into_iter().map(|(key @ [a, b, c], count)| {
             let n = u64::from(documents);
             let d = u64::from(count);
@@ -229,8 +236,13 @@ impl Vocabulary {
             } else {
                 (d * n * n) / (df(a) * df(b) * df(c))
             };
-            let gain = 4 + lift.max(1).ilog2().min(8);
-            (Reverse(count * gain), Reverse(count), key)
+            // A small number of ubiquitous grammatical phrases can cost
+            // more bytes than thousands of specific collocations. Estimate
+            // value per encoded posting, with a square-root support prior.
+            let words = key.iter().filter(|&&w| lengths[w as usize]>=3).count();
+            let gain = 2 + lift.max(1).ilog2().min(10);
+            let affinity = if words>=2 { 4 } else { 1 };
+            (Reverse(count.isqrt() * gain * affinity), Reverse(count), key)
         }).collect::<Vec<_>>();
         if scores.len() > PHRASES {
             scores.select_nth_unstable(PHRASES);

@@ -828,6 +828,9 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     ensure!(segments.len()<=u32::MAX as usize,"too many segments");
     if docs==0 || tokens==0 || keys.is_empty() {return Ok(None);}
     let mut df=vec![0u64;keys.len()];
+    let projected_negatives=plan.has_exclusions && match db {
+        Some(db)=>crate::seal19::any(db)?, None=>false
+    };
     let mut partial=false;
     let mut cache=BTreeMap::<usize,Columns>::new();
     // Independent of the disk-block cache so eviction never loses a
@@ -857,6 +860,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
             if let Some(rows)=rows {
                 df[j]+=seg.count(rows) as u64;
             } else if let Some(db)=db {
+                if projected_negatives { return Ok(None); }
                 if key.starts_with('^') {
                     if checks==0 && partial {continue;}
                     let (rows,incomplete)=recover_phrase(db,seg,&atoms[j].terms,&mut checks)?;
@@ -1012,6 +1016,8 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
     let atoms = plan.atoms()?;
     let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field))
         .collect::<Option<Vec<_>>>() else { return Ok(None); };
+    let compact = match db { Some(db)=>crate::seal19::any(db)?, None=>false };
+    if compact && atoms.iter().any(|a|a.field.is_some()) {return Ok(None);}
     let wanted = if q.evidence_only { 0 } else { end };
     let Some((points,count,partial)) = rank_views(db,segments,docs,tokens,&plan,&atoms,&keys,wanted,store::now())?
         else { return Ok(None); };
@@ -1047,11 +1053,12 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
         });
     }
     let more = if q.evidence_only { verified>end } else { count>end };
+    let warnings: &[&str] = if compact { &[crate::seal19::WARNING] } else { &[] };
     Ok(Some(json!({
-        "engine":"atlas-balanced", "partial":partial, "query":q.q,
+        "engine":"atlas-balanced", "partial":partial || compact, "query":q.q,
         "results":hits, "limit":limit, "offset":q.offset, "candidates":count,
         "has_more":more && end<=MAX_OFFSET, "window_limited":more && end>MAX_OFFSET,
-        "semantic":false, "reranked":false, "explore":false, "warnings":[],
+        "semantic":false, "reranked":false, "explore":false, "warnings":warnings,
         "elapsed_ms":start.elapsed().as_secs_f64()*1000.0
     })))
 }

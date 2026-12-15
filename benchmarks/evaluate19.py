@@ -171,6 +171,10 @@ def build(root, engines, result, save):
         call(binary, store, "pack")
         if flags:
             out["builds"][name] = publish(binary, store, count)
+        if name == "current":
+            with database(store) as db:
+                out["sealed"] = db.execute("SELECT COUNT(*) FROM docs WHERE body=x'ee'").fetchone()[0]
+                require(out["sealed"] == count, "not all WET rows were sealed")
         out["sizes"][name] = storage(store, count)
         print("SIZE19", name, out["sizes"][name]["directory_bytes_per_page"], flush=True)
         save()
@@ -268,7 +272,7 @@ def main():
     current = args.candidate.resolve(strict=True)
     previous = args.previous.resolve(strict=True)
     engines = {"full": (previous, ()), "prior": (previous, ("--balanced",)),
-               "current": (current, ("--balanced",))}
+               "current": (current, ("--balanced", "--experimental-projection"))}
     versions = {k: sha256(binary.read_bytes()).hexdigest() for k, (binary, _) in engines.items()}
     if not args.fixture_only:
         require(versions["prior"] != versions["current"], "identical comparison binaries")

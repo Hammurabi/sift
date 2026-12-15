@@ -10,7 +10,7 @@ use std::collections::HashMap;
 // This bounds the input to the group compressor, not the final file size.
 const BYTES_PER_ROW: usize = 148;
 const MAX_SPANS: usize = 96;
-const LEAD: usize = 64;
+const LEAD: usize = 36;
 
 // Use exactly the boundaries in query::evidence. Cutting through a word
 // would create fictitious literal matches at the edge of a quotation.
@@ -141,7 +141,7 @@ pub(crate) fn select(
     for mut axis in axes {
         if axis.hits.is_empty() { continue; }
         let df = axis.rows.len() as f64 * 4096.0 / docs.len() as f64;
-        let support = (df / 18.0).min(1.0) * (1.0 + (df / 18.0).max(1.0).ln() * 0.44);
+        let support = (df / 12.0).min(1.0) * (1.0 + (df / 12.0).max(1.0).ln() * 0.32);
         let max_rank = if axis.phrase { 32 } else { 96 };
         if axis.hits.len() > max_rank {
             axis.hits.select_nth_unstable_by(max_rank, compare);
@@ -157,7 +157,9 @@ pub(crate) fn select(
                 else if text.chars().any(char::is_uppercase) { support * 0.15 }
                 else { support.max(0.45) * 1.5 }
             } else if !text.is_ascii() {
-                support.max(0.40) * 1.4
+                support.max(0.60) * 1.6
+            } else if text.len() <= 3 {
+                support * 0.40
             } else {
                 support
             };

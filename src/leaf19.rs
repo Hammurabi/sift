@@ -10,9 +10,8 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
-use std::rc::Rc;
 
-pub(crate) const TAG: u8 = 0xec;
+pub(crate) const TAG: u8 = 0xee;
 const WIDTH: i64 = 128;
 const MAX_GROUP: i64 = (i64::MAX - 1) / WIDTH;
 const MAX_RAW: usize = 4 << 20;
@@ -121,8 +120,8 @@ impl Leaf {
     }
 
     fn ids(&self) -> impl Iterator<Item=i64> + '_ {
-        (0..WIDTH).filter(|&i| self.mask & (1u128 << i) != 0)
-            .map(|i| self.group * WIDTH + i + 1)
+        (0..WIDTH).filter(move |&i| self.mask & (1u128 << i) != 0)
+            .map(move |i| self.group * WIDTH + i + 1)
     }
 
     fn index(&self, id: i64) -> Result<usize> {
@@ -159,7 +158,9 @@ pub(crate) fn stage(stage: &Path, ids: &[i64], docs: &[Document],
             ids.windows(2).all(|p| p[0] < p[1]), "invalid display batch");
     let groups = ids.chunk_by(|a, b| (*a-1)/WIDTH == (*b-1)/WIDTH);
     let mut file = BufWriter::new(File::create_new(stage.join(".leaves"))?);
-    let mut frames = Vec::new();
+    let count = usize::from(!ids.is_empty()) + ids.windows(2)
+        .filter(|pair| (pair[0]-1)/WIDTH != (pair[1]-1)/WIDTH).count();
+    file.write_all(&[count as u8])?;
     let mut i = 0;
     for members in groups {
         let group = (members[0]-1)/WIDTH;
@@ -189,10 +190,7 @@ pub(crate) fn stage(stage: &Path, ids: &[i64], docs: &[Document],
             ensure!(data.len() <= MAX_RAW, "oversized display group");
             i += 1;
         }
-        frames.push(frame(group, mask, &meta, &data, 12)?);
-    }
-    file.write_all(&[frames.len() as u8])?;
-    for bytes in frames {
+        let bytes = frame(group, mask, &meta, &data, 12)?;
         file.write_all(&(bytes.len() as u32).to_le_bytes())?;
         file.write_all(&bytes)?;
     }
@@ -225,7 +223,7 @@ pub(crate) fn install(db: &Connection, stage: &Path) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-struct Cached { data: Box<[u8]>, leaf: Rc<Leaf>, cost: usize }
+struct Cached { data: Box<[u8]>, leaf: Leaf, cost: usize }
 thread_local! {
     static HOT: RefCell<VecDeque<Cached>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -243,7 +241,7 @@ pub(crate) fn load(db: &Connection, id: i64) -> Result<Display> {
             hot.push_front(item);
             return result;
         }
-        let leaf = Rc::new(Leaf::decode(data)?);
+        let leaf = Leaf::decode(data)?;
         let result = leaf.get(id)?;
         let cost = leaf.raw.capacity() + data.len() + leaf.starts.capacity() * std::mem::size_of::<(usize, usize)>() + 256;
         let limit = crate::memory::display_cache();
@@ -258,7 +256,7 @@ pub(crate) fn load(db: &Connection, id: i64) -> Result<Display> {
 
 pub(crate) fn forget(db: &Connection, url: &str) -> Result<()> {
     let id: Option<i64> = db.prepare_cached(concat!("SELECT id FROM docs WHERE ",
-        crate::store::urls::predicate!("?1"), " AND body=x'ec'"))?
+        crate::store::urls::predicate!("?1"), " AND body=x'ee'"))?
         .query_row([url], |r| r.get(0)).optional()?;
     if let Some(id) = id {
         ensure!(id > 0, "invalid display ID");
@@ -277,11 +275,11 @@ pub(crate) fn forget(db: &Connection, url: &str) -> Result<()> {
 
 pub(crate) fn check(db: &Connection) -> Result<()> {
     if !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='atlas_leaves' AND type='table'")?.exists([])? {
-        ensure!(!db.prepare("SELECT 1 FROM docs WHERE body=x'ec' LIMIT 1")?.exists([])?,
+        ensure!(!db.prepare("SELECT 1 FROM docs WHERE body=x'ee' LIMIT 1")?.exists([])?,
                 "missing display table");
         return Ok(());
     }
-    let mut docs = db.prepare("SELECT id FROM docs WHERE body=x'ec' ORDER BY id")?;
+    let mut docs = db.prepare("SELECT id FROM docs WHERE body=x'ee' ORDER BY id")?;
     let mut ids = docs.query_map([], |r| r.get::<_, i64>(0))?;
     let mut stmt = db.prepare("SELECT id,data FROM atlas_leaves ORDER BY id")?;
     let mut groups = stmt.query([])?;
@@ -294,4 +292,61 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
     }
     ensure!(ids.next().transpose()?.is_none(), "orphan display reference");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holes_withdrawal_and_frame_changes() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE docs(id INTEGER PRIMARY KEY,url TEXT,body BLOB);")?;
+        check(&db)?;
+        forget(&db, "legacy")?;
+        db.execute_batch("CREATE TABLE atlas_leaves(id INTEGER PRIMARY KEY,data BLOB NOT NULL);")?;
+        let temp = tempfile::tempdir()?;
+        let ids = [1i64, 3, 128, 129, 4096];
+        let docs = ids.iter().map(|id| Document {
+            title:format!("Title {id}"), text:format!("{}東京 العربية {id}", "coast ".repeat(24)),
+            ..Document::default()
+        }).collect::<Vec<_>>();
+        let proofs = vec![vec![(144usize, "東京".to_string()), (151, "العربية".to_string())]; ids.len()];
+        stage(temp.path(), &ids, &docs, &proofs)?;
+        assert_eq!(install(&db, temp.path())?, ids);
+        for (i, &id) in ids.iter().enumerate() {
+            db.execute("INSERT INTO docs VALUES(?,?,x'ee')", params![id,format!("https://test.example/{id}")])?;
+            let (title, display, spans) = load(&db, id)?;
+            assert_eq!(title, docs[i].title);
+            assert_eq!(display, crate::proof19::display(&docs[i].text));
+            assert_eq!(spans, proofs[i]);
+        }
+        check(&db)?;
+        assert!(load(&db, 2).is_err());
+        for id in [3, 129] {
+            forget(&db, &format!("https://test.example/{id}"))?;
+            assert!(check(&db).is_err());
+            db.execute("DELETE FROM docs WHERE id=?", [id])?;
+            check(&db)?;
+            assert!(load(&db, id).is_err());
+        }
+        assert_eq!(load(&db, 128)?.2, proofs[2]);
+        db.execute("UPDATE atlas_leaves SET data=zeroblob(length(data)) WHERE id=0", [])?;
+        assert!(load(&db, 128).is_err());
+        assert!(check(&db).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn forbid_invalid_proof_offsets_and_truncated_frames() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let doc = Document { text:"café".to_owned(), ..Document::default() };
+        assert!(stage(temp.path(), &[1], &[doc], &[vec![(4,"é".to_owned())]]).is_err());
+        let encoded = frame(0, 1, &[1,0,0], b"a", 1)?;
+        assert_eq!(Leaf::decode(&encoded)?.get(1)?.0, "a");
+        for end in 0..encoded.len() {
+            assert!(Leaf::decode(&encoded[..end]).is_err());
+        }
+        Ok(())
+    }
 }

@@ -1,7 +1,6 @@
-//! Balanced's exact live view. A committed Atlas run already owns the
-//! single-word frequency columns. Keep one compressed source for positions,
-//! incomplete phrases and rows awaiting publication. No second FTS index is
-//! built in this mode. All reads below share the caller's SQLite snapshot.
+//! Balanced's live view. In a sealed range the publication is primary data.
+//! Only complete source records can be replayed. Titles and URLs survive
+//! sealing intact. All reads below share the caller's SQLite snapshot.
 use super::{Atom, Evidence, Expr};
 use crate::{atlas_file::{Columns, Directory}, atlas_source, live::{Manifest, Part, ROOT, WIDTH}, matcher};
 use anyhow::{ensure, Context, Result};
@@ -16,6 +15,9 @@ fn open_part(root: &Path, p: &Part, keys: &[String], prefixes: &[String])
 {
     let dir = Directory::open(&root.join(&p.file))?;
     ensure!(dir.lens().len() == p.ids.len(), "unified length map mismatch");
+    let tokens = dir.lens().iter().enumerate().filter(|(i,_)| !p.dead(*i))
+        .map(|(_,n)| u64::from(*n)).sum::<u64>();
+    ensure!(tokens == p.tokens, "unified token count mismatch");
     let mut cols = if keys.is_empty() { Columns::new() } else { dir.select(keys)? };
     if !prefixes.is_empty() { cols.extend(dir.prefixes(prefixes)?); }
     Ok((dir.lens().to_vec(), cols))
@@ -25,14 +27,22 @@ fn open_part(root: &Path, p: &Part, keys: &[String], prefixes: &[String])
 // Replaying a damaged or retired run is bounded by the range width, even
 // if neighboring ranges are still being compacted by another process.
 fn scan(db: &Connection, keys: &[String], prefixes: &[String],
-        mut visit: impl FnMut(&[i64], Option<(Vec<u32>, Columns)>) -> Result<()>) -> Result<()> {
+        mut visit: impl FnMut(&[i64], Option<(Vec<u32>, Columns)>, bool) -> Result<()>) -> Result<()> {
     let _snapshot = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
     let root = db.path().and_then(|p| Path::new(p).parent()).map(|d| d.join(ROOT))
         .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()));
-    let mut q = db.prepare_cached(
-        "SELECT v.bucket,p.manifest,v.token IS p.token FROM atlas_versions v
-         LEFT JOIN atlas_publications p USING(bucket) ORDER BY v.bucket")?;
-    let mut live = db.prepare_cached("SELECT id FROM docs WHERE id BETWEEN ? AND ? ORDER BY id")?;
+    let mut q = db.prepare_cached(if crate::seal19::enabled(db)? {
+        // Include orphaned seals so a lost version row cannot hide a range.
+        "SELECT v.bucket,p.manifest,v.token IS p.token,s.bucket IS NOT NULL
+         FROM atlas_versions v LEFT JOIN atlas_publications p USING(bucket)
+         LEFT JOIN atlas_sealed s USING(bucket)
+         UNION ALL SELECT s.bucket,NULL,0,1 FROM atlas_sealed s
+         LEFT JOIN atlas_versions v USING(bucket) WHERE v.bucket IS NULL ORDER BY 1"
+    } else {
+        "SELECT v.bucket,p.manifest,v.token IS p.token,0 FROM atlas_versions v
+         LEFT JOIN atlas_publications p USING(bucket) ORDER BY v.bucket"
+    })?;
+    let mut live = db.prepare_cached("SELECT id,body FROM docs WHERE id BETWEEN ? AND ? ORDER BY id")?;
     let mut changed = db.prepare_cached("SELECT id FROM atlas_touches WHERE id BETWEEN ? AND ?")?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
@@ -41,13 +51,17 @@ fn scan(db: &Connection, keys: &[String], prefixes: &[String],
             .context("invalid Atlas range")?;
         let hi = lo.saturating_add(WIDTH-1);
         let current: bool = row.get(2)?;
-        let manifest = root.as_deref().and_then(|dir| {
-            let body = row.get_ref(1).ok()?.as_str().ok()?;
-            let m: Manifest = serde_json::from_str(body).ok()?;
-            m.validate(bucket).ok()?;
-            m.measure(dir).ok()?;
-            Some((dir,m))
-        });
+        let sealed: bool = row.get(3)?;
+        let read = || -> Result<_> {
+            let dir = root.as_deref().context("missing Atlas directory")?;
+            let m: Manifest = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            m.validate(bucket)?;
+            m.measure(dir)?;
+            Ok((dir,m))
+        };
+        let manifest = if sealed {
+            Some(read().with_context(|| format!("missing or damaged sealed Atlas range {bucket}"))?)
+        } else { read().ok() };
         let mut covered = [false; WIDTH as usize];
         if let Some((dir, m)) = manifest {
             let touched = if current { BTreeSet::new() } else {
@@ -66,14 +80,15 @@ fn scan(db: &Connection, keys: &[String], prefixes: &[String],
                         for (i,&id) in p.ids.iter().enumerate() {
                             if !valid(i,id) { lengths[i] = 0; }
                         }
-                        visit(&p.ids, Some((lengths,cols)))?;
+                        visit(&p.ids, Some((lengths,cols)), sealed)?;
                     }
+                    Err(e) if sealed => return Err(e.context(format!("unreadable sealed Atlas run {}",p.file))),
                     Err(_) => {
                         // A reader can lose a generation to retirement after
                         // opening its manifest. Recover only the live IDs.
                         let ids: Vec<_> = p.ids.iter().enumerate()
                             .filter_map(|(i,&id)| valid(i,id).then_some(id)).collect();
-                        if !ids.is_empty() { visit(&ids,None)?; }
+                        if !ids.is_empty() { visit(&ids,None,false)?; }
                     }
                 }
             }
@@ -83,9 +98,13 @@ fn scan(db: &Connection, keys: &[String], prefixes: &[String],
         let mut pending = live.query([lo,hi])?;
         while let Some(r) = pending.next()? {
             let id: i64 = r.get(0)?;
-            if !covered[(id-lo) as usize] { ids.push(id); }
+            if !covered[(id-lo) as usize] {
+                ensure!(r.get_ref(1)?.as_blob()? != [crate::leaf19::TAG],
+                        "sealed document {id} has no live Atlas posting range");
+                ids.push(id);
+            }
         }
-        if !ids.is_empty() { visit(&ids,None)?; }
+        if !ids.is_empty() { visit(&ids,None,false)?; }
     }
     Ok(())
 }
@@ -113,11 +132,20 @@ fn keys(atoms: &[Atom]) -> Result<(Vec<String>,Vec<String>)> {
 // phrase needs verification only on the intersection of its component
 // words. Prefix expansion can sum exact disjoint token occurrences.
 fn columns(db: &Connection, atoms: &[Atom], ids: &[i64], lengths: &mut [u32],
-           published: Option<&Columns>) -> Result<Vec<Rows>> {
+           published: Option<&Columns>, sealed: bool) -> Result<Vec<Rows>> {
     let mut lists = vec![Rows::new();atoms.len()];
     let mut inspect = vec![0u64;ids.len()];
     if let Some(cols) = published {
         for (i,a) in atoms.iter().enumerate() {
+            // A merged delta may have introduced a new field column that
+            // covers only its own rows. Even the ordinary word may have
+            // been pruned. Score the complete fields for all live ordinals.
+            if sealed && matches!(a.field,Some(1 | 2)) {
+                for (bits,&len) in inspect.iter_mut().zip(lengths.iter()) {
+                    if len!=0 { *bits |= 1u64<<i; }
+                }
+                continue;
+            }
             if !a.prefix {
                 if let Some(name) = crate::compile15::key(&a.terms,a.field) {
                     if let Some(list) = cols.get(&name) {
@@ -176,12 +204,12 @@ pub(super) fn visit_matches(db:&Connection, atoms:&[Atom], expr:&Expr,
     let (keys,prefixes) = keys(atoms)?;
     let (mut docs,mut tokens) = (0u64,0u64);
     let mut df = vec![0u64;atoms.len()];
-    scan(db,&keys,&prefixes,|ids,run| {
+    scan(db,&keys,&prefixes,|ids,run,sealed| {
         let (mut lengths,cols) = match run {
             Some((lens,cols)) => (lens,Some(cols)),
             None => (vec![0;ids.len()],None),
         };
-        let mut lists = columns(db,atoms,ids,&mut lengths,cols.as_ref())?;
+        let mut lists = columns(db,atoms,ids,&mut lengths,cols.as_ref(),sealed)?;
         let found = matcher::evaluate_with(atoms,expr,&lengths,
             |_,_| anyhow::bail!("unexpected unified position lookup"),
             |a| {
@@ -210,7 +238,7 @@ pub(super) fn vocabulary(db:&Connection,prefix:&str,cap:usize)->Result<Vec<(Stri
             if terms.len()>cap {terms.pop_last();}
         }
     };
-    scan(db,&[],&[prefix.to_owned()],|ids,run| {
+    scan(db,&[],&[prefix.to_owned()],|ids,run,_| {
         if let Some((lens,cols))=run {
             for (word,rows) in cols {
                 add(word,rows.into_iter().filter(|&(d,_)|lens[d as usize]!=0).count() as u64);
@@ -234,7 +262,7 @@ pub(super) fn vocabulary(db:&Connection,prefix:&str,cap:usize)->Result<Vec<(Stri
 
 pub(super) fn lengths(db:&Connection,max:usize)->Result<Vec<u32>> {
     let mut out=vec![0;max+1];
-    scan(db,&[],&[],|ids,run| {
+    scan(db,&[],&[],|ids,run,_| {
         for (i,&id) in ids.iter().enumerate() {
             let n=if let Some((lens,_))=&run {lens[i]}
                 else { atlas_source::frequencies(db,id,&[])?.0 };
@@ -270,6 +298,60 @@ mod tests {
         visit_matches(db,&atoms,&expr,|v| {out.push((v.id,v.len,v.freq));Ok(())})?;
         out.sort();
         Ok(out)
+    }
+
+    #[test]
+    fn sealed_fields_survive_pruning_but_publication_loss_fails_closed() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut s=Store::open(dir.path(),None)?;
+        atlas_feed::initialize(&s.db,true,true)?;
+        let docs=(0..2).map(|i|Document {
+            url:format!("https://example.test/entry{i}"),title:"Solar notes".into(),
+            text:format!("{} unique{i}","wind ".repeat(80)),
+            lang:"en".into(),tier:"full".into(),timestamp:100,quality:0.8,..Document::default()
+        }).collect::<Vec<_>>();
+        s.put_direct_batch(docs.clone())?;
+        let (lens,_)=atlas_terms::build(&docs)?;
+        // Simulate a delta supplying one field posting for the second
+        // page. Other field columns and their ordinary words are absent.
+        let cols=Columns::from([(":1solar".to_owned(),vec![(1,25)])]);
+        let file=format!("gen-{}/0000/atlas.sft","b".repeat(32));
+        let path=dir.path().join(ROOT).join(&file);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        atlas_file::write_compact(&path,&lens,&cols)?;
+        let info=path.metadata()?;
+        let mut m=Manifest {
+            token:"b".repeat(32),watermark:2,layers:1,
+            parts:vec![Part {file,ids:vec![1,2],bytes:info.len(),
+                tokens:lens.iter().map(|&v|u64::from(v)).sum(),
+                modified_ns:info.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos().try_into()?,
+                ..Part::default()}],..Manifest::default()
+        };
+        m.recount();
+        crate::leaf19::stage(dir.path(),&[1,2],&docs,&[vec![],vec![]])?;
+        crate::seal19::install(&s.db,0,dir.path(),&m)?;
+        s.db.execute("INSERT INTO atlas_publications(bucket,token,manifest)
+            SELECT bucket,token,? FROM atlas_versions WHERE bucket=0",[serde_json::to_string(&m)?])?;
+        let atoms=[
+            Atom{terms:vec!["solar".into()],field:Some(1),prefix:false},
+            Atom{terms:vec!["entry0".into()],field:Some(2),prefix:false},
+            Atom{terms:vec!["solar".into(),"not".into()],field:Some(1),prefix:true},
+        ];
+        let mut hits=Vec::new();
+        let expr=Expr::Or((0..atoms.len()).map(Expr::Atom).collect());
+        visit_matches(&s.db,&atoms,&expr,|v| {hits.push((v.id,v.len,v.freq));Ok(())})?;
+        assert_eq!(hits,vec![(1,lens[0],vec![(0,25),(1,2),(2,25)]),
+                             (2,lens[1],vec![(0,25),(2,25)])]);
+        s.db.execute("UPDATE atlas_versions SET token=randomblob(16)",[])?;
+        s.db.execute("INSERT INTO atlas_touches VALUES(1)",[])?;
+        assert!(lengths(&s.db,2).is_err());
+        s.db.execute("DELETE FROM atlas_touches",[])?;
+        assert_eq!(lengths(&s.db,2)?,vec![0,lens[0],lens[1]]);
+        std::fs::remove_file(path)?;
+        assert!(lengths(&s.db,2).is_err());
+        s.db.execute("DELETE FROM atlas_publications",[])?;
+        assert!(lengths(&s.db,2).is_err());
+        Ok(())
     }
 
     #[test]

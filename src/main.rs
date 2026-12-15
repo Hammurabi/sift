@@ -43,6 +43,9 @@ struct Cli {
     /// Continuously publish Atlas Balanced snapshots and serve live searches between refreshes.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
+    /// Experimental, irreversible on first publication. Drops source text and rare terms in new Balanced stores.
+    #[arg(long, global = true, requires = "balanced")]
+    experimental_projection: bool,
     /// Time between automatic Atlas refreshes, e.g. 30s, 5m or 1h.
     #[arg(long, global=true, default_value="1h", value_parser=sift::live::duration)]
     snapshot_interval: u64,
@@ -338,7 +341,11 @@ fn run() -> Result<Value> {
     }
     if args.balanced && !args.auto.emergency_read_only && matches!(&args.action, None |
             Some(Action::Init { .. } | Action::Import(_) | Action::Crawl(_) | Action::Seed(_))) {
-        sift::atlas_feed::request(&dir)?;
+        if args.experimental_projection {
+            sift::atlas_feed::request_projection(&dir)?;
+        } else {
+            sift::atlas_feed::request(&dir)?;
+        }
     }
     let Some(action) = args.action else {
         return runtime::run_scheduled(&dir, args.budget_bytes, args.auto, args.snapshot_interval, args.snapshot_timeout);

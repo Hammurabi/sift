@@ -1012,6 +1012,14 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     } else {
         None
     };
+    let compact = crate::seal19::any(db)?;
+    if compact {
+        warnings.push(crate::seal19::WARNING);
+        if plan.has_exclusions {
+            // A missing operand is inconclusive on a projected document.
+            plan.filters.push_str(" AND d.body<>x'ee'");
+        }
+    }
     if options.lexical && !options.evidence_only && !options.arabic &&
        std::env::var("SIFT_EXPAND").as_deref()==Ok("1") &&
        std::env::var("SIFT_CHAMPIONS").as_deref()==Ok("1") {
@@ -1103,6 +1111,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "reranked": reranked, "explore": options.explore, "warnings": warnings,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
     });
+    if compact { response["partial"] = json!(true); }
     if semantic {
         if let Some(report) = confidence {
             // Restrict optional local training traces to the visible results.

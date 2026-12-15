@@ -9,6 +9,18 @@ use std::sync::OnceLock;
 // Only the initial open needs the CLI option. Other writers (including
 // connections created on worker threads) detect the setting in the database.
 static REQUEST: OnceLock<PathBuf> = OnceLock::new();
+static PROJECT: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn request_projection(dir: &Path) -> Result<()> {
+    request(dir)?;
+    ensure!(PROJECT.get_or_init(|| dir.to_owned()).as_path()==dir,
+            "a compact projection was requested for another directory");
+    Ok(())
+}
+
+pub(crate) fn projecting(dir:&Path) -> bool {
+    PROJECT.get().is_some_and(|p| p.as_path()==dir)
+}
 
 /// Request a feed for one directory, without enabling it on unrelated stores.
 pub fn request(dir: &Path) -> Result<()> {
@@ -194,10 +206,8 @@ pub(crate) fn unified(db:&Connection)->Result<bool> {
 // Version 3 is only created on a new collection. Older writers fail closed.
 const UNIFIED:&str="
     DROP TABLE atlas_feed_meta;
-    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=3));
-    INSERT INTO atlas_feed_meta VALUES(1,3);
-    CREATE TABLE atlas_sealed(bucket INTEGER PRIMARY KEY);
-    CREATE TABLE atlas_leaves(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
+    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=2));
+    INSERT INTO atlas_feed_meta VALUES(1,2);
     CREATE TABLE atlas_books(id INTEGER PRIMARY KEY AUTOINCREMENT,data BLOB NOT NULL);
     DROP TRIGGER IF EXISTS packed_new;
     DROP TRIGGER IF EXISTS packed_removed;
@@ -206,13 +216,27 @@ const UNIFIED:&str="
     UPDATE packed_state SET pending=0,estimate=0,stale=0 WHERE id=1;
 ";
 
+const PROJECTION: &str = "
+    DROP TABLE atlas_feed_meta;
+    CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=3));
+    INSERT INTO atlas_feed_meta VALUES(1,3);
+    CREATE TABLE atlas_sealed(bucket INTEGER PRIMARY KEY);
+    CREATE TABLE atlas_leaves(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
+";
+
 pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
+    initialize(db, requested, false)
+}
+
+pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> Result<()> {
     let count: i64 = db.query_row(
         "SELECT count(*) FROM main.sqlite_schema WHERE name IN
             ('atlas_feed_meta','atlas_feed','atlas_versions',
              'atlas_feed_insert','atlas_feed_update','atlas_feed_delete')",
         [], |r| r.get(0))?;
     if count > 0 {
+        ensure!(!projection || crate::seal19::enabled(db)?,
+              "experimental projection requires a separate new Balanced directory");
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
         )?.exists([if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
@@ -223,6 +247,7 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
                 "--balanced requires an empty store or an existing Atlas feed. Reimport the original documents into a new directory");
         db.execute_batch(SCHEMA)?;
         db.execute_batch(UNIFIED)?;
+        if projection {db.execute_batch(PROJECTION)?;}
     }
     if requested || count > 0 {
         // Also upgrade a previously journaled store on its first writer open.

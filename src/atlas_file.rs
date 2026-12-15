@@ -516,19 +516,139 @@ pub(crate) struct Directory {
     size: usize,
 }
 
+// A single literal table tends to assign nearly eight bits to everything
+// when the postings dominate a frame. Group like symbols across columns:
+// front-code lengths, list lengths, suffixes, first bytes and last bytes.
+// The last lane captures both palette weights and bit-stream padding. Only
+// the interior bytes of the lists compete separately against verbatim data.
+fn striped(keys: &[u8], payload: &[u8]) -> Result<Vec<u8>> {
+    let mut keys = Input(keys);
+    let mut payload = Input(payload);
+    let mut lanes: [Vec<u8>; 5] = std::array::from_fn(|_| Vec::new());
+    let mut middle = Vec::new();
+    while !keys.0.is_empty() {
+        let shape = keys.number((MAX_KEY<<4) | 15)?;
+        put(&mut lanes[0], shape);
+        let mut size = (shape & 15) + 1;
+        if size == 16 {
+            let extra = keys.number(MAX_KEY)?;
+            put(&mut lanes[0], extra);
+            size += extra;
+        }
+        lanes[2].extend_from_slice(keys.take(size)?);
+        let descriptor = keys.number((MAX_BLOCK<<2) | 3)?;
+        put(&mut lanes[1], descriptor);
+        let data = payload.take(descriptor >> 2)?;
+        ensure!(!data.is_empty(), "missing Atlas list");
+        lanes[3].push(data[0]);
+        if data.len() > 1 {
+            lanes[4].push(data[data.len()-1]);
+            middle.extend_from_slice(&data[1..data.len()-1]);
+        }
+    }
+    ensure!(payload.0.is_empty(), "extra Atlas list bytes");
+    let mut head = Vec::new();
+    for lane in lanes {
+        put(&mut head, lane.len());
+        head.extend_from_slice(&lane);
+    }
+    if head.len() > MAX_BLOCK { return Ok(Vec::new()); }
+    let head = zstd::bulk::compress(&head, 9)?;
+    let compressed = zstd::bulk::compress(&middle, 9)?;
+    let packed = compressed.len() < middle.len();
+    // Both tags are distinct from the first byte (0x28) of standard Zstd.
+    let mut out = vec![u8::from(packed)];
+    put(&mut out, head.len());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(if packed { &compressed } else { &middle });
+    Ok(out)
+}
+
+fn unstripe(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut src = Input(bytes);
+    let packed = src.take(1)?[0];
+    ensure!(packed <= 1, "invalid Atlas lane mode");
+    let len = src.number(2 * MAX_BLOCK)?;
+    let head = decompress(src.take(len)?, MAX_BLOCK)?;
+    let mut head = Input(&head);
+    let mut lanes = [Input(&[]), Input(&[]), Input(&[]), Input(&[]), Input(&[])];
+    for lane in &mut lanes {
+        let len = head.number(MAX_BLOCK)?;
+        *lane = Input(head.take(len)?);
+    }
+    ensure!(head.0.is_empty(), "extra Atlas lane data");
+    let decoded;
+    let mut middle = if packed == 1 {
+        decoded = decompress(src.0, MAX_BLOCK)?;
+        Input(&decoded)
+    } else { src };
+    let mut keys = Vec::new();
+    let mut payload = Vec::new();
+    while !lanes[0].0.is_empty() {
+        let shape = lanes[0].number((MAX_KEY<<4) | 15)?;
+        put(&mut keys, shape);
+        let mut size = (shape & 15) + 1;
+        if size == 16 {
+            let extra = lanes[0].number(MAX_KEY)?;
+            put(&mut keys, extra);
+            size += extra;
+        }
+        keys.extend_from_slice(lanes[2].take(size)?);
+        let descriptor = lanes[1].number((MAX_BLOCK<<2) | 3)?;
+        put(&mut keys, descriptor);
+        let len = descriptor >> 2;
+        ensure!(len > 0 && keys.len()+payload.len()+len+4 <= MAX_BLOCK, "bad Atlas lane length");
+        payload.push(lanes[3].take(1)?[0]);
+        if len > 1 {
+            payload.extend_from_slice(middle.take(len-2)?);
+            payload.push(lanes[4].take(1)?[0]);
+        }
+    }
+    ensure!(middle.0.is_empty() && lanes.iter().all(|l| l.0.is_empty()), "unused Atlas lanes");
+    let len = keys.len() as u32;
+    keys.append(&mut payload);
+    keys.extend_from_slice(&len.to_le_bytes());
+    Ok(keys)
+}
+
+// Retain the old frame descriptors only. If the alternative directory
+// compresses worse by more than the body savings, rerun the plain writer.
+#[derive(Default)]
+struct Trial {
+    meta: Vec<u8>,
+    cursor: usize,
+    saved: usize,
+}
+
+fn descriptor(meta: &mut Vec<u8>, data: &[u8]) {
+    put(meta, data.len());
+    meta.extend_from_slice(&blake3::hash(data).as_bytes()[..16]);
+}
+
 fn flush(out: &mut BufWriter<File>, meta: &mut Vec<u8>, raw: &mut Vec<u8>,
-         written: &mut usize, payload: &mut Vec<u8>, compact: bool) -> Result<()> {
+         written: &mut usize, payload: &mut Vec<u8>, compact: bool, trial: &mut Option<Trial>) -> Result<()> {
+    let alternative = if trial.is_some() && raw.len()+payload.len() >= 512 {
+        striped(raw, payload)?
+    } else { Vec::new() };
     if compact {
         let length = raw.len() as u32;
         raw.append(payload);
         raw.extend_from_slice(&length.to_le_bytes());
     }
     ensure!(raw.len() <= MAX_BLOCK, "oversized Atlas block");
-    let data = zstd::bulk::compress(raw, if compact {9} else {3})?;
+    let mut data = zstd::bulk::compress(raw, if compact {9} else {3})?;
+    if let Some(t) = trial {
+        t.meta.extend_from_slice(&meta[t.cursor..]);
+        descriptor(&mut t.meta, &data);
+        if !alternative.is_empty() && alternative.len() < data.len() {
+            t.saved += data.len() - alternative.len();
+            data = alternative;
+        }
+    }
     *written += data.len();
     ensure!(*written <= MAX_FILE && data.len() <= 2 * MAX_BLOCK, "Atlas file limit exceeded");
-    put(meta, data.len());
-    meta.extend_from_slice(&blake3::hash(&data).as_bytes()[..16]);
+    descriptor(meta, &data);
+    if let Some(t) = trial { t.cursor = meta.len(); }
     out.write_all(&data)?;
     raw.clear();
     Ok(())
@@ -545,7 +665,13 @@ pub(crate) fn write_compact(path: &Path, lens: &[u32], columns: &Columns) -> Res
 fn write_run(path: &Path, lens: &[u32], columns: &Columns, compact: bool) -> Result<()> {
     ensure!((1..=MAX_DOCS).contains(&lens.len()) && columns.len() <= MAX_KEYS
         && columns.values().map(Vec::len).sum::<usize>() <= MAX_ROWS, "oversized Atlas run");
-    let mut out = BufWriter::new(File::create_new(path)?);
+    let out = BufWriter::new(File::create_new(path)?);
+    encode_run(out, path, lens, columns, compact, compact)
+}
+
+fn encode_run(mut out: BufWriter<File>, path: &Path, lens: &[u32], columns: &Columns,
+              compact: bool, compete: bool) -> Result<()> {
+    let mut trial = compete.then(Trial::default);
     let mut meta = Vec::new();
     put(&mut meta, lens.len());
     for &len in lens { put(&mut meta, len as usize); }
@@ -576,7 +702,7 @@ fn write_run(path: &Path, lens: &[u32], columns: &Columns, compact: bool) -> Res
         let own = !compact && rows.len() >= 512;
         let large = compact && raw.len()+payload.len()+key.len()+rows.len()*7+64 > MAX_BLOCK;
         if !raw.is_empty() && (own || large) {
-            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?;
+            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact, &mut trial)?;
         }
         if raw.is_empty() {
             put(&mut meta, key.len());
@@ -601,13 +727,21 @@ fn write_run(path: &Path, lens: &[u32], columns: &Columns, compact: bool) -> Res
         previous = key.as_bytes();
         let limit = if compact {COMPACT_GROUP} else {GROUP};
         if raw.len()+payload.len() >= limit || own {
-            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?;
+            flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact, &mut trial)?;
         }
         ensure!(meta.len() <= MAX_META, "Atlas directory exceeds limit");
     }
-    if !raw.is_empty() { flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact)?; }
+    if !raw.is_empty() { flush(&mut out, &mut meta, &mut raw, &mut written, &mut payload, compact, &mut trial)?; }
     ensure!(meta.len() <= MAX_META, "Atlas directory exceeds limit");
     let data = zstd::bulk::compress(&meta, if compact {9} else {3})?;
+    if let Some(t) = trial {
+        if t.saved > 0 && data.len() >= t.saved
+            && data.len() >= t.saved + zstd::bulk::compress(&t.meta, 9)?.len() {
+            out.rewind()?;
+            out.get_ref().set_len(0)?;
+            return encode_run(out, path, lens, columns, compact, false);
+        }
+    }
     ensure!(written + data.len() + FOOTER <= MAX_FILE, "Atlas file limit exceeded");
     out.write_all(&data)?;
     out.write_all(blake3::hash(&data).as_bytes())?;
@@ -628,15 +762,20 @@ fn write_run(path: &Path, lens: &[u32], columns: &Columns, compact: bool) -> Res
     Ok(())
 }
 
-fn frame(file: &mut File, offset: u64, size: usize, tag: &[u8], cap: usize) -> Result<Vec<u8>> {
+fn frame(file: &mut File, offset: u64, size: usize, tag: &[u8], cap: usize, compact: bool) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut compressed = vec![0u8; size];
     file.read_exact(&mut compressed)?;
     ensure!(&blake3::hash(&compressed).as_bytes()[..tag.len()] == tag, "Atlas checksum mismatch");
-    let raw = zstd::zstd_safe::get_frame_content_size(&compressed).ok().flatten()
+    if compact && compressed.first().is_some_and(|&b| b <= 1) { return unstripe(&compressed); }
+    decompress(&compressed, cap)
+}
+
+fn decompress(compressed: &[u8], cap: usize) -> Result<Vec<u8>> {
+    let raw = zstd::zstd_safe::get_frame_content_size(compressed).ok().flatten()
         .context("invalid Atlas frame size")?;
     ensure!(raw > 0 && raw <= cap as u64, "oversized Atlas frame");
-    Ok(zstd::bulk::decompress(&compressed, raw as usize)?)
+    Ok(zstd::bulk::decompress(compressed, raw as usize)?)
 }
 
 // The cache is private to the calling search thread. Repeated accesses
@@ -702,7 +841,7 @@ impl Directory {
         let stored = u32::from_le_bytes(footer[32..36].try_into()?) as usize;
         ensure!(stored <= MAX_META * 2 && stored <= size - FOOTER, "bad Atlas directory size");
         let end = (size - FOOTER - stored) as u64;
-        let meta = frame(&mut file, end, stored, &digest, MAX_META)?;
+        let meta = frame(&mut file, end, stored, &digest, MAX_META, false)?;
         let mut input = Input(&meta);
         let docs = input.number(MAX_DOCS)?;
         ensure!(docs > 0, "empty Atlas run");
@@ -794,7 +933,7 @@ impl Directory {
                 hit
             } else {
                 if file.is_none() { file = Some(File::open(&self.path)?); }
-                let bytes = frame(file.as_mut().unwrap(), b.offset, b.size, &b.tag, MAX_BLOCK)?;
+                let bytes = frame(file.as_mut().unwrap(), b.offset, b.size, &b.tag, MAX_BLOCK, self.compact)?;
                 let data = Rc::<[u8]>::from(bytes);
                 if limit > 0 { HOT.with(|c| c.borrow_mut().insert(b.tag, data.clone(), limit)); }
                 data
@@ -887,6 +1026,57 @@ impl Directory {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn striped_lists_are_reversible_and_bounded() -> Result<()> {
+        // Cover single-byte, palette, interior and extended-length keys.
+        for wide in [false, true] {
+            let mut keys = Vec::new();
+            let mut payload = Vec::new();
+            for i in 0..400usize {
+                let size = i%20+1;
+                put(&mut keys, (size-1).min(15));
+                if size >= 16 { put(&mut keys, size-16); }
+                keys.extend_from_slice(&b"abcdefghijklmnopqrst"[..size]);
+                let n = 1 + i % if wide { 100 } else { 2 };
+                put(&mut keys, (n<<2) | (i&3));
+                payload.extend((0..n).map(|k| k as u8));
+            }
+            let striped = striped(&keys, &payload)?;
+            assert_eq!(striped[0], u8::from(wide));
+            let size = keys.len() as u32;
+            keys.extend_from_slice(&payload);
+            keys.extend_from_slice(&size.to_le_bytes());
+            assert_eq!(unstripe(&striped)?, keys);
+            assert!(unstripe(&striped[..striped.len()-1]).is_err());
+            assert!(unstripe(&[0, 7, 0]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn striped_competition_charges_the_complete_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let lens = vec![47; 4096];
+        let mut cols = Columns::new();
+        let mut seed = 127u32;
+        for i in 0..12000usize {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            cols.insert(format!("column{i:05}"), vec![(seed >> 20, 5)]);
+        }
+        let plain = temp.path().join("plain.sft");
+        let best = temp.path().join("best.sft");
+        encode_run(BufWriter::new(File::create_new(&plain)?), &plain, &lens, &cols, true, false)?;
+        write_compact(&best, &lens, &cols)?;
+        assert!(best.metadata()?.len() <= plain.metadata()?.len());
+        for file in [best, plain] {
+            let d = Directory::open(&file)?;
+            assert_eq!(d.all()?, cols);
+            assert_eq!(d.select(&["column09999".into()])?["column09999"], cols["column09999"]);
+            assert_eq!(d.prefixes(&["column000".into()])?.len(), 100);
+        }
+        Ok(())
+    }
 
     #[test]
     fn compact_coordinates_and_palettes() -> Result<()> {
