@@ -151,6 +151,8 @@ dialog:has(.filter-actions){scroll-padding-bottom:76px}
 @keyframes slide{to{transform:translateX(185%)}}
 dialog{background:var(--paper);color:var(--ink);border-radius:20px;border:1px solid var(--rule);width:min(470px,calc(100vw - 28px));padding:20px 24px;box-shadow:0 20px 90px -15px #1218294a}
 dialog::backdrop{background:#0a122947}
+#apiSecret{width:100%;background:var(--paper);color:var(--ink);border:1px solid var(--rule);border-radius:8px;padding:10px;margin:8px 0 16px}
+#apiPrompt .controls{display:flex;justify-content:flex-end;gap:8px}
 .sheet-top{justify-content:space-between;margin-bottom:14px}
 .sheet-top h2{font-size:21px;letter-spacing:-.03em;margin:0}
 .sheet-top .square{margin-right:-8px}
@@ -335,6 +337,16 @@ textarea{width:100%;height:210px;resize:vertical;border-radius:7px;border:1px so
   </div>
   <div id="sheetBody"></div>
 </dialog>
+<dialog id="apiPrompt" aria-labelledby="apiTitle">
+  <div class="sheet-top"><h2 id="apiTitle">Unlock the index</h2></div>
+  <p>This server requires a key. SIFT keeps it in memory until the page reloads. Use a trusted network because the connection uses plain HTTP.</p>
+  <label for="apiSecret">API key</label>
+  <input id="apiSecret" type="password" autocomplete="off" maxlength="512" autofocus>
+  <div class="controls">
+    <button type="button" id="apiCancel" class="quiet">Cancel</button>
+    <button type="button" id="apiUnlock" class="action">Unlock</button>
+  </div>
+</dialog>
 <div id="toast" role="status" hidden></div>
 <noscript>Enable JavaScript to search this local index.</noscript>
 <script>
@@ -387,8 +399,42 @@ sheet.onclick = e => {
   const r = sheet.getBoundingClientRect();
   if (e.target === sheet && (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)) sheet.close();
 };
+let apiKey='', pendingKey=null;
+function requestKey() {
+  if(pendingKey) return pendingKey;
+  const dialog=$('apiPrompt'), field=$('apiSecret');
+  pendingKey=new Promise(resolve=>{
+    dialog.returnValue='';
+    dialog.onclose=()=>{
+      apiKey=dialog.returnValue==='unlock'?field.value:'';
+      field.value='';
+      pendingKey=null;
+      resolve(apiKey);
+    };
+    $('apiUnlock').onclick=()=>{if(field.value) dialog.close('unlock')};
+    $('apiCancel').onclick=()=>dialog.close();
+    field.onkeydown=e=>{
+      e.stopPropagation();
+      if(e.key==='Enter') $('apiUnlock').click();
+    };
+    dialog.showModal();
+  });
+  return pendingKey;
+}
 async function get(route, signal) {
-  const r = await fetch('/api/'+route, {signal,cache:'no-store',credentials:'omit'});
+  const send=key=>fetch('/api/'+route, {
+    signal,cache:'no-store',credentials:'omit',mode:'same-origin',redirect:'error',
+    headers:key?{Authorization:'Bearer '+key}:{}
+  });
+  const initial=apiKey;
+  let r=await send(initial);
+  if(r.status===401 && !signal?.aborted) {
+    const key=apiKey!==initial && apiKey?apiKey:await requestKey();
+    if(key) {
+      r=await send(key);
+      if(r.status===401 && apiKey===key) apiKey='';
+    }
+  }
   const data = await r.json();
   if (!r.ok || data.error) throw Error(data.error || 'Server returned '+r.status);
   return data;
@@ -604,6 +650,12 @@ async function loadStats(open=false) {
     updated.id='statsTime';
     const link=element('a',null,'View JSON');
     link.href='/api/stats';
+    link.onclick=e=>{
+      if(apiKey && stats) {
+        e.preventDefault();
+        modal('Index JSON',element('pre',null,JSON.stringify(stats,null,2)));
+      }
+    };
     link.append(icon('exit'));
     footer.append(updated,link);
     modal('Index statistics',alert,panel,footer);

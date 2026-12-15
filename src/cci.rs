@@ -19,7 +19,7 @@ const MIB: u64 = 1024 * 1024;
 const PREFIX_BYTES: u64 = 8 * MIB;
 const EXPANDED: u64 = 48 * MIB;
 const LINE: u64 = 64 * 1024;
-const BATCH: usize = 64;
+pub(crate) const BATCH: usize = 64;
 
 fn shard(path: &str) -> bool {
     path.strip_prefix(INDEX)

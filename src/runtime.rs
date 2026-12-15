@@ -11,6 +11,12 @@ use std::{
     thread, time::{Duration,Instant},
 };
 
+#[path = "snapshot.rs"]
+mod snapshot;
+pub use snapshot::backup;
+#[path = "watchdog.rs"]
+mod watchdog;
+
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
 pub enum Source { Both, Cci, Wet }
 
@@ -82,6 +88,9 @@ pub struct Config {
     /// Base revisit interval before adaptive scheduling.
     #[arg(long,default_value_t=168)]
     pub refresh_hours:u32,
+    /// Optional news revisit cadence in minutes (5..1440). Zero disables.
+    #[arg(long,default_value_t=0)]
+    pub news_refresh_minutes:u32,
     /// Crawler product token, version and public contact information.
     #[arg(long,default_value="SkimBot/0.3")]
     pub user_agent:String,
@@ -94,6 +103,15 @@ pub struct Config {
     /// Pace automatic collection by SQLite WAL payload MiB per hour. Zero monitors only.
     #[arg(long,default_value_t=0)]
     pub wal_mib_per_hour:u32,
+    /// Seconds between bounded integrity samples. Zero disables sampling.
+    #[arg(long,default_value_t=86400)]
+    pub integrity_interval_secs:u32,
+    /// Pause automatic work below this remaining SIFT budget (e.g. 2GiB).
+    #[arg(long,value_parser=storage_bytes,default_value="0")]
+    pub emergency_free_bytes:u64,
+    /// Serve the existing store via read-only handles without starting writers.
+    #[arg(long)]
+    pub emergency_read_only:bool,
 }
 
 pub fn storage_bytes(s:&str)->std::result::Result<u64,String> {
@@ -167,7 +185,9 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
         crate::wear::collect(&store.db);
         if store.pressured().unwrap_or(true) {
             view.lock().unwrap().state="paused";
-            if let Err(e)=store.relieve_pressure(){ eprintln!("Skim pressure recovery: {e:#}"); }
+            if !crate::wear::emergency_active() {
+                if let Err(e)=store.relieve_pressure(){ eprintln!("Skim pressure recovery: {e:#}"); }
+            }
             tick(&halt,5_000);
             continue;
         }
@@ -231,12 +251,13 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
             Err(e)=>{
                 eprintln!("Skim will retry: {e:#}");
                 view.lock().unwrap().state="retrying";
-                let _=store.relieve_pressure();
+                if !crate::wear::emergency_active() { let _=store.relieve_pressure(); }
                 5_000
             }
         };
         tick(&halt,delay);
     }
+    crate::wear::collect(&store.db);
 }
 
 fn due(last:Option<i64>,started:i64,interval:u32)->bool{
@@ -272,6 +293,7 @@ fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<(
         }
         tick(&halt,1000);
     }
+    crate::wear::collect(&s.db);
     Ok(())
 }
 
@@ -286,13 +308,22 @@ struct Heartbeat {
 
 impl Heartbeat {
     fn publish(&mut self, db: &Connection, clock: i64, mut info: Value) -> Result<()> {
+        // An idle debt countdown should cost no more than a lease renewal.
+        // Publish changed pause states and new worker writes immediately.
+        let mut state = info.clone();
+        if let Some(pacing) = state.get_mut("write_pacing").filter(|p| p.is_object()) {
+            pacing["debt_bytes"] = Value::Null;
+            if pacing["device"].is_object() {
+                let available=pacing["device"]["available"].clone();
+                pacing["device"]=json!({"available":available});
+            }
+        }
         if let Some((then, previous)) = &self.last {
             if info["running"] == true && (0..15).contains(&clock.saturating_sub(*then))
-                && *previous == info {
+                && *previous == state {
                 return Ok(());
             }
         }
-        let state = info.clone();
         info["updated_at"] = json!(clock);
         ensure!(db.execute("UPDATE service SET snapshot=? WHERE id=1", [info.to_string()])? == 1,
                 "missing service snapshot");
@@ -303,12 +334,14 @@ impl Heartbeat {
 }
 
 fn heartbeat(lease:&mut Heartbeat,db:&Connection,started:i64,running:bool,
-             boot:&Mutex<bootstrap::Progress>,view:&Mutex<Live>,workers:usize)->Result<()> {
+             boot:&Mutex<bootstrap::Progress>,view:&Mutex<Live>,workers:usize,
+             integrity:&Value)->Result<()> {
     let (ranked,maintained):(Option<i64>,Option<i64>)=db.query_row(
         "SELECT ranked,maintained FROM service WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let info=json!({
         "running":running, "started_at":started,
         "write_pacing":crate::wear::report(), "memory":crate::memory::report(),
+        "integrity":integrity,
         "site_seeds":crate::seeds::stats(db)?,
         "bootstrap":bootstrap::summary(db,&boot.lock().unwrap(),workers)?,
         "crawl":view.lock().unwrap().clone(),
@@ -321,14 +354,23 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     ensure!((1..=16).contains(&cfg.seed_workers),"use 1 to 16 seed workers");
     cfg.access.validate(cfg.bind)?;
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
+    if cfg.emergency_read_only {
+        server::serve_with_access(dir,cfg.bind,cfg.search_workers,cfg.access)?;
+        return Ok(json!({"stopped":true,"read_only":true}));
+    }
+    ensure!(cfg.news_refresh_minutes==0 || (5..=1440).contains(&cfg.news_refresh_minutes),
+            "news refresh must be zero or 5 to 1440 minutes");
     let _owner=acquire(dir)?;
     let s=Store::open(dir,budget)?;
-    crate::wear::configure(&cfg.endurance,cfg.wal_mib_per_hour)?;
+    let previous=status(&s.db)?;
+    crate::wear::configure(&cfg.endurance,cfg.wal_mib_per_hour,&previous)?;
+    let mut watch=watchdog::Watchdog::new(cfg.integrity_interval_secs,cfg.emergency_free_bytes,&previous);
     let root=s.dir.clone();
     let mut crawl_cfg=crawl::Crawl {
         urls:Vec::new(),limit:cfg.crawl_workers,workers:cfg.crawl_workers,
         delay_ms:cfg.delay_ms,user_agent:cfg.user_agent.clone(),max_queue:cfg.max_queue,
         refresh_hours:cfg.refresh_hours,max_depth:cfg.max_depth,
+        news_refresh_minutes:cfg.news_refresh_minutes,
         render_socket:cfg.render_socket.clone(),render_workers:cfg.render_workers,
     };
     let mut writer=Store::open(&root,None)?;
@@ -350,6 +392,11 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
         snapshot TEXT NOT NULL DEFAULT '{}', ranked INTEGER, maintained INTEGER);
         INSERT INTO service(id) VALUES(1) ON CONFLICT(id) DO UPDATE SET stop=0;")?;
     bootstrap::init(&s.db,&cfg)?;
+    // Measure setup once. Lease renewals are control traffic and do not
+    // charge the worker budget, which could otherwise never drain at idle.
+    crate::wear::collect(&s.db);
+    crate::wear::collect(&writer.db);
+    crate::wear::collect(&maintenance.db);
     let halt=Arc::new(AtomicBool::new(false));
     let boot=Arc::new(Mutex::new(bootstrap::Progress{
         state:if cfg.no_seed {"disabled"} else {"pending"},active:0,
@@ -361,7 +408,10 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     }));
     let started=now();
     let mut lease = Heartbeat::default();
-    let mut publish=|running|heartbeat(&mut lease,&s.db,started,running,&boot,&view,cfg.seed_workers);
+    let mut publish=|running|{
+        watch.poll(&s);
+        heartbeat(&mut lease,&s.db,started,running,&boot,&view,cfg.seed_workers,&watch.report)
+    };
     publish(true)?;
     let mut tasks=Vec::new();
     if !cfg.no_seed {

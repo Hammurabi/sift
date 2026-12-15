@@ -4,6 +4,7 @@ RUN apk add --no-cache build-base
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY token-data/ token-data/
 COPY seeds/ seeds/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
@@ -14,6 +15,7 @@ RUN addgroup -g 10001 -S sift && adduser -S -D -H -u 10001 -G sift sift \
     && mkdir /data && chown 10001:10001 /data
 COPY --from=build --chmod=0755 /sift /usr/local/bin/sift
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/sift-container
+COPY licenses/ /usr/share/licenses/sift/
 USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]

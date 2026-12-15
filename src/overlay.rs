@@ -51,7 +51,7 @@ impl Overlay {
         CACHE.with(|slot| *slot.borrow_mut()=None);
         let mut live=Self::default();
         if pending>0 {
-            live.tail=tail(db,0,i64::MAX,None)?;
+            live.tail=tail_window(db,0,i64::MAX,None,u64::MAX)?;
             if live.tail.ids.len()!=pending as usize { return Ok(None); }
             live.tail_tokens=live.tail.total();
         }
@@ -112,8 +112,7 @@ impl Overlay {
             return Ok(list);
         }
         let list=Rc::new(if atom.prefix || atom.terms.len()!=1 {
-            matcher::frequencies(atom,&self.tail.lengths,
-                &mut |word,prefix| delta(db,&self.tail,word,prefix))?
+            self.positional(db,atom)?
         } else {
             self.exact(db,&atom.terms[0],atom.field)?
         });
@@ -124,6 +123,34 @@ impl Overlay {
             hot.push((atom.clone(),Rc::clone(&list),charge));
         }
         Ok(list)
+    }
+
+    // A phrase cannot straddle documents. Resolve it in disjoint windows
+    // of whole documents, retaining only the resulting frequencies. The
+    // shared overlay still has one ordinal space, one DF and one mean length.
+    fn positional(&self, db:&Connection, atom:&Atom)->Result<Frequencies> {
+        let mut rows=Vec::new();
+        let mut start=0;
+        let lengths=&self.tail.lengths;
+        while start<lengths.len() {
+            let mut end=lengths.len();
+            if self.tail_tokens>MAX_TOKENS {
+                let mut tokens=0;
+                end=start;
+                while end<lengths.len() && tokens+u64::from(lengths[end])<=MAX_TOKENS {
+                    tokens+=u64::from(lengths[end]);
+                    end+=1;
+                }
+                ensure!(end>start,"invalid live document length");
+            }
+            let ids=&self.tail.ids[start..end];
+            let matches=matcher::frequencies(atom,&lengths[start..end],
+                &mut |word,prefix| delta(db,ids,word,prefix))?;
+            if start==0 && end==lengths.len() {return Ok(matches);}
+            rows.extend(matches.into_iter().map(|(d,w)|(start as u32+d,w)));
+            start=end;
+        }
+        Ok(rows)
     }
 
     fn exact(&self,db:&Connection,word:&str,wanted:Option<u32>)->Result<Frequencies> {
@@ -141,5 +168,41 @@ impl Overlay {
         }
         Ok(scores.into_iter().enumerate()
             .filter_map(|(d,w)| (w>0).then_some((d as u32,w))).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_directory_spans_multiple_token_windows() -> Result<()> {
+        // Sparse fixture. The unqueried padding tokens are represented by
+        // their docsize counts only (2^21 body tokens in each document).
+        let db=Connection::open_in_memory()?;
+        db.execute_batch("
+            CREATE TABLE packed_state(id,pending,stale);
+            INSERT INTO packed_state VALUES(1,3,0);
+            CREATE TABLE fts_docsize(id INTEGER PRIMARY KEY,sz);
+            INSERT INTO fts_docsize VALUES(4,x'818080000101'),(8,x'818080000101'),(25,x'818080000101');
+            CREATE TABLE occurrences(term,doc,col,offset);
+            INSERT INTO occurrences VALUES
+                ('red',4,'body',1),('moon',4,'body',2),
+                ('red',8,'body',1),('moon',8,'body',3),
+                ('red',25,'body',1),('moon',25,'body',2),('moons',25,'title',0);")?;
+        assert_eq!(tail(&db,0,i64::MAX,None)?.ids, [4]);
+        let live=Overlay::open(&db)?.expect("multi-window run should stay on the overlay");
+        assert_eq!(live.totals((10,100))?, (13,100+3*((1<<21)+2)));
+        for (words,prefix,expected) in [
+            (vec!["moon"], false, vec![(0,5),(1,5),(2,5)]),
+            (vec!["red","moon"], false, vec![(0,5),(2,5)]),
+            (vec!["moon"], true, vec![(0,5),(1,5),(2,30)]),
+        ] {
+            let atom=Atom{terms:words.into_iter().map(String::from).collect(),field:None,prefix};
+            let matches=live.frequencies(&db,&atom)?;
+            assert_eq!(*matches,expected);
+            assert!(Rc::ptr_eq(&matches,&live.frequencies(&db,&atom)?));
+        }
+        Ok(())
     }
 }

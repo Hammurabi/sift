@@ -1,5 +1,7 @@
 //! Read-only search with loopback defaults and explicit private-network access. Each worker has its own read connection.
 //! HTTP is deliberately separate from administration and crawl scheduling.
+#[path = "research.rs"]
+mod research;
 use crate::{
     cache::{Cache, Metrics},
     query::{self, Search},
@@ -7,7 +9,10 @@ use crate::{
 };
 use anyhow::{anyhow, ensure, Result};
 use serde_json::json;
-use std::{io::Write, net::{IpAddr, SocketAddr}, path::Path, sync::Arc, thread};
+use std::{
+    io::Write, net::{IpAddr, SocketAddr}, path::Path,
+    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex}, thread, time::Instant,
+};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const HOME: &str = include_str!("index.html");
@@ -30,6 +35,9 @@ fn send(req: Request, status: u16, content_type: &str, body: String) {
     ] {
         resp.add_header(Header::from_bytes(k.as_bytes(),v.as_bytes()).unwrap());
     }
+    if status == 401 {
+        resp.add_header(Header::from_bytes(b"WWW-Authenticate".as_slice(), b"Bearer".as_slice()).unwrap());
+    }
     // Encode the complete response before writing to the socket. This keeps
     // headers and small results in one write on persistent connections.
     if resp.raw_print(&mut frame, req.http_version().clone(), req.headers(),
@@ -39,8 +47,14 @@ fn send(req: Request, status: u16, content_type: &str, body: String) {
     }
 }
 
-fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params: &str) -> Result<String> {
+fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &str) -> Result<String> {
     let mut s = Search::default();
+    let bypass = req.headers().iter().any(|h| h.field.equiv("Cache-Control")
+        && h.value.as_str().split(',').any(|v| {
+            let v = v.trim();
+            v.eq_ignore_ascii_case("no-cache") || v.eq_ignore_ascii_case("no-store")
+                || v.eq_ignore_ascii_case("max-age=0")
+        }));
     if req.method() == &Method::Post {
         ensure!(
             header(req, "Content-Type")
@@ -56,6 +70,9 @@ fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params
         ensure!(bytes <= MAX_JSON, "request too large");
         let mut body = vec![0; bytes];
         req.as_reader().read_exact(&mut body)?;
+        if path != "/api/search" {
+            return Ok(research::post(&store.db, cache, bypass, path, &body)?.to_string());
+        }
         s = serde_json::from_slice(&body)?;
     } else {
         for (k, v) in url::form_urlencoded::parse(params.as_bytes()) {
@@ -86,15 +103,8 @@ fn route(store: &Store, cache: &mut Cache, req: &mut Request, path: &str, params
             "suggestions":query::suggest(&store.db, &s.q, if s.limit == 0 { 8 } else { s.limit })?
         }),
         "/health" => json!({"ok":true}),
-        _ => {
-            let bypass = req.headers().iter().any(|h| h.field.equiv("Cache-Control")
-                && h.value.as_str().split(',').any(|v| {
-                    let v = v.trim();
-                    v.eq_ignore_ascii_case("no-cache") || v.eq_ignore_ascii_case("no-store")
-                        || v.eq_ignore_ascii_case("max-age=0")
-                }));
-            return cache.search(&store.db, &s, bypass);
-        }
+        "/api/search" => return cache.search(&store.db, &s, bypass),
+        _ => research::get(&store.db, path, s, params)?,
     };
     Ok(result.to_string())
 }
@@ -164,6 +174,13 @@ struct Policy {
     direct: Vec<String>,
     local: Vec<String>,
     lan: bool,
+    token: Option<blake3::Hash>,
+    rpm: u32,
+    window: Mutex<(Instant, u32)>,
+    requests: AtomicU64,
+    denied: AtomicU64,
+    limited: AtomicU64,
+    started: Instant,
 }
 
 impl Policy {
@@ -174,11 +191,48 @@ impl Policy {
         } else {
             Vec::new()
         };
+        let token = match std::env::var("SIFT_API_KEY") {
+            Ok(value) => {
+                ensure!((1..=512).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_graphic()),
+                    "SIFT_API_KEY requires 1..512 printable ASCII bytes without spaces");
+                Some(blake3::hash(value.as_bytes()))
+            }
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(anyhow!("invalid SIFT_API_KEY")),
+        };
+        let rpm = match std::env::var("SIFT_API_RPM") {
+            Ok(value) => value.parse::<u32>()?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(_) => return Err(anyhow!("invalid SIFT_API_RPM")),
+        };
+        let started = Instant::now();
         Ok(Self {
             direct: hosts(access.allow_host.unwrap_or(addr)),
             local,
             lan: access.lan && !addr.ip().is_loopback(),
+            token, rpm, started, window: Mutex::new((started, 0)),
+            requests: AtomicU64::new(0),
+            denied: AtomicU64::new(0),
+            limited: AtomicU64::new(0),
         })
+    }
+
+    fn authorize(&self, req: &Request) -> bool {
+        let Some(token) = self.token else { return true };
+        let mut headers = req.headers().iter().filter(|h| h.field.equiv("Authorization"));
+        let Some(auth) = headers.next() else { return false };
+        headers.next().is_none() && auth.value.as_str().split_once(' ').is_some_and(|(kind, key)| {
+            kind.eq_ignore_ascii_case("Bearer") && blake3::hash(key.as_bytes()) == token
+        })
+    }
+
+    fn admit(&self) -> bool {
+        if self.rpm == 0 { return true; }
+        let mut window = self.window.lock().unwrap();
+        if window.0.elapsed().as_secs() >= 60 { *window = (Instant::now(), 0); }
+        if window.1 >= self.rpm { return false; }
+        window.1 += 1;
+        true
     }
 
     // Only trust the TCP peer. In bridge mode the host can appear as the
@@ -213,7 +267,7 @@ impl Policy {
     }
 }
 
-fn handle(store: &Store, cache: &mut Cache, mut req: Request, policy: &Policy) {
+fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
     const JSON: &str = "application/json; charset=utf-8";
     if !policy.allows(&req) {
         return send(req, 403, JSON, json!({"error":"untrusted peer, host or origin"}).to_string());
@@ -231,10 +285,11 @@ fn handle(store: &Store, cache: &mut Cache, mut req: Request, policy: &Policy) {
     if path == "/" && req.method() == &Method::Get {
         return send(req, 200, "text/html; charset=utf-8", HOME.to_string());
     }
-    if !matches!(
-        path,
-        "/api/search" | "/api/stats" | "/api/suggest" | "/health"
-    ) {
+    let read = matches!(path, "/api/search" | "/api/stats" | "/api/suggest" | "/health"
+        | "/api/document" | "/api/news" | "/api/trending" | "/api/changes" | "/api/metrics");
+    let post = matches!(path, "/api/search" | "/api/context" | "/api/research"
+        | "/api/batch" | "/api/similar" | "/api/verify" | "/api/explain");
+    if !read && !post {
         return send(
             req,
             404,
@@ -242,13 +297,33 @@ fn handle(store: &Store, cache: &mut Cache, mut req: Request, policy: &Policy) {
             json!({"error":"unknown endpoint"}).to_string(),
         );
     }
-    if req.method() != &Method::Get && !(req.method() == &Method::Post && path == "/api/search") {
+    if !(read && req.method() == &Method::Get || post && req.method() == &Method::Post) {
         return send(
             req,
             405,
             JSON,
             json!({"error":"method not allowed"}).to_string(),
         );
+    }
+    if path != "/health" {
+        policy.requests.fetch_add(1, Relaxed);
+        if !policy.authorize(&req) {
+            policy.denied.fetch_add(1, Relaxed);
+            return send(req, 401, JSON, json!({"error":"bearer key required"}).to_string());
+        }
+        if !policy.admit() {
+            policy.limited.fetch_add(1, Relaxed);
+            return send(req, 429, JSON, json!({"error":"API rate limit reached"}).to_string());
+        }
+    }
+    if path == "/api/metrics" {
+        return send(req, 200, JSON, json!({
+            "uptime_s":policy.started.elapsed().as_secs(),
+            "requests":policy.requests.load(Relaxed),
+            "unauthorized":policy.denied.load(Relaxed),
+            "rate_limited":policy.limited.load(Relaxed),
+            "rpm_limit":policy.rpm, "query_cache":cache.stats(),
+        }).to_string());
     }
     match route(store, cache, &mut req, path, params) {
         Ok(value) => send(req, 200, JSON, value),
@@ -283,17 +358,18 @@ pub fn listen_with_access(
     let server = Arc::new(Server::http(addr).map_err(|e| anyhow!("{e}"))?);
     eprintln!("SIFT / http://{} / {workers} workers", policy.direct[0]);
     if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
-        eprintln!("LAN search has no login or TLS. Use a trusted network only.");
+        eprintln!("LAN search uses plain HTTP. Use a trusted network only.");
     }
     let metrics = Metrics::new(access.query_cache_mib.min(crate::memory::http_mib()));
+    let cache = Arc::new(Cache::new(metrics));
     let mut joins = Vec::new();
     for store in readers {
         let server = server.clone();
         let policy = policy.clone();
-        let mut cache = Cache::new(metrics.clone(), workers);
+        let cache = cache.clone();
         joins.push(thread::spawn(move || {
             for request in server.incoming_requests() {
-                handle(&store, &mut cache, request, &policy);
+                handle(&store, &cache, request, &policy);
             }
         }));
     }

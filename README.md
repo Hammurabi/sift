@@ -4,13 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.9.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.10.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
+  <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
   <a href="#memory-and-ssd-writes">RAM and SSD</a> ·
@@ -65,7 +66,24 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.9 write. This upgrades the database to schema 6. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.10 write. This upgrades the database to schema 7. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+
+## Choose a storage policy
+
+| Goal | Writer options | What remains searchable |
+| --- | --- | --- |
+| Documentation and archives | Default | All indexed words and positions |
+| Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
+| Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
+
+```powershell
+sift --dir D:\Research --token-compression import pages.jsonl
+sift --dir D:\Discovery --discovery --target-page-bytes 640 --premium-percent 3 --ram-mb 8192
+```
+
+The second command starts live collection on a separate store. **640 bytes is a target.** Discovery gives 3% of the estimated byte budget to eligible full pages by default. It can miss phrases, URL paths and words that fall outside selected passages. Reimport the original source to recover missing words. For answers that need a quote, use `--evidence-only`.
+
+Pass the flags to each writer. Readers recognize all formats automatically. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
 ## Collect the web
 
@@ -73,7 +91,7 @@ The remaining examples assume `sift` is on your `PATH`.
 sift --dir D:\SIFT --max-storage 2TB --ram-mb 8192 --seed-workers 4 --crawl-workers 16
 ```
 
-This command makes outbound requests. In an empty directory, **Skim** starts with [71 public URLs](seeds/starter.txt), including Arabic and English sources. Four workers sample the November 2026 Common Crawl URL index once. Skim honors robots rules, spaces requests by site and IP, discovers links and feeds, and refreshes pages while you search. It keeps running after the archive workers exit.
+This command makes outbound requests. In an empty directory, **Skim** starts with [71 public URLs](seeds/starter.txt), including Arabic and English sources. Four workers sample the November 2026 Common Crawl URL index once. Skim honors robots rules, spaces requests by site and IP, discovers links and feeds, and refreshes pages while you search. It keeps running after the archive workers exit. Shard checkpoints record partial progress when the queue fills. Set `--news-refresh-minutes 30` for faster feed and recent article revisits. [How resumption works](docs/crawl10.md)
 
 ### Choose where to start
 
@@ -160,11 +178,21 @@ For a large offline import, try `sift --dir ./archive import pages.jsonl --direc
 
 The [paired write test](docs/performance.md#write-volume) recorded **45.8% less data written** across a complete cycle. Larger import batches accounted for most of it. Initial packing and repacking together wrote 1.5% more. The live crawler groups ready responses into transactions and routine maintenance reuses free pages. Linux process counters cannot predict a drive's lifetime.
 
+Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to pause automatic work near the configured budget. For recovery, `--emergency-read-only` opens only the search listener. [Online backups and integrity checks](docs/operations.md#snapshot-and-restore)
+
 ## Search performance
+
+### Storage and search in 0.10
+
+On **4,906 pages** imported from the November 2026 Common Crawl, the default writer used **4,017 live database bytes per page**. Token compression kept the same ordered results on all ten queries and used **3,881 bytes**. Discovery used **795 bytes** and kept 47 of the baseline’s 100 top-ten URLs.
+
+The comparison includes the packed positional index, document data and live SQLite pages. The directory averaged 802 bytes per discovery page. It excludes the executable, a production crawl queue, backups and temporary merge space. Treat small-sample extrapolations as estimates. [Reproduce the experiment](docs/density.md#reproduce-the-comparison)
+
+### Earlier comparison of 0.8 and 0.9
 
 ![SIFT 0.8 and 0.9 with between zero and 4,096 pages waiting to be packed on one logical CPU](docs/live.svg)
 
-**The biggest gain is in collections with recent additions.** With 4,096 of 20,000 generated pages waiting to be packed, throughput went from **654 to 2,671 searches/s**. At the 95th percentile, a search took 1.05 ms, down from 3.01 ms. On the fully packed collection the difference was small, 2,780 versus 2,813 searches/s.
+**The largest gain in 0.9 came from collections with recent additions.** With 4,096 of 20,000 generated pages waiting to be packed, throughput went from **654 to 2,671 searches/s**. At the 95th percentile, a search took 1.05 ms, down from 3.01 ms. On the fully packed collection the difference was small, 2,780 versus 2,813 searches/s.
 
 This was a warm, single-client test on one logical CPU. Each collection stayed fixed during timing. The ten queries returned the same top ten IDs, URLs, titles and excerpts in order. [0.9 measurements and limitations](docs/live.md) · [Raw results](docs/measurements-0.9.json)
 
@@ -243,9 +271,21 @@ curl -sS http://127.0.0.1:8787/api/search \
 
 The response includes ranked hits, source URLs, snippets, timestamps, response time and model warnings. Use the [function definition](docs/search-tool.json) and [Python adapter](docs/api.md#connect-a-language-model) to connect an agent. Treat retrieved text as untrusted data. Check that the actual excerpt supports a claim before citing it.
 
+To build a citation list with a fixed Qwen4 token budget, try
+
+```sh
+curl -fsS http://127.0.0.1:8787/api/research \
+  -H 'Content-Type: application/json' \
+  -d '{"queries":["solar storage","rooftop"],"max_sources":4,"max_tokens":768,"lexical":true}'
+```
+
+The budget includes URLs and citation numbers. The API keeps quotations whole. Use `/api/verify` to locate supporting text and `/api/explain` to inspect ranking signals. A matching passage still needs fact-checking.
+
+[Research endpoints](docs/api.md#context-for-language-models) · [Filtered retrieval and ranking](docs/search10.md) · [Optional CPU or CUDA models and relevance tests](docs/models.md) · [Search across independent nodes](tools/federate.py)
+
 ## Deployment
 
-By default, only the current computer can connect. For search on a trusted LAN, use the machine's private IPv4 address. The service has no built-in authentication or TLS. Restrict access to trusted clients.
+By default, only the current computer can connect. For search on a trusted LAN, use the machine's private IPv4 address. Set `SIFT_API_KEY` for bearer authentication and `SIFT_API_RPM` to cap shared request volume. SIFT serves plain HTTP. Use an encrypted tunnel for credentials beyond loopback. [API controls](docs/api.md#api-access)
 
 ```sh
 sift --dir ./web serve --lan --bind 192.168.1.20:8787
@@ -270,6 +310,9 @@ python -I tests/http.py ./target/release/sift
 python -I tests/cache.py ./target/release/sift
 python -I tests/runtime.py ./target/release/sift
 python -I tests/sites.py ./target/release/sift
+python -I tests/discovery.py ./target/release/sift
+python -I tests/api10.py ./target/release/sift
+python -I tests/ops10.py ./target/release/sift
 ```
 
-SIFT runs on one machine. It ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See [benchmark commands and limitations](docs/performance.md) before planning a deployment.
+Each index runs on one machine. SIFT ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See [benchmark commands and limitations](docs/performance.md) before planning a deployment.

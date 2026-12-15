@@ -206,6 +206,13 @@ pub(super) fn select(
     db: &Connection, hits: &[(i64, f64)], k: usize,
     read: impl FnMut(usize, i64, f64) -> Result<Candidate>,
 ) -> Result<Option<Vec<Candidate>>> {
+    with_cache(db, hits, |cache, now| cache.rank(hits, k, now, read))
+}
+
+fn with_cache<T>(
+    db: &Connection, hits: &[(i64, f64)],
+    visit: impl FnOnce(&mut Cache, i64) -> Result<T>,
+) -> Result<Option<T>> {
     let budget = crate::memory::bounds_bytes();
     if budget < COST { return Ok(None); }
     // A one-shot CLI query on a small index should not allocate an
@@ -235,8 +242,80 @@ pub(super) fn select(
         if !cache.prepare(budget.min(working), db.path().unwrap_or(""), key, score, now) {
             return Ok(None);
         }
-        Ok(Some(cache.rank(hits, k, now, read)?))
+        Ok(Some(visit(&mut cache, now)?))
     })
+}
+
+// The heap contains fully scored documents. No candidate can be emitted
+// until every remaining upper bound is strictly below its score. Equal
+// scores therefore still resolve by the original ascending document ID.
+struct Ready(Candidate);
+
+impl Ord for Ready {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.score.total_cmp(&other.0.score).then(other.0.id.cmp(&self.0.id))
+    }
+}
+impl PartialOrd for Ready {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+impl PartialEq for Ready {
+    fn eq(&self, other: &Self) -> bool { self.cmp(other).is_eq() }
+}
+impl Eq for Ready {}
+
+/// Enumerate the exact score order until the caller has enough *verified*
+/// hits. Unlike top-k selection, this has no assumed evidence survival rate.
+pub(super) fn walk(
+    db: &Connection, hits: &[(i64, f64)],
+    mut read: impl FnMut(usize, i64, f64) -> Result<Option<Candidate>>,
+    mut visit: impl FnMut(&Candidate) -> Result<bool>,
+) -> Result<()> {
+    let mut traverse = |mut cache: Option<&mut Cache>, now: i64| -> Result<(usize, u64)> {
+        let mut known = 0;
+        let mut lookups = 0;
+        let mut order: Vec<_> = hits.iter().enumerate().map(|(i, &(id, bm25))| {
+            let bin = cache.as_ref().map_or(0, |c| c.get(id));
+            known += u64::from(bin != 0);
+            // Age can only reduce the bonus, so the upper bound never rises.
+            (i, bm25 * interval(bin, 0.0).1)
+        }).collect();
+        if known > 0 {
+            order.sort_unstable_by(|a,b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        }
+        let mut ready = std::collections::BinaryHeap::<Ready>::new();
+        for (i, upper) in order {
+            while ready.peek().is_some_and(|row| row.0.score > upper) {
+                if visit(&ready.pop().unwrap().0)? { return Ok((lookups, known)); }
+            }
+            let (id, bm25) = hits[i];
+            lookups += 1;
+            if let Some(mut row) = read(i, id, bm25)? {
+                row.score = bm25 * row.boost(now);
+                if let Some(c) = cache.as_mut() {
+                    let bin = code(row.boost(c.origin));
+                    c.set(id, bin);
+                }
+                ready.push(Ready(row));
+            }
+        }
+        while let Some(row) = ready.pop() {
+            if visit(&row.0)? { break; }
+        }
+        Ok((lookups, known))
+    };
+    let (lookups, known) = match with_cache(db, hits, |c, now| traverse(Some(c), now))? {
+        Some(stats) => stats,
+        None => traverse(None, store::now())?,
+    };
+    CACHE.with(|slot| {
+        let mut c = slot.borrow_mut();
+        c.counts.queries += 1;
+        c.counts.candidates += hits.len() as u64;
+        c.counts.lookups += lookups as u64;
+        c.counts.hits += known;
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -377,6 +456,19 @@ mod tests {
         opts.explore = true;
         opts.offset = 9;
         verify(&opts)?;
+        opts.offset = 1000;
+        opts.limit = 100;
+        verify(&opts)?;
+        opts.evidence_only = true;
+        opts.explore = false;
+        opts.offset = 0;
+        opts.limit = 10;
+        verify(&opts)?;
+        reset_bound_stats();
+        verify(&opts)?;
+        if crate::memory::bounds_bytes() >= 2 * COST {
+            assert!(bound_stats()["pruned"].as_u64().unwrap() > 900);
+        }
         opts.offset = 1000;
         opts.limit = 100;
         verify(&opts)?;

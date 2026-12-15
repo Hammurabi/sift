@@ -4,6 +4,10 @@
 !Cargo.lock
 !src/
 !src/**
+!token-data/
+!token-data/**
+!licenses/
+!licenses/**
 !seeds/
 !seeds/starter.txt
 !docker/

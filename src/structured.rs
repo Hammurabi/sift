@@ -136,6 +136,31 @@ fn editorial(t: &Value) -> bool {
         "Question" | "Answer" | "HowTo" | "Recipe" | "Product" | "Event"))
 }
 
+// Read only explicit editorial objects, never dates of arbitrary comments,
+// paywalled entities, application state or unrelated embedded resources.
+pub(super) fn published(html:&Html)->Option<i64> {
+    fn date(record:&Value)->Option<i64> {
+        let data=Data { table:&[], linked:true };
+        let kind=record.get("@type")?;
+        if data.restricted(record) || !(editorial(kind) || kind.as_array()
+            .is_some_and(|items|items.iter().take(8).any(editorial))) { return None; }
+        super::feed::published(record.get("datePublished")?.as_str()?)
+    }
+    let mut budget=MAX_BLOCK;
+    for (source,raw) in scripts(html).filter_map(payload).take(8) {
+        if !matches!(source,Source::Linked) || raw.len()>budget || !raw.contains("datePublished") {
+            continue;
+        }
+        budget-=raw.len();
+        let Ok(root)=serde_json::from_str::<Value>(raw) else { continue };
+        if let Some(stamp)=date(&root) { return Some(stamp); }
+        if let Some(graph)=root.get("@graph").unwrap_or(&root).as_array() {
+            if let Some(stamp)=graph.iter().take(32).find_map(date) { return Some(stamp); }
+        }
+    }
+    None
+}
+
 fn plain(raw: &str, limit: usize) -> String {
     if !raw.contains(['<', '&']) {
         return metadata(raw, limit);

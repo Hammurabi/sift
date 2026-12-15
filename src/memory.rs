@@ -5,6 +5,17 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 const MIB: usize = 1 << 20;
+static SKIP_DISPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn disable_display_cache() {
+    SKIP_DISPLAY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn display_cache() -> usize {
+    if SKIP_DISPLAY.load(std::sync::atomic::Ordering::Relaxed) { return 0; }
+    plan().reader(1).min(4 * MIB)
+}
+
 static PLAN: OnceLock<Plan> = OnceLock::new();
 static DISPLAY_BYTES: OnceLock<u32> = OnceLock::new();
 
@@ -73,7 +84,7 @@ pub(crate) fn report() -> Value {
         "max_rank_sources_in_memory":rank_sources(), "display_budget_bytes":display_budget(),
         "per_reader_bytes": {"bounds":bounds_bytes(),"routing":routing_bytes(),
             "document_maps":map_bytes(),"dictionary":dictionary_bytes(),
-            "placements":placement_bytes(),"scoring":scoring_bytes()}
+            "placements":placement_bytes(),"scoring":scoring_bytes(),"display":display_cache()}
     })
 }
 
@@ -86,7 +97,7 @@ mod tests {
             for n in [1,4,64,256] {
                 let p=Plan::new(mib,n,4,256);
                 let total=p.share(42,p.connections) as u64*p.connections as u64
-                    +p.reader(32) as u64*n as u64 +p.share(8,3) as u64*3
+                    +p.reader(33) as u64*n as u64 +p.share(8,3) as u64*3
                     +u64::from(p.http)*MIB as u64;
                 assert!(total<=u64::from(mib)*MIB as u64);
             }

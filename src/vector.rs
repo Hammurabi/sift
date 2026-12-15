@@ -229,17 +229,49 @@ fn top_hits(mut hits: Vec<(i64, f64)>, limit: usize) -> Vec<(i64, f64)> {
 /// at the cost of potentially missing neighbors. Results use score descending,
 /// then document ID ascending. A missing vector index yields no candidates.
 pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)>> {
+    candidates(db, v, limit, false)
+}
+
+/// A structured lexical constraint defines a small, closed candidate set.
+/// Score those codes directly. Global neighbors outside that set can never
+/// qualify, and an LSH miss shouldn't throw away a qualifying vector.
+pub(crate) fn score_ids(
+    db: &Connection, v: &[f32], ids: impl Iterator<Item = i64>,
+) -> Result<Vec<(i64, f64)>> {
+    let x = rotate(v)?;
+    if population(db, &model_for_db()?, v.len())?.unwrap_or(0) == 0 {
+        return Ok(Vec::new());
+    }
+    let tables = score_table(&x);
+    let mut stmt = db.prepare_cached("SELECT code FROM vector_codes WHERE id=?")?;
+    let mut hits = Vec::new();
+    for id in ids {
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            hits.push((id, score(&tables, row.get_ref(0)?.as_blob()?)?));
+        }
+    }
+    Ok(top_hits(hits, usize::MAX))
+}
+
+/// For filtered searches the query layer applies the limit *after* the
+/// metadata predicate. Keep all scores in the bounded probe pool for it.
+pub(crate) fn candidates(
+    db: &Connection, v: &[f32], limit: usize, filtered: bool,
+) -> Result<Vec<(i64, f64)>> {
     let x = rotate(v)?;
     let count = population(db, &model_for_db()?, v.len())?.unwrap_or(0);
     if count == 0 || limit == 0 {
         return Ok(Vec::new());
     }
     let tables = score_table(&x);
-    if count <= FULL_SCAN {
+    let scan_cap = if filtered { 4 * FULL_SCAN } else { FULL_SCAN };
+    let limit = if filtered { usize::MAX } else { limit };
+    if count <= scan_cap {
         // The primary key guarantees uniqueness. Only LSH probes can overlap.
         let mut hits = Vec::with_capacity(count as usize);
-        let mut stmt = db.prepare_cached("SELECT id,code FROM vector_codes LIMIT 4096")?;
-        let mut rows = stmt.query([])?;
+        let mut stmt = db.prepare_cached("SELECT id,code FROM vector_codes LIMIT ?")?;
+        let mut rows = stmt.query([scan_cap])?;
         while let Some(row) = rows.next()? {
             hits.push((row.get(0)?, score(&tables, row.get_ref(1)?.as_blob()?)?));
         }
@@ -258,7 +290,9 @@ pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)
     };
     // Aim for about 32 rows per probed key under uniform signs. Alternate
     // traversal directions across bands to avoid always favoring old IDs.
-    let width = ((count as f64 / 32.0).log2().ceil() as usize).clamp(8, 24);
+    let target = if filtered { 64.0 } else { 32.0 };
+    let bucket_cap = if filtered { BUCKET_CAP * 2 } else { BUCKET_CAP };
+    let width = ((count as f64 / target).log2().ceil() as usize).clamp(8, 24);
     let packed = pack(&x);
     for band in 0..BANDS {
         let i = band * 3;
@@ -268,7 +302,7 @@ pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)
         let mut stmt = db.prepare_cached(&format!(
             "SELECT id,code FROM vector_codes INDEXED BY vector_band_{band}
              WHERE {expr} BETWEEN ?1 AND ?2
-             ORDER BY {expr} {order},id {order} LIMIT {BUCKET_CAP}"
+             ORDER BY {expr} {order},id {order} LIMIT {bucket_cap}"
         ))?;
         // Also inspect the precise bucket when the coarser range overflows.
         for mask in probes(&x[i * 8..], width) {

@@ -1,12 +1,12 @@
-//! Per-reader response cache. Use a transactionally updated visibility token
-//! on v6+ stores. Fragmentary legacy stores fall back to SQLite data_version.
+//! Shared result cache. Only stores with a cross-connection visibility
+//! counter are eligible. SQLite data_version is local to each connection.
 use crate::query::{self, Search};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc},
+    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -20,6 +20,7 @@ type Key = [u8; 32];
 pub(crate) struct Metrics {
     limit: usize,
     hits: AtomicU64,
+    waited: AtomicU64,
     misses: AtomicU64,
     bypasses: AtomicU64,
     invalidations: AtomicU64,
@@ -37,6 +38,7 @@ impl Metrics {
         json!({
             "limit_bytes": self.limit, "bytes": self.bytes.load(Relaxed),
             "entries": self.entries.load(Relaxed), "hits": self.hits.load(Relaxed),
+            "waited": self.waited.load(Relaxed),
             "misses": self.misses.load(Relaxed), "bypasses": self.bypasses.load(Relaxed),
             "invalidations": self.invalidations.load(Relaxed), "evictions": self.evictions.load(Relaxed),
             "ttl_secs": TTL.as_secs(),
@@ -49,10 +51,10 @@ struct Entry {
     last_use: Instant,
     // A JSON object without its final brace. Never cache the query string
     // or prior request timing. Explicit vectors and model calls bypass us.
-    prefix: Box<str>,
+    prefix: Arc<str>,
 }
 
-pub(crate) struct Cache {
+struct Entries {
     metrics: Arc<Metrics>,
     limit: usize,
     bytes: usize,
@@ -60,14 +62,10 @@ pub(crate) struct Cache {
     entries: HashMap<Key, Entry>,
 }
 
-impl Cache {
-    pub(crate) fn new(metrics: Arc<Metrics>, workers: usize) -> Self {
-        let limit = metrics.limit / workers;
+impl Entries {
+    fn new(metrics: Arc<Metrics>) -> Self {
+        let limit = metrics.limit;
         Self { metrics, limit, bytes: 0, version: None, entries: HashMap::new() }
-    }
-
-    pub(crate) fn stats(&self) -> Value {
-        self.metrics.snapshot()
     }
 
     fn reset(&mut self) {
@@ -104,11 +102,11 @@ impl Cache {
         self.metrics.bytes.fetch_add(cost as u64, Relaxed);
         self.metrics.entries.fetch_add(1, Relaxed);
         self.entries.insert(key, Entry {
-            created: now, last_use: now, prefix: prefix.into_boxed_str(),
+            created: now, last_use: now, prefix: prefix.into(),
         });
     }
 
-    fn lookup(&mut self, key: &Key, version: i64, now: Instant) -> Option<&str> {
+    fn lookup(&mut self, key: &Key, version: i64, now: Instant) -> Option<Arc<str>> {
         if self.version != Some(version) {
             if !self.entries.is_empty() {
                 self.reset();
@@ -122,15 +120,38 @@ impl Cache {
         let entry = self.entries.get_mut(key)?;
         entry.last_use = now;
         self.metrics.hits.fetch_add(1, Relaxed);
-        Some(&entry.prefix)
+        Some(entry.prefix.clone())
+    }
+}
+
+pub(crate) struct Cache {
+    metrics: Arc<Metrics>,
+    entries: Mutex<Entries>,
+    running: Mutex<HashMap<Key, Weak<Mutex<()>>>>,
+}
+
+impl Cache {
+    pub(crate) fn new(metrics: Arc<Metrics>) -> Self {
+        Self {
+            entries: Mutex::new(Entries::new(metrics.clone())),
+            running: Mutex::new(HashMap::new()),
+            metrics,
+        }
     }
 
-    pub(crate) fn search(&mut self, db: &Connection, options: &Search, bypass: bool) -> Result<String> {
+    pub(crate) fn stats(&self) -> Value {
+        self.metrics.snapshot()
+    }
+
+    pub(crate) fn search(&self, db: &Connection, options: &Search, bypass: bool) -> Result<String> {
         let start = Instant::now();
-        let eligible = self.limit > 0 && !bypass && db.is_autocommit()
+        let eligible = self.metrics.limit > 0 && !bypass && db.is_autocommit()
             && options.limit <= 30 && options.vector.is_none()
             && (options.lexical || (std::env::var_os("SIFT_EMBED_URL").is_none()
-                && std::env::var_os("SIFT_RERANK_URL").is_none()));
+                && std::env::var_os("SIFT_RERANK_URL").is_none()))
+            && db.prepare_cached(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sift_mutation'"
+            )?.exists([])?;
         if !eligible {
             self.metrics.bypasses.fetch_add(1, Relaxed);
             let mut reply = query::search(db, options)?;
@@ -138,18 +159,35 @@ impl Cache {
             return Ok(reply.to_string());
         }
         let key = *blake3::hash(&serde_json::to_vec(options)?).as_bytes();
+        // Hits share a prefix, but assemble their own reply outside the lock.
+        let generation = || -> Result<i64> {
+            Ok(db.prepare_cached("SELECT visible FROM sift_mutation WHERE id=1")?
+                .query_row([], |r| r.get(0))?)
+        };
+        let lookup = |version| self.entries.lock().unwrap().lookup(&key, version, Instant::now());
+        if let Some(prefix) = lookup(generation()?) {
+            return reply(&prefix, &options.q, start, true);
+        }
+        // Do not hold a global lock during retrieval. The weak map tracks
+        // only active flights and is pruned on the next cache miss.
+        let flight = {
+            let mut running = self.running.lock().unwrap();
+            running.retain(|_, gate| gate.strong_count() != 0);
+            if let Some(gate) = running.get(&key).and_then(Weak::upgrade) {
+                self.metrics.waited.fetch_add(1, Relaxed);
+                gate
+            } else {
+                let gate = Arc::new(Mutex::new(()));
+                running.insert(key, Arc::downgrade(&gate));
+                gate
+            }
+        };
+        let _guard = flight.lock().unwrap();
         // Read before search. A concurrent commit between this read and
         // completing a miss invalidates the entry on the very next lookup.
-        let version = if db.prepare_cached(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sift_mutation'"
-        )?.exists([])? {
-            db.prepare_cached("SELECT visible FROM sift_mutation WHERE id=1")?
-                .query_row([], |r| r.get::<_,i64>(0))?
-        } else {
-            db.prepare_cached("PRAGMA main.data_version")?.query_row([], |r|r.get::<_,i64>(0))?
-        };
-        if let Some(prefix) = self.lookup(&key, version, start) {
-            return reply(prefix, &options.q, start, true);
+        let version = generation()?;
+        if let Some(prefix) = lookup(version) {
+            return reply(&prefix, &options.q, start, true);
         }
         self.metrics.misses.fetch_add(1, Relaxed);
         let mut result = query::search(db, options)?;
@@ -160,13 +198,16 @@ impl Cache {
         anyhow::ensure!(prefix.pop() == Some('}') && prefix.len() > 1, "invalid response object");
         let body = reply(&prefix, &options.q, start, false)?;
         if start.elapsed() < TTL {
-            self.insert(key, prefix, start);
+            let mut entries = self.entries.lock().unwrap();
+            if entries.version == Some(version) {
+                entries.insert(key, prefix, start);
+            }
         }
         Ok(body)
     }
 }
 
-impl Drop for Cache {
+impl Drop for Entries {
     fn drop(&mut self) {
         self.reset();
     }
@@ -186,21 +227,21 @@ mod tests {
     #[test]
     fn budget_lru_version_and_absolute_expiration() {
         let metrics = Metrics::new(1);
-        let mut c = Cache::new(metrics, 1);
+        let mut c = Entries::new(metrics);
         c.limit = 2 * (OVERHEAD + 3);
         let t = Instant::now();
         assert!(c.lookup(&[1; 32], 7, t).is_none());
         c.insert([1; 32], "one".into(), t);
         c.insert([2; 32], "two".into(), t);
-        assert_eq!(c.lookup(&[1; 32], 7, t + Duration::from_secs(1)), Some("one"));
+        assert_eq!(c.lookup(&[1; 32], 7, t + Duration::from_secs(1)).as_deref(), Some("one"));
         c.insert([3; 32], "new".into(), t + Duration::from_secs(2));
         assert!(c.lookup(&[2; 32], 7, t + Duration::from_secs(2)).is_none());
         assert_eq!(c.bytes, c.limit);
         assert!(c.lookup(&[1; 32], 7, t + TTL).is_none());
         assert!(c.lookup(&[3; 32], 8, t + TTL).is_none());
-        assert_eq!(c.stats()["entries"], 0);
-        assert_eq!(c.stats()["bytes"], 0);
-        assert_eq!(c.stats()["evictions"], 1);
+        assert_eq!(c.metrics.snapshot()["entries"], 0);
+        assert_eq!(c.metrics.snapshot()["bytes"], 0);
+        assert_eq!(c.metrics.snapshot()["evictions"], 1);
     }
 
     #[test]

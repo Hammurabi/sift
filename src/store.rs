@@ -1,5 +1,5 @@
 //! One SQLite transaction owns each document's fields, postings, vector and identity.
-//! The mutable FTS tail and immutable segments both keep full token positions.
+//! FTS and immutable segments retain positions for every indexed token.
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ use url::Url;
 
 #[path = "urls.rs"]
 pub(crate) mod urls;
+#[path = "density.rs"]
+pub mod density;
 
 const DB: &str = "sift.sqlite3";
 const DEFAULT_BUDGET: u64 = 1_000_000_000_000;
@@ -287,7 +289,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 6, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 7, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -307,7 +309,7 @@ impl Store {
                 "--compact-urls requires a new directory or a compact URL store");
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
-        if version < 6 { tx.execute_batch("PRAGMA user_version=6;")?; }
+        if version < 7 { tx.execute_batch("PRAGMA user_version=7;")?; }
         tx.execute_batch(SCHEMA)?;
         if compact && fresh { urls::init(&tx)?; }
         // FTS5 contentless deletes leave tombstones until their segment is
@@ -321,6 +323,7 @@ impl Store {
         if !has_signature {
             tx.execute_batch("ALTER TABLE docs ADD COLUMN signature BLOB;")?;
         }
+        density::init(&tx)?;
         crate::ranking::init(&tx)?;
         crate::vector::init(&tx)?;
         crate::crawl::init(&tx)?;
@@ -381,7 +384,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1..=6),
+                && matches!(pragma(&db, "user_version")?, 1..=7),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -402,15 +405,17 @@ impl Store {
                 Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?])
             },
         ).context("run init once to upgrade an older store")?;
+        let live = used(&self.db)?;
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
+            "density":density::stats(&self.db, live, (full + passage + compact) as u64)?,
             "compact_urls":urls::enabled(&self.db)?,
             "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
             "vectors":vectors, "budget_bytes":self.budget,
             "database_limit_bytes":self.budget*70/100,
-            "database_used_bytes":used(&self.db)?, "blocked":blocked,
+            "database_used_bytes":live, "blocked":blocked,
             "queue":queue, "evictions":evictions,
             "runtime":crate::runtime::status(&self.db)?
         }))
@@ -544,6 +549,7 @@ impl Store {
                 ensure!(file_bytes(&self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
             }
             let mut output = Vec::with_capacity(n);
+            let mut input = 0u64;
             let mut samples = Vec::new();
             let mut display = crate::columns::Batch::for_docs(&docs);
             if source == Source::Direct { begin_direct(&tx)?; }
@@ -554,9 +560,11 @@ impl Store {
                 }
                 let live_url = (source == Source::Live).then(|| d.url.clone());
                 let sample=crate::admission::Sample::new(&d.text);
-                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display)?;
+                let bytes = (d.url.len() + d.title.len() + d.text.len()) as u64;
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy())?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                    input += bytes;
                     if let Some(url) = live_url {
                         withdrawal(&tx, &url, Marker::Clear)?;
                     }
@@ -566,6 +574,7 @@ impl Store {
             display.finish(&tx)?;
             if source == Source::Direct { finish_direct(&tx)?; }
             tx.commit()?;
+            crate::wear::account_input(input);
             // Failed batches and duplicate captures never train the model.
             for sample in samples {self.admission.learn(sample);}
             Ok(output)
@@ -638,6 +647,7 @@ impl Store {
         }
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
+        density::check(&tx)?;
         ensure!(!tx.prepare(&urls::expand(&tx,
             "SELECT 1 FROM docs d JOIN blocked b ON d.url=b.url LIMIT 1")?)?.exists([])?,
             "blocked document indexed");
@@ -744,10 +754,15 @@ fn purge(db: &Connection, url: &str) -> Result<bool> {
 
 // A capture time alone must not invalidate every term position or graph edge.
 // Length-prefixed fields allow arbitrary user text, including embedded NULs.
-fn signature(d: &Document) -> [u8; 16] {
+fn signature(d: &Document, policy: Option<density::Policy>) -> [u8; 16] {
     let mut h = blake3::Hasher::new();
     h.update(&d.quality.to_bits().to_le_bytes());
     if matches!(d.tier.as_str(), "" | "auto") {
+        if let Some(p) = policy {
+            h.update(b"discovery-v1");
+            h.update(&p.target.to_le_bytes());
+            h.update(&[p.premium_percent]);
+        }
         if let Some(bytes) = crate::memory::display_budget() {
             h.update(b"display-v2");
             h.update(&bytes.to_le_bytes());
@@ -835,7 +850,7 @@ fn make_room(
 
 #[cfg(test)]
 fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
-    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default())
+    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None)
 }
 
 // A direct title can be longer than a derived title, so measure both
@@ -933,7 +948,7 @@ fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()
 }
 
 fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
-                  display: &mut crate::columns::Batch) -> Result<Outcome> {
+                  display: &mut crate::columns::Batch, policy: Option<density::Policy>) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -944,7 +959,8 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     if old.is_some_and(|(_, t, _)| t > d.timestamp) {
         return Ok(Outcome::Duplicate);
     }
-    let stamp = signature(&d);
+    let policy = policy.filter(|_| matches!(d.tier.as_str(), "" | "auto"));
+    let stamp = signature(&d, policy);
     if let Some((id, ts, _)) = old {
         if db.prepare_cached("SELECT 1 FROM docs WHERE id=? AND signature=?")?
             .exists(params![id, &stamp[..]])? {
@@ -973,17 +989,27 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             return Ok(Outcome::Duplicate);
         }
     }
-    let (tier, kept, stored_title, packed) =
-        choose_display(&d, novelty, crate::memory::display_budget())?;
     let parsed = Url::parse(&d.url)?;
     let host = parsed.host_str().context("invalid host")?;
-    let size = packed.len()
-        + d.url.len()
-        + d.title.len()
-        + d.text.len() / 3
-        + 256
+    let prior = match old {
+        Some((id, ..)) => db.prepare_cached("SELECT discovery FROM docs WHERE id=?")?
+            .query_row([id], |r| r.get::<_, u8>(0))?,
+        None => 0,
+    };
+    let fixed = d.url.len() + d.title.len() + 256
         + d.links.len().min(16) * 17
         + d.embedding.as_ref().map_or(0, |v| v.len() / 8 + 120);
+    let (class, selected, sparse) = if let Some(p) = policy {
+        density::select(db, &d, p, fixed, prior, old.map_or(0, |o| o.2 as u64))?
+    } else {
+        (0, choose_display(&d, novelty, crate::memory::display_budget())?, None)
+    };
+    let (tier, kept, stored_title, packed) = selected;
+    let (body_terms, url_terms) = match sparse.as_deref() {
+        Some(terms) => (terms, host),
+        None => (d.text.as_str(), d.url.as_str()),
+    };
+    let size = fixed + packed.len() + body_terms.len() / 3;
     let admission_quality=((d.quality+0.05)*novelty-0.05).max(0.0);
     if !make_room(db, old, size as u64, admission_quality, pool)? {
         return Ok(Outcome::Full);
@@ -1007,7 +1033,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                 db, id, row.get_ref(1)?.as_blob()?, row.get_ref(0)?.as_str()?, &d.url)?;
             (title, text, row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, bool>(4)?)
         };
-        if title == d.title {
+        if title == d.title && prior == 0 && class == 0 {
             // Preserve the original ID, its posting membership and any
             // unchanged display group. Do not touch indexed columns just
             // because a link target or vector changed.
@@ -1054,16 +1080,16 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         reference=format!("@{}",host.len());
         reference.as_str()
     } else {host};
-    let (row_title, row_body) = display.stage(stored_title, kept, &packed);
+    let (row_title, row_body) = display.stage(&d.title, stored_title, kept, &packed);
     db.prepare_cached(
-        "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature,discovery)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?.execute(params![urls::key(db, &d.url, true)?,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
-        digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..]])?;
+        digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..],class])?;
     let id = db.last_insert_rowid();
-    display.add(db, id, stored_title, kept, packed)?;
+    display.add(db, id, (&d.title, stored_title), kept, packed, parsed.host_str().unwrap_or_default())?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
-        .execute(params![id, d.title, d.text, d.url])?;
+        .execute(params![id, d.title, body_terms, url_terms])?;
     crate::ranking::record(db, id, &d)?;
     if let Some(v) = d.embedding {
         crate::vector::index(db, id, &v)?;
