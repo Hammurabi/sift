@@ -193,6 +193,36 @@ pub(crate) fn build(teacher: &Connection, target: &Connection, terms: &[(String,
             "invalid quotation compiler limits");
     let spans = if budget == 0 { Vec::new() }
         else { candidates(teacher, target, terms, budget / universe)? };
+    write(target,spans,gen,universe,budget)
+}
+
+// The streaming compiler passes the same rank-based priorities from the
+// selected posting columns. No secondary positional database is involved.
+pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
+                 wants:BTreeMap<u32,BTreeMap<&str,u64>>,gen:i64,universe:usize,budget:usize)
+                 ->Result<Value> {
+    let mut spans=Vec::new();
+    if budget>0 {
+        let sql="SELECT d.id,d.url,d.body,d.title,d.tier FROM docs d WHERE d.id=?";
+        let mut dest=target.prepare(&urls::expand(target,sql)?)?;
+        let mut reader=columns::Reader::default();
+        for (id,needs) in wants {
+            let mut rows=dest.query([id])?;
+            let row=rows.next()?.context("missing proof target")?;
+            let tier=row.get_ref(4)?.as_str()?;
+            if tier=="full" { continue; }
+            let raw=tape.passage(id)?;
+            let local=display(&mut reader,target,row)?;
+            let current=retained(tier,&local);
+            if raw.is_empty() || current==raw {continue;}
+            spans.extend(windows(id,&raw,current,needs,budget/universe));
+        }
+        spans.sort_unstable_by(by_value);
+    }
+    write(target,spans,gen,universe,budget)
+}
+
+fn write(target:&Connection,spans:Vec<Span>,gen:i64,universe:usize,budget:usize)->Result<Value> {
     // Measure real grouped, compressed bytes. Compression is not perfectly
     // monotone. Keep an actual fitting prefix, never an estimated cost.
     let (mut lo, mut hi) = (0, spans.len());

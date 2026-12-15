@@ -77,6 +77,8 @@ enum Action {
         #[command(subcommand)]
         command: sift::tensor::Command,
     },
+    /// Build a new compact lexical store from a single JSONL or WET stream.
+    Compile(sift::compile15::Options),
     /// Distill leading postings from a matching, fully indexed reference directory.
     Champions {
         source: PathBuf,
@@ -264,6 +266,7 @@ fn run() -> Result<Value> {
     ensure!(args.discovery || args.balanced || args.impact || (args.target_page_bytes.is_none() && args.premium_percent.is_none()),
         "use --discovery, --balanced or --impact with --target-page-bytes or --premium-percent");
     let force_direct = match &args.action {
+        Some(Action::Compile(opts)) => opts.source.direct_pack,
         Some(Action::Import(opts)) => opts.direct_pack,
         Some(Action::Seed(opts)) => opts.direct_pack,
         _ => false,
@@ -302,6 +305,10 @@ fn run() -> Result<Value> {
     let Some(action) = args.action else {
         return runtime::run(&dir, args.budget_bytes, args.auto);
     };
+    if let Action::Compile(opts) = &action {
+        ensure!(args.impact,"compile requires --impact");
+        return sift::compile15::run(&dir,args.budget_bytes,opts);
+    }
     if let Action::Tensor { command } = &action {
         ensure!(args.budget_bytes.is_none() && !args.discovery && !args.balanced && !args.impact
             && args.display_budget_bytes.is_none() && !args.token_compression,
@@ -334,7 +341,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
-        Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
+        Action::Compile(_) | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
         Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;

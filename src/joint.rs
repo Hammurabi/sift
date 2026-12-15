@@ -63,7 +63,7 @@ fn read_ids(bits: &mut Bits, ids: &mut [u32], lo: u32, hi: u32) -> Result<()> {
     read_ids(bits,&mut ids[..m],lo,x)?;
     read_ids(bits,&mut ids[m+1..],x+1,hi)
 }
-fn encode(rows: &[Row], max: u32, patch: bool) -> Result<Vec<u8>> {
+pub(crate) fn encode(rows: &[Row], max: u32, patch: bool) -> Result<Vec<u8>> {
     ensure!(rows.windows(2).all(|p|p[0].0<p[1].0) &&
             rows.last().is_none_or(|r|r.0<max),"bad joint ordinals");
     let mut bits=Bits::default();
@@ -82,7 +82,7 @@ fn encode(rows: &[Row], max: u32, patch: bool) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode(data: &[u8], max: u32) -> Result<Vec<Row>> {
+pub(crate) fn decode(data: &[u8], max: u32) -> Result<Vec<Row>> {
     ensure!(data.len()>=9 && data[0]<=3,"invalid joint header");
     let n=u32::from_le_bytes(data[1..5].try_into()?);
     let bytes=u32::from_le_bytes(data[5..9].try_into()?) as usize;
@@ -226,6 +226,9 @@ pub(crate) fn evaluate(db:&Connection, atoms:&[Atom], expr:&Expr, model:&Corpus)
     matcher::evaluate_with(atoms,expr,&model.lens[1..],
         |_,_| bail!("unexpected joint phrase"), |atom| {
             let idx=atoms.iter().position(|a|a==atom).context("unbound joint term")?;
+            if let Some(data)=&model.terms[idx].direct {
+                return Ok(Some(crate::blocks15::decode(data,model)?));
+            }
             if let Some(rows)=&model.terms[idx].phrase { return Ok(Some(rows.clone())); }
             Ok(Some(read(db,model,idx,&atom.terms[0])?))
         })

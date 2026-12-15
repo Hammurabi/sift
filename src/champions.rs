@@ -66,18 +66,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
     words.sort_unstable_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     words.truncate(terms);
     ensure!(!words.is_empty(),"no shared terms");
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS packed_champions(
-            term TEXT PRIMARY KEY, universe INTEGER NOT NULL, generation INTEGER NOT NULL,
-            payload BLOB NOT NULL) WITHOUT ROWID;
-         CREATE TRIGGER IF NOT EXISTS clear_champions_delete AFTER DELETE ON docs
-         WHEN EXISTS(SELECT 1 FROM packed_champions)
-         BEGIN DELETE FROM packed_champions; END;
-         CREATE TRIGGER IF NOT EXISTS clear_champions_insert AFTER INSERT ON docs
-         WHEN EXISTS(SELECT 1 FROM packed_champions)
-         BEGIN DELETE FROM packed_champions; END;
-         DELETE FROM packed_champions;
-         UPDATE sift_mutation SET visible=random() WHERE id=1;")?;
+    reset(&tx)?;
     let mut entries=0;
     let mut payload=0;
     let (mut verified_terms,mut spent)=(0,0usize);
@@ -210,4 +199,20 @@ pub(crate) fn merge(mut hits:Hits,protected:Hits,limit:usize)->Hits {
     hits.sort_unstable_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     hits.truncate(limit);
     hits
+}
+
+pub(crate) fn reset(tx:&Connection)->Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS packed_champions(
+            term TEXT PRIMARY KEY, universe INTEGER NOT NULL, generation INTEGER NOT NULL,
+            payload BLOB NOT NULL) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS clear_champions_delete AFTER DELETE ON docs
+         WHEN EXISTS(SELECT 1 FROM packed_champions)
+         BEGIN DELETE FROM packed_champions; END;
+         CREATE TRIGGER IF NOT EXISTS clear_champions_insert AFTER INSERT ON docs
+         WHEN EXISTS(SELECT 1 FROM packed_champions)
+         BEGIN DELETE FROM packed_champions; END;
+         DELETE FROM packed_champions;
+         UPDATE sift_mutation SET visible=random() WHERE id=1;")?;
+    Ok(())
 }

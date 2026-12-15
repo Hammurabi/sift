@@ -1549,7 +1549,10 @@ pub(crate) fn original_lengths(db:&Connection,max:usize)->Result<Vec<u32>> {
 /// Weighted frequencies from the same matcher that scores lexical search.
 /// Both callers hold a stable snapshot and require a packed index.
 pub(crate) fn exact_weights(db:&Connection,word:&str)->Result<Vec<(u32,u32)>> {
-    let atoms=[Atom{terms:vec![word.to_owned()],field:None,prefix:false}];
+    atom_weights(db,Atom{terms:vec![word.to_owned()],field:None,prefix:false})
+}
+fn atom_weights(db:&Connection,atom:Atom)->Result<Vec<(u32,u32)>> {
+    let atoms=[atom];
     let routes=routing::Routes::new(db,&atoms)?;
     let mut list=Vec::new();
     visit_matches(db,&atoms,&Expr::Atom(0),&routes,None,|e| {
@@ -1568,11 +1571,41 @@ pub(crate) fn exact_weights(db:&Connection,word:&str)->Result<Vec<(u32,u32)>> {
 pub(crate) fn frozen_scores(db:&Connection,atoms:&[Atom],expr:&Expr,limit:usize,
                             model:&crate::reference::Corpus)->Result<Vec<(i64,f64)>> {
     let _immutable=crate::segments::open(db)?;
+    let direct=model.terms.iter().any(|t| t.direct.is_some());
+    let flat=|nodes:&[Expr]| nodes.len()==atoms.len() &&
+        nodes.iter().enumerate().all(|(i,e)|matches!(e,Expr::Atom(n) if *n==i));
+    let union=match expr {
+        Expr::Atom(0)=>atoms.len()==1,
+        Expr::Or(nodes)=>flat(nodes),
+        _=>false,
+    };
+    if direct && model.joint {
+        let streams=model.terms.iter().map(|t|t.direct.as_deref().context("missing direct column"))
+            .collect::<Result<Vec<_>>>()?;
+        if union {return crate::blocks15::search(&streams,model,limit);}
+        if matches!(expr,Expr::And(nodes) if flat(nodes)) {
+            return crate::blocks15::intersect(&streams,model,limit);
+        }
+    }
     let mut candidates=BTreeMap::<i64,Vec<(usize,u32)>>::new();
     let (count,df)=if model.joint {
         let result=crate::joint::evaluate(db,atoms,expr,model)?;
         for hit in result.hits { candidates.insert(i64::from(hit.doc)+1,hit.frequencies); }
         (model.total,result.df.into_iter().map(u64::from).collect())
+    } else if direct && union && atoms.iter().all(|a|a.field.is_none() && !a.prefix) {
+        // A partially covered positive union still benefits from complete
+        // columns. Never use this shortcut to certify an exclusion.
+        let mut df=Vec::new();
+        for (i,t) in model.terms.iter().enumerate() {
+            let rows=if let Some(data)=&t.direct {
+                crate::blocks15::decode(data,model)?
+            } else {atom_weights(db,atoms[i].clone())?};
+            df.push(rows.len() as u64);
+            for (doc,weight) in rows {
+                candidates.entry(i64::from(doc)+1).or_default().push((i,weight));
+            }
+        }
+        (model.total,df)
     } else {
         let routes=routing::Routes::new(db,atoms)?;
         let (count,_,df)=visit_matches(db,atoms,expr,&routes,None,|e| {

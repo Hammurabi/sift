@@ -30,6 +30,14 @@ jobs:
         run: python -I tests/tensor13.py ${{ matrix.binary }}
       - name: Verify Boolean ranking and strict reference excerpts
         run: python -I tests/joint14.py ${{ matrix.binary }}
+      - name: Exercise streaming compilation and language expansion
+        run: python -I tests/compile15.py ${{ matrix.binary }}
+      - name: Verify compressed retrieval against exhaustive scoring
+        run: cargo test --locked --release --lib blocks15 -- --nocapture
+      - name: Exercise adaptive vector codes
+        run: python -I tools/semantic15.py --self-test
+      - name: Exercise incremental local shards and routing
+        run: python -I tools/shards15.py --self-test --binary ${{ matrix.binary }}
       - name: Verify confidence fitting
         run: python -I tools/confidence13.py --self-test
       - name: Verify storage allocation

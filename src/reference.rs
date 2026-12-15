@@ -22,6 +22,7 @@ pub(crate) struct Term {
     pub(crate) df:Option<u64>,
     pub(crate) weights:BTreeMap<i64,u32>,
     pub(crate) joint:Option<Vec<u8>>,
+    pub(crate) direct:Option<Vec<u8>>,
     pub(crate) phrase:Option<Vec<(u32,u32)>>,
     membership:Vec<u8>,
 }
@@ -61,7 +62,7 @@ fn checked<'a>(data:&'a [u8],magic:&[u8])->Result<&'a [u8]> {
     Ok(&body[magic.len()..])
 }
 impl Corpus {
-    fn new(lens:Vec<u32>,quality:Vec<f64>)->Result<Self> {
+    pub(crate) fn new(lens:Vec<u32>,quality:Vec<f64>)->Result<Self> {
         ensure!(lens.len()==quality.len() && lens[0]==0,"invalid reference columns");
         ensure!(quality.iter().all(|v|(0.0..=1.0).contains(v)),"invalid reference quality");
         let total=lens.iter().filter(|&&n|n>0).count() as u64;
@@ -159,7 +160,7 @@ impl Corpus {
             ensure!(value>0 && weights.insert(id,u32::try_from(value)?).is_none(),"bad reference entry");
         }
         ensure!(input.is_empty(),"trailing reference data");
-        let t=Term{df:Some(df),weights,membership,joint:None,phrase:None};
+        let t=Term{df:Some(df),weights,membership,joint:None,phrase:None,direct:None};
         if !t.membership.is_empty() {
             ensure!(t.membership.iter().map(|b|u64::from(b.count_ones())).sum::<u64>()==df &&
                 t.weights.keys().all(|&id|t.contains(id)),"inconsistent membership");
@@ -189,6 +190,24 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Resul
         Ok(stmt.query_row([key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     };
     let Some((max,blob))=fetch("")? else {return Ok(None)};
+    if let Some(raw)=blob.strip_prefix(b"SD15") {
+        let mut model=Corpus::decode(max as usize,raw)?;
+        let generation=db.query_row("SELECT visible FROM sift_mutation WHERE id=1",[],|r|r.get(0))?;
+        for atom in atoms {
+            let mut t=Term::default();
+            if !atom.prefix {
+                if let Some(key)=crate::compile15::key(&atom.terms,atom.field) {
+                    if let Some(data)=crate::compile15::column(db,max,generation,&key)? {
+                        t.df=Some(crate::blocks15::df(&data)?);
+                        t.direct=Some(data);
+                    }
+                }
+            }
+            model.terms.push(t);
+        }
+        model.joint=!model.terms.is_empty() && model.terms.iter().all(|t|t.direct.is_some());
+        return Ok(Some(model));
+    }
     let mut model=Corpus::decode(max as usize,&blob)?;
     if atoms.len()==1 && matches!(expr,Expr::Atom(0)) && atoms[0].terms.len()==2 &&
        !atoms[0].prefix && atoms[0].field.is_none() {

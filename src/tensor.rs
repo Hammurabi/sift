@@ -7,6 +7,9 @@ use crate::{columns, geometry, store::{self, Document, Store}, tensor_order as b
 use anyhow::{ensure, Context, Result};
 use clap::Subcommand;
 use crate::tensor_pairs::Pairs;
+
+#[path = "factors15.rs"]
+mod factors;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -52,6 +55,10 @@ pub enum Command {
         /// Use log(1 + ratio) in place of SIFT's usual IDF formula.
         #[arg(long)]
         lucene_idf: bool,
+        /// Trial a v2 snapshot that regenerates the dictionary and positions on open.
+        /// Keep it only if the total bytes, including ordinals and checksums, fall.
+        #[arg(long)]
+        factor_trial: bool,
     },
     /// Body-only OR retrieval. Use --phrase for exact token adjacency.
     Search {
@@ -249,7 +256,7 @@ fn grouped(rows:&[Vec<u8>], order:&[usize])->Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget:usize,pair_bytes:usize,steps:usize,lucene:bool)->Result<Value> {
+fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget:usize,pair_bytes:usize,steps:usize,lucene:bool,factor_trial:bool)->Result<Value> {
     ensure!(bits<=6 || bits==255,"bits must be 0..6 or 255");
     ensure!((1..=5000).contains(&keep) && budget<=MAX_WORDS && steps<=32_768,
             "keep must be 1..5000, hot entries <=20M, steps <=32768");
@@ -277,12 +284,14 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
     for (i,key) in vocab.iter().enumerate() {remap[dict[key] as usize]=i as u32;}
     drop(dict);
     let mut modes=[0usize;8];
+    let mut row_modes=Vec::with_capacity(n);
     let mut encoded=Vec::new();
     for (ids,d) in rows.iter_mut().zip(&input.rows) {
         for t in ids.iter_mut() { *t=remap[*t as usize]; }
         let blob=body::encode(&d.text,ids,bits)?;
         ensure!(body::decode(&blob,&vocab)?==d.text,"display roundtrip failed");
         *modes.get_mut(*blob.first().context("missing mode")? as usize).context("invalid mode")?+=1;
+        row_modes.push(blob[0]);
         let mut row=Vec::new();
         frame(&mut row,d.url.as_bytes());
         frame(&mut row,d.title.as_bytes());
@@ -291,6 +300,7 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
     }
     let mut bytes=MAGIC.to_vec();
     for value in [n,vocab.len(),keep,budget,lucene as usize] {put(&mut bytes,value);}
+    let header=bytes.len();
     let lex=lexicon(&vocab)?;
     bytes.extend_from_slice(&lex);
     let identity:Vec<_>=(0..n).collect();
@@ -299,6 +309,7 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
     let mut proposed=None;
     let mut clustered=None;
     let mut method="source";
+    let mut order_used=None;
     if steps>0 && n>GROUP {
         let order=geometry::order_for_blocks(&rows,steps,GROUP);
         let mut validate=order.clone();
@@ -306,14 +317,14 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
         ensure!(validate==identity,"invalid geometry permutation");
         let alt=grouped(&encoded,&order)?;
         proposed=Some(alt.len());
-        if alt.len()<selected.len() {selected=alt;method="geometry";}
+        if alt.len()<selected.len() {selected=alt;method="geometry";order_used=Some(order);}
         let order=geometry::clustered(&rows,GROUP);
         let mut validate=order.clone();
         validate.sort_unstable();
         ensure!(validate==identity,"invalid clustered permutation");
         let alt=grouped(&encoded,&order)?;
         clustered=Some(alt.len());
-        if alt.len()<selected.len() {selected=alt;method="clustered";}
+        if alt.len()<selected.len() {selected=alt;method="clustered";order_used=Some(order);}
     }
     bytes.extend_from_slice(&selected);
     if pair_bytes>0 {
@@ -327,7 +338,30 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
         }
     }
     drop(rows);
+    let legacy_bytes=bytes.len()+32;
+    let mut factor_trial_bytes=None;
+    let mut factor_selected=false;
+    let (mut factor_reused_bytes,mut shared_groups)=(0,0);
+    if factor_trial {
+        let order=order_used.as_deref().unwrap_or(&identity);
+        let (trial,reused,groups)=factors::encode(&input,order,&row_modes,&vocab,&encoded)?;
+        factor_reused_bytes=reused;
+        shared_groups=groups;
+        let size=legacy_bytes-lex.len()-selected.len()+trial.len();
+        factor_trial_bytes=Some(size);
+        if size<legacy_bytes {
+            let trailer=bytes.split_off(header+lex.len()+selected.len());
+            bytes.truncate(header);
+            bytes[..MAGIC.len()].copy_from_slice(factors::MAGIC);
+            bytes.extend(trial);
+            bytes.extend(trailer);
+            ensure!(bytes.len()+32==size,"factor trial size mismatch");
+            factor_selected=true;
+        }
+    }
+    drop(selected);
     drop(encoded);
+    drop(vocab);
     bytes.extend_from_slice(blake3::hash(&bytes).as_bytes());
     ensure!(bytes.len()<=MAX_FILE,"snapshot too large");
     let ix=Snapshot::parse(&bytes)?;
@@ -354,7 +388,11 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
            "source_bytes":input.bytes,"lexicon_bytes":lex.len(),"position_codecs":modes,
            "source_order_bytes":original,"proposed_order_bytes":proposed,
            "clustered_order_bytes":clustered,"layout_method":method,
-           "geometry_selected":method=="geometry","verified_bodies":n}))
+           "geometry_selected":method=="geometry","verified_bodies":n,"legacy_bytes":legacy_bytes,
+           "factor_selected":factor_selected,"factor_trial_bytes":factor_trial_bytes,
+           "factor_layout_method":if factor_trial {Some(method)} else {None},
+           "factor_reused_bytes":factor_reused_bytes,"factor_shared_groups":shared_groups,
+           "factor_saved_bytes":legacy_bytes-bytes.len(),"stored_lexicon_bytes":if factor_selected {0} else {lex.len()}}))
 }
 
 struct Page {
@@ -402,23 +440,11 @@ fn allocate(postings:&mut [Vec<(u32,f64)>], keep:usize, limit:usize)->Vec<usize>
 }
 
 impl Snapshot {
-    fn parse(bytes:&[u8])->Result<Self> {
-        ensure!((MAGIC.len()+32..=MAX_FILE).contains(&bytes.len()),"invalid tensor file size");
-        let (payload,checksum)=bytes.split_at(bytes.len()-32);
-        let hash=blake3::hash(payload);
-        ensure!(hash.as_bytes()==checksum,"snapshot checksum mismatch");
-        let mut cursor=Cursor(payload);
-        ensure!(cursor.take(MAGIC.len())?==MAGIC,"unknown tensor version");
-        let n=cursor.num(MAX_ROWS)?;
-        let terms=cursor.num(MAX_VOCAB)?;
-        let keep=cursor.num(5000)?;
-        let budget=cursor.num(MAX_WORDS)?;
-        let lucene=cursor.num(1)?!=0;
-        ensure!(n!=0 && keep!=0,"empty tensor header");
-        let vocab=read_vocab(&inflate(&mut cursor)?,terms)?;
+    fn legacy(cursor:&mut Cursor<'_>,n:usize,terms:usize)->Result<(Vec<String>,Vec<Page>)> {
+        let vocab=read_vocab(&inflate(cursor)?,terms)?;
         let mut ids:Vec<_>=(0..n).collect();
         if cursor.num(1)?!=0 {
-            let raw=inflate(&mut cursor)?;
+            let raw=inflate(cursor)?;
             let mut perm=Cursor(&raw);
             let mut used=vec![false;n];
             for id in &mut ids {
@@ -429,12 +455,9 @@ impl Snapshot {
             perm.end()?;
         }
         let mut rows:Vec<Option<Page>>=(0..n).map(|_|None).collect();
-        let mut lengths=vec![0;n];
-        let mut postings=vec![Vec::<(u32,f64)>::new();terms];
-        let mut total=0usize;
         let mut decompressed=0;
         for group in ids.chunks(GROUP) {
-            let raw=inflate(&mut cursor)?;
+            let raw=inflate(cursor)?;
             decompressed+=raw.len();
             ensure!(decompressed<=MAX_FILE,"oversized tensor payload");
             let mut docs=Cursor(&raw);
@@ -442,23 +465,50 @@ impl Snapshot {
                 let mut src=Cursor(docs.frame()?);
                 let page=Page{url:src.string()?,title:src.string()?,blob:src.frame()?.to_owned()};
                 src.end()?;
-                for (id,tf) in body::counts(&page.blob)? {
-                    let list=postings.get_mut(id as usize).context("out-of-range term")?;
-                    list.push((d as u32,tf as f64));
-                    lengths[d]+=tf as usize;
-                    total+=tf as usize;
-                    ensure!(total<=MAX_WORDS,"tensor token count exceeded");
-                }
                 rows[d]=Some(page);
             }
             docs.end()?;
+        }
+        let rows=rows.into_iter().collect::<Option<Vec<_>>>().context("missing ordinal")?;
+        Ok((vocab,rows))
+    }
+
+    fn parse(bytes:&[u8])->Result<Self> {
+        ensure!((MAGIC.len()+32..=MAX_FILE).contains(&bytes.len()),"invalid tensor file size");
+        let (payload,checksum)=bytes.split_at(bytes.len()-32);
+        let hash=blake3::hash(payload);
+        ensure!(hash.as_bytes()==checksum,"snapshot checksum mismatch");
+        let mut cursor=Cursor(payload);
+        let magic=cursor.take(MAGIC.len())?;
+        ensure!(magic==MAGIC || magic==factors::MAGIC,"unknown tensor version");
+        let n=cursor.num(MAX_ROWS)?;
+        let terms=cursor.num(MAX_VOCAB)?;
+        let keep=cursor.num(5000)?;
+        let budget=cursor.num(MAX_WORDS)?;
+        let lucene=cursor.num(1)?!=0;
+        ensure!(n!=0 && keep!=0,"empty tensor header");
+        let (vocab,rows)=if magic==factors::MAGIC {
+            factors::read(&mut cursor,n,terms)?
+        } else {
+            Self::legacy(&mut cursor,n,terms)?
+        };
+        let mut lengths=vec![0;n];
+        let mut postings=vec![Vec::<(u32,f64)>::new();terms];
+        let mut total=0usize;
+        for (d,page) in rows.iter().enumerate() {
+            for (id,tf) in body::counts(&page.blob)? {
+                let list=postings.get_mut(id as usize).context("out-of-range term")?;
+                list.push((d as u32,tf as f64));
+                lengths[d]+=tf as usize;
+                total+=tf as usize;
+                ensure!(total<=MAX_WORDS,"tensor token count exceeded");
+            }
         }
         let pairs=if cursor.0.is_empty() {Pairs::new()} else {
             ensure!(cursor.take(4)?==b"PAIR","unknown tensor extension");
             Pairs::load(cursor.frame()?)?
         };
         cursor.end()?;
-        let rows=rows.into_iter().collect::<Option<Vec<_>>>().context("missing ordinal")?;
         let avg=total as f64/n as f64;
         let dfs:Vec<_>=postings.iter().map(Vec::len).collect();
         for list in &mut postings {
@@ -622,8 +672,8 @@ impl Snapshot {
 
 pub fn run(dir:&Path,command:&Command)->Result<Value> {
     match command {
-        Command::Build{source,source_offset,source_count,bits,keep,hot_entries,pair_bytes,steps,lucene_idf}=>
-            build(dir,source,*source_offset,*source_count,*bits,*keep,*hot_entries,*pair_bytes,*steps,*lucene_idf),
+        Command::Build{source,source_offset,source_count,bits,keep,hot_entries,pair_bytes,steps,lucene_idf,factor_trial}=>
+            build(dir,source,*source_offset,*source_count,*bits,*keep,*hot_entries,*pair_bytes,*steps,*lucene_idf,*factor_trial),
         Command::Read{id}=>Snapshot::open(dir)?.row(*id,true),
         Command::Check=>Snapshot::open(dir)?.check(),
         Command::Search{query,limit,phrase,hot_only,score_bits,text}=>

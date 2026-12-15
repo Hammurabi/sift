@@ -409,7 +409,10 @@ fn wet_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
             ..Default::default()
         };
         if let Some(tier) = out.tier { d.tier = tier.into(); }
-        crate::store::density::auto_quality(&mut d);
+        // Compilation retains the same quality as a full positional WET import.
+        if !matches!(&out.destination, Destination::Index(s) if s.tape.is_some()) {
+            crate::store::density::auto_quality(&mut d);
+        }
         out.push(d)?;
     }
     Ok(())

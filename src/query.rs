@@ -372,6 +372,38 @@ fn expand_arabic(expr: &mut Expr, literals: &mut Vec<Literal>) {
     }
 }
 
+// Expansion is restricted to positive, plain unions. The strict verifier
+// and filtered searches always see the user's unchanged expression.
+fn expand_terms(db:&Connection,plan:&mut Plan)->Result<()> {
+    if !plan.filters.is_empty() || plan.has_exclusions || plan.recent ||
+       plan.literals.iter().any(|l|l.prefix || l.quoted || l.field.is_some()) {return Ok(());}
+    let simple=match &plan.expression {
+        Some(Expr::Atom(0))=>true,
+        Some(Expr::Or(v))=>v.iter().all(|e|matches!(e,Expr::Atom(_))),
+        _=>false,
+    };
+    if !simple {return Ok(());}
+    let mut terms=std::collections::BTreeSet::new();
+    for literal in &plan.literals {terms.insert(literal.text.to_lowercase());}
+    let n=plan.literals.len();
+    let mut additions=Vec::new();
+    for literal in &plan.literals {
+        if n+additions.len()>=64 {break;}
+        for text in crate::language15::expand(db,&literal.text)? {
+            if n+additions.len()>=64 {break;}
+            if terms.insert(text.to_lowercase()) { additions.push(text); }
+        }
+    }
+    if !additions.is_empty() {
+        for text in additions {
+            plan.terms.push(text.to_lowercase());
+            plan.literals.push(Literal{text,field:None,prefix:false,quoted:false});
+        }
+        plan.expression=Some(Expr::Or((0..plan.literals.len()).map(Expr::Atom).collect()));
+    }
+    Ok(())
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
@@ -978,6 +1010,11 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     } else {
         None
     };
+    if options.lexical && !options.evidence_only && !options.arabic &&
+       std::env::var("SIFT_EXPAND").as_deref()==Ok("1") &&
+       std::env::var("SIFT_CHAMPIONS").as_deref()==Ok("1") {
+        expand_terms(db,&mut plan)?;
+    }
     // Process a consistent prefix on every page that intersects it, even if
     // the caller requests just one result at a time.
     let explore = options.explore && options.offset < RERANK && !prompt.is_empty();

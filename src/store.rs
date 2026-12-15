@@ -179,6 +179,7 @@ pub struct Store {
     pub dir: PathBuf,
     pub budget: u64,
     admission: crate::admission::Model,
+    pub(crate) tape: Option<crate::compile15::Tape>,
 }
 
 fn pragma(db: &Connection, name: &str) -> Result<u64> {
@@ -378,6 +379,7 @@ impl Store {
             dir,
             budget: size,
             admission: Default::default(),
+            tape: None,
         })
     }
 
@@ -392,7 +394,7 @@ impl Store {
         );
         db.execute_batch("PRAGMA query_only=ON")?;
         let budget = db.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))?.try_into()?;
-        Ok(Self { db, dir, budget, admission: Default::default() })
+        Ok(Self { db, dir, budget, admission: Default::default(), tape: None })
     }
 
     pub fn stats(&self) -> Result<Value> {
@@ -589,9 +591,15 @@ impl Store {
                 let live_url = (source == Source::Live).then(|| d.url.clone());
                 let sample=crate::admission::Sample::new(&d.text);
                 let bytes = (d.url.len() + d.title.len() + d.text.len()) as u64;
+                let replay = self.tape.as_ref().map(|_| d.clone());
                 let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy())?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
+                    if let (Some(tape), Some(doc)) = (&mut self.tape, replay) {
+                        let id = tx.prepare_cached("SELECT id FROM docs WHERE url=?")?
+                            .query_row([urls::key(&tx,&doc.url,false)?], |r|r.get::<_,u32>(0))?;
+                        tape.push(id,&doc)?;
+                    }
                     input += bytes;
                     if let Some(url) = live_url {
                         withdrawal(&tx, &url, Marker::Clear)?;

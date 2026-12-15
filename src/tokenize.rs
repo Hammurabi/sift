@@ -53,12 +53,19 @@ fn scratch() -> Result<Connection> {
 /// Apply the prefix operator, if present, to the last token afterwards.
 pub(crate) fn words(text: &str) -> Result<Vec<String>> {
     ensure!(text.len() <= 2048 && !text.contains('\0'), "invalid query atom");
+    stream_words(text)
+}
+
+/// Offline replay uses the same unicode61 tokenizer and token offsets. Only
+/// a single field is held by the private tokenizer at any time.
+pub(crate) fn stream_words(text: &str) -> Result<Vec<String>> {
+    ensure!(text.len()<=2<<20,"oversized token field");
     if text.is_ascii() {
         // In the ASCII range the only unicode61 token characters are A-Z,
         // a-z and 0-9. This path avoids opening SQLite for common lookups.
         return Ok(text.split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
+            .map(|w|w[..w.len().min(32768)].to_ascii_lowercase())
             .collect());
     }
 
@@ -70,9 +77,14 @@ pub(crate) fn words(text: &str) -> Result<Vec<String>> {
         db.prepare_cached("INSERT INTO atoms(rowid,input) VALUES(1,?)")?
             .execute([text])?;
         // fts5vocab naturally scans dictionary order, not occurrence order.
-        let words = db.prepare_cached("SELECT term FROM tokens ORDER BY offset")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut words=Vec::new();
+        {
+            let mut query=db.prepare_cached("SELECT term FROM tokens ORDER BY offset")?;
+            let mut rows=query.query([])?;
+            while let Some(row)=rows.next()? {
+                words.push(dictionary_key(row.get_ref(0)?.as_bytes()?)?.into_owned());
+            }
+        }
         // Cache only an emptied tokenizer. Errors drop the whole connection.
         db.prepare_cached("INSERT INTO atoms(atoms) VALUES('delete-all')")?
             .execute([])?;
