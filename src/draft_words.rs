@@ -4,7 +4,8 @@
 use crate::{language15, store::Document, tokenize};
 use anyhow::{ensure, Result};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, hash_map::RandomState};
+use std::hash::BuildHasher;
 
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
@@ -54,9 +55,67 @@ fn codes(mut data: &[u8]) -> impl Iterator<Item=u32> + '_ {
     })
 }
 
-#[derive(Clone)]
-struct Word {
-    text: String,
+// Intern bytes, not individual String allocations. Only a 32-bit
+// ordinal occupies each slot. A random hash picks the initial probe,
+// and a full byte comparison resolves collisions. Slots may move on
+// growth, but codes always follow insertion order and never move.
+struct Pool {
+    bytes: String,
+    offsets: Vec<u32>,
+    slots: Vec<u32>,
+    hash: RandomState,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self {bytes:String::new(),offsets:vec![0],slots:vec![0;64],hash:RandomState::new()}
+    }
+}
+
+impl Pool {
+    fn text(&self, code:u32) -> &str {
+        let i=code as usize;
+        &self.bytes[self.offsets[i-1] as usize..self.offsets[i] as usize]
+    }
+
+    fn slot(&self, word:&str) -> usize {
+        let mask=self.slots.len()-1;
+        let mut i=self.hash.hash_one(word) as usize & mask;
+        while self.slots[i]!=0 && self.text(self.slots[i])!=word {
+            i=(i+1)&mask;
+        }
+        i
+    }
+
+    fn get(&self, word:&str) -> Option<u32> {
+        let code=self.slots[self.slot(word)];
+        (code!=0).then_some(code)
+    }
+
+    fn intern(&mut self, word:&str) -> Result<u32> {
+        let mut i=self.slot(word);
+        if self.slots[i]!=0 {return Ok(self.slots[i]);}
+        let next=self.offsets.len();
+        ensure!(next<=MAX_WORDS && self.bytes.len()+word.len()<=96<<20,
+                "split Atlas vocabulary");
+        if next*3>self.slots.len()*2 {
+            self.slots=vec![0;2*self.slots.len()];
+            for code in 1..next as u32 {
+                let j=self.slot(self.text(code));
+                self.slots[j]=code;
+            }
+            i=self.slot(word);
+        }
+        self.bytes.push_str(word);
+        self.offsets.push(self.bytes.len() as u32);
+        self.slots[i]=next as u32;
+        Ok(next as u32)
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Word<'a> {
+    text: &'a str,
     df: u32,
     code: u32,
 }
@@ -109,9 +168,8 @@ pub(crate) type Projection = (Vec<u32>,Columns,Vec<bool>);
 // repeated tokens, including repeats across fields of the same document.
 #[derive(Default)]
 struct Vocabulary {
-    ids: HashMap<String,u32>,
+    ids: Pool,
     stats: Vec<(u32,u32)>,
-    bytes: usize,
     tape: Tape,
 }
 
@@ -147,18 +205,8 @@ impl Vocabulary {
                     field.push(0);
                     continue;
                 }
-                let code = match self.ids.entry(w) {
-                    Entry::Occupied(e) => *e.get(),
-                    Entry::Vacant(e) => {
-                        self.bytes += e.key().len();
-                        ensure!(self.stats.len() < MAX_WORDS && self.bytes <= 96 << 20,
-                                "split Atlas vocabulary");
-                        let code = self.stats.len() as u32 + 1;
-                        e.insert(code);
-                        self.stats.push((0,0));
-                        code
-                    }
-                };
+                let code=self.ids.intern(&w)?;
+                if code as usize>self.stats.len() {self.stats.push((0,0));}
                 let (last,df) = &mut self.stats[code as usize-1];
                 if *last != i as u32 + 1 {
                     *df += 1;
@@ -177,11 +225,11 @@ impl Vocabulary {
     fn finish(self) -> Result<Projection> {
         let Self {ids,stats,tape,..}=self;
         ensure!(!tape.lengths.is_empty(), "invalid Atlas vocabulary extent");
-        let words = ids.into_iter().map(|(text,code)| Word {
-            text, df:stats[code as usize-1].1, code,
+        let words=stats.into_iter().enumerate().map(|(i,(_,df))| {
+            let code=i as u32+1;
+            Word {text:ids.text(code),df,code}
         }).collect();
-        drop(stats);
-        project(tape,words)
+        project(tape,words,&ids)
     }
 }
 
@@ -195,40 +243,40 @@ fn arabic(s: &str) -> bool {
 // The global head is independent of the script reserves. The bilingual
 // reserve follows Atlas Focus. Use the existing square-root apportionment
 // for the other scripts and return any spare seats to the global ranking.
-fn alphabet(vocab: &[Word]) -> Vec<Word> {
+fn alphabet<'a>(vocab: &[Word<'a>]) -> Vec<Word<'a>> {
     // Partition borrowed handles, then copy only the admitted labels.
     let mut words = vocab.iter().collect::<Vec<_>>();
     if words.len() <= MAX_TERMS {
         // The small-delta absence certificate relies on keeping *all*
         // nonempty tokenizer outputs of at most 128 bytes in this case.
-        words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
+        words.sort_unstable_by(|a,b| a.text.cmp(b.text));
         return words.into_iter().cloned().collect();
     }
     let priority = |w: &Word| w.df * if w.text.chars().all(char::is_alphabetic) {4} else {1};
     let order = |a:&Word,b:&Word| priority(b).cmp(&priority(a))
-        .then(b.df.cmp(&a.df)).then(a.text.cmp(&b.text));
+        .then(b.df.cmp(&a.df)).then(a.text.cmp(b.text));
     words.select_nth_unstable_by(HEAD,|a,b|order(a,b));
     let mut rest = words.split_off(HEAD);
-    let mut rtl = rest.iter().filter(|w| arabic(&w.text)).collect::<Vec<_>>();
+    let mut rtl = rest.iter().filter(|w| arabic(w.text)).collect::<Vec<_>>();
     rtl.sort_unstable_by(|a,b| b.df.cmp(&a.df)
-        .then(a.text.len().cmp(&b.text.len())).then(a.text.cmp(&b.text)));
+        .then(a.text.len().cmp(&b.text.len())).then(a.text.cmp(b.text)));
     let mut selected = vec![false; words.len()+rest.len()+1];
     let reserved = rtl.len().min(ARABIC);
     for w in rtl.into_iter().take(reserved) {selected[w.code as usize] = true;}
     let mut scripts = rest.iter().filter(|w| !selected[w.code as usize]
         && !w.text.is_ascii() && w.text.chars().all(char::is_alphabetic))
-        .map(|w| (w.text.clone(),w.df as u64)).collect::<Vec<_>>();
+        .map(|w| (w.text.to_owned(),w.df as u64)).collect::<Vec<_>>();
     language15::select(&mut scripts,MAX_TERMS-HEAD-reserved);
     let scripts = scripts.into_iter().map(|(s,_)| s).collect::<std::collections::HashSet<_>>();
     // Partition with a total tie-break so hash table iteration cannot
     // change the final vocabulary, even when many words have the same DF.
     let seats = MAX_TERMS-HEAD;
     rest.select_nth_unstable_by(seats, |a,b| {
-        let admitted = |w:&Word| selected[w.code as usize] || scripts.contains(&w.text);
+        let admitted = |w:&Word| selected[w.code as usize] || scripts.contains(w.text);
         admitted(b).cmp(&admitted(a)).then_with(||order(a,b))
     });
     words.extend(rest.into_iter().take(seats));
-    words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
+    words.sort_unstable_by(|a,b| a.text.cmp(b.text));
     words.into_iter().cloned().collect()
 }
 
@@ -318,21 +366,30 @@ fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->Vec<Vec<u32>> {
             lists.push((w.code,Rows::new()));
         }
     }
-    for (f,field) in tape.fields.iter().enumerate() {
-        for word in codes(field) {
-            let slot=anchors[word as usize] as usize;
-            if slot!=0 {append(&mut lists[slot].1,(f/3) as u32,WEIGHTS[f%3]);}
-        }
-    }
     let avg=tape.count as u64/n as u64;
     let norm=|id:u32|avg+3*tape.lengths[id as usize] as u64;
-    let mut chosen=vec![vec![];n];
-    for (code,mut rows) in lists {
+    let leaders=|rows:&mut Rows| {
         if rows.len()>16 {
             rows.select_nth_unstable_by(16,|&(a,x),&(b,y)|
                 (u64::from(y)*norm(a)).cmp(&(u64::from(x)*norm(b))).then(a.cmp(&b)));
             rows.truncate(16);
         }
+    };
+    for (f,field) in tape.fields.iter().enumerate() {
+        let doc=(f/3) as u32;
+        for word in codes(field) {
+            let slot=anchors[word as usize] as usize;
+            if slot==0 {continue;}
+            let rows=&mut lists[slot].1;
+            // Cut only between documents, after all three fields have
+            // contributed. Any row below rank 16 can never return.
+            if rows.len()==32 && rows[31].0!=doc {leaders(rows);}
+            append(rows,doc,WEIGHTS[f%3]);
+        }
+    }
+    let mut chosen=vec![vec![];n];
+    for (code,mut rows) in lists {
+        leaders(&mut rows);
         for (i,_) in rows {chosen[i as usize].push(code);}
     }
     for row in &mut chosen {row.sort_unstable();}
@@ -356,13 +413,11 @@ fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32]))
 // A word or adjacent pair whose occurrences are all visible can be
 // answered from the document frame. Spend the supplement where an exposed
 // lexical feature has support outside that frame. No query log is needed.
-fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize])->Columns {
+fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],shown:&[usize])->Columns {
     let n=vocab.len()+1;
-    let mut labels=vec!["";n];
     let mut info=vec![0u8;n];
     for w in vocab {
         let i=w.code as usize;
-        labels[i]=&w.text;
         if w.text.chars().all(char::is_alphabetic) {
             info[i]=w.text.chars().count() as u8;
         }
@@ -370,8 +425,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
     // Source snippets can begin or end inside a compound. If a
     // boundary fragment is itself a vocabulary word, count only the
     // *standalone* occurrences, never the fragment as a match.
-    let lexicon=vocab.iter().filter(|w|info[w.code as usize]>=5)
-        .map(|w|(w.text.as_str(),w.code)).collect::<HashMap<_,_>>();
+    let fragment=|text:&str|pool.get(text).filter(|&v|info[v as usize]>=5);
     let mut fragments=HashMap::<u32,(Vec<u32>,Vec<u32>)>::new();
     let mut presence=vec![0u8;n];
     #[derive(Default)]
@@ -407,12 +461,13 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
                     if info[k]>5 && info[k]<=32 && !seen[k] {
                         seen[k]=true;
                         let mut parts=(vec![],vec![]);
-                        for (i,_) in labels[k].char_indices().skip(1) {
-                            if let Some(&v)=lexicon.get(&labels[k][..i]) {
+                        let label=pool.text(word);
+                        for (i,_) in label.char_indices().skip(1) {
+                            if let Some(v)=fragment(&label[..i]) {
                                 presence[v as usize]|=1;
                                 parts.0.push(v);
                             }
-                            if let Some(&v)=lexicon.get(&labels[k][i..]) {
+                            if let Some(v)=fragment(&label[i..]) {
                                 presence[v as usize]|=1;
                                 parts.1.push(v);
                             }
@@ -438,7 +493,6 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
     drop(tokens);
     drop(seen);
     drop(fragments);
-    drop(lexicon);
     // Retain one support counter per distinct pair. Materializing all
     // postings here would allocate a separate vector even for each
     // singleton. Replay only the winning pairs after the global cutoff.
@@ -513,9 +567,9 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         }
     }
     let mut out=Columns::new();
-    for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
+    for (word,rows) in singles {out.insert(pool.text(word).to_owned(),rows);}
     for ([a,b],rows) in pairs {
-        out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
+        out.insert(format!("^{} {}",pool.text(a),pool.text(b)),rows);
     }
     out
 }
@@ -534,12 +588,12 @@ pub(crate) fn columns(docs:&[Document]) -> Result<Projection> {
     vocab.finish()
 }
 
-fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
+fn project(mut tape:Tape,words:Vec<Word>,pool:&Pool) -> Result<Projection> {
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
     let (words,all)=if tape.count<=65_535 {
         let mut words=words;
-        words.sort_unstable_by(|a,b|a.text.cmp(&b.text));
+        words.sort_unstable_by(|a,b|a.text.cmp(b.text));
         (words,None)
     } else {(alphabet(&words),Some(words))};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
@@ -549,7 +603,7 @@ fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
     let salient=chosen.iter().map(|a|a.len()>=3).collect::<Vec<_>>();
     let shown=salient.iter().zip(&tape.shown)
         .map(|(&strong,counts)|counts[usize::from(strong)]).collect::<Vec<_>>();
-    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen,&shown)).unwrap_or_default();
+    let mut out=all.as_ref().map(|v|bridges(&tape,v,pool,&map,&chosen,&shown)).unwrap_or_default();
 
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
@@ -580,7 +634,7 @@ fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
         for k in g {
             if k==0 {continue;}
             if key.len()!=1 {key.push(' ');}
-            key.push_str(&words[k as usize-1].text);
+            key.push_str(words[k as usize-1].text);
         }
         out.insert(key,rows);
     }
@@ -593,7 +647,7 @@ fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
         // positions in the phrase tape, including in three-word literals.
         if !salient.is_empty() && w.text.is_ascii() &&
             (w.text.len()<3 || w.text.bytes().all(|c|c.is_ascii_digit())) {continue;}
-        out.insert(w.text,rows);
+        out.insert(w.text.to_owned(),rows);
     }
     Ok((tape.lengths,out,salient))
 }
@@ -601,6 +655,67 @@ fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn growth_preserves_unicode_labels_and_ordinals() -> Result<()> {
+        let mut pool=Pool::default();
+        for i in 1..=10_000 {
+            assert_eq!(pool.intern(&format!("مدار{i}"))?,i);
+        }
+        for i in (1..=10_000).rev() {
+            let label=format!("مدار{i}");
+            assert_eq!(pool.intern(&label)?,i);
+            assert_eq!(pool.get(&label),Some(i));
+            assert_eq!(pool.text(i),label);
+        }
+        assert_eq!(pool.get("مدار"),None);
+        Ok(())
+    }
+
+    #[test]
+    fn tape_codes_preserve_field_breaks_and_all_widths() {
+        let input=[0,1,127,128,16_383,16_384,65_535,65_536,MAX_WORDS as u32];
+        let mut bytes=Vec::new();
+        for code in input {put_code(&mut bytes,code);}
+        assert_eq!(bytes.len(),3+4+12);
+        assert_eq!(codes(&bytes).collect::<Vec<_>>(),input);
+        let mut found=Vec::new();
+        grams(&bytes[..10],|gram|found.push(gram));
+        assert_eq!(found.last(),Some(&[128,16_383,16_384]));
+        assert!(!found.contains(&[0,0,1]));
+    }
+
+    #[test]
+    fn topic_cutoff_waits_for_title_and_url_scores() -> Result<()> {
+        let mut vocab=Vocabulary::default();
+        for i in 0..80 {
+            let mut d=Document {text:"orbit".into(),..Document::default()};
+            if i>=64 {d.title="orbit".into();}
+            vocab.push(&d)?;
+        }
+        let words=[Word {text:"orbit",code:1,df:80}];
+        let chosen=salient(&vocab.tape,&words,&[0,1]);
+        assert!(chosen[..64].iter().all(Vec::is_empty));
+        assert!(chosen[64..].iter().all(|v|v.as_slice()==[1]));
+        Ok(())
+    }
+
+    #[test]
+    fn projected_pair_replay_counts_weighted_overlaps() -> Result<()> {
+        let docs=[Document {
+            text:"primary primary science ".repeat(22_000),
+            title:"primary primary".into(),url:"primary science".into(),
+            ..Document::default()
+        }];
+        let (lens,cols,salient)=columns(&docs)?;
+        assert_eq!(lens,[66_004]);
+        assert_eq!(salient,[false]);
+        assert_eq!(cols["primary"],[(0,220_052)]);
+        assert_eq!(cols["^primary primary"],[(0,110_025)]);
+        assert_eq!(cols["^primary science"],[(0,110_002)]);
+        assert_eq!(cols["^primary primary science"],[(0,110_000)]);
+        Ok(())
+    }
 
     #[test]
     fn small_delta_counts_overlaps_and_stops_at_boundaries() -> Result<()> {
@@ -631,10 +746,11 @@ mod tests {
 
     #[test]
     fn script_reserve_survives_a_saturated_head() {
-        let mut words = (1..=MAX_TERMS as u32).map(|code| Word {
-            text: format!("term{code}"), df: 12, code,
+        let labels=(1..=MAX_TERMS).map(|i|format!("term{i}")).collect::<Vec<_>>();
+        let mut words=labels.iter().enumerate().map(|(i,text)| Word {
+            text, df:12, code:i as u32+1,
         }).collect::<Vec<_>>();
-        words.push(Word {text: "مدار".into(), df: 1, code: MAX_TERMS as u32 + 1});
+        words.push(Word {text: "مدار", df: 1, code: MAX_TERMS as u32 + 1});
         let retained = alphabet(&words);
         assert_eq!(retained.len(), MAX_TERMS);
         assert!(retained.iter().any(|w| w.text == "مدار"));

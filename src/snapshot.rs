@@ -86,6 +86,10 @@ fn copy_publications(db: &Connection, store: &Store, destination: &Path,
             total = total.checked_add(bytes).context("backup size overflow")?;
         }
         sync_dir(&target)?;
+        // This is the private backup database. Neither abandoned stages
+        // nor retired files were copied, so their reservation must not
+        // consume space in a restored store.
+        db.execute("UPDATE draft_space SET reserved=0 WHERE reserved<>0",[])?;
         return Ok(total);
     }
     let seals = has_seals(db)?;

@@ -213,9 +213,15 @@ impl Drop for Compiler {
         if self.child.try_wait().is_ok_and(|s|s.is_some()) {return;}
         let _=self.child.kill();
         let reap=Instant::now();
+        // A one-shot edit usually exits in under a millisecond. Back off
+        // only if the child needs longer, keeping the cancellation bound.
+        let mut pause=Duration::from_micros(50);
         while reap.elapsed()<Duration::from_secs(1) {
             match self.child.try_wait() {
-                Ok(None)=>thread::sleep(Duration::from_millis(1)),
+                Ok(None)=>{
+                    thread::sleep(pause);
+                    pause=(pause*2).min(Duration::from_millis(1));
+                }
                 _=>break,
             }
         }

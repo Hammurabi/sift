@@ -472,7 +472,7 @@ impl Store {
         configure(&db)?;
         if pragma(&db,"application_id")?!=0x53494654 || pragma(&db,"user_version")?!=9
             || !crate::draft19::dynamic(&db)?
-            || db.pragma_query_value(None,"journal_mode",|r|r.get::<_,String>(0))?!="wal" {
+            || db.pragma_query_value(None,"journal_mode",|r|r.get::<_,String>(0))? != "wal" {
             drop(db);
             return Self::open(dir,None);
         }
@@ -514,8 +514,9 @@ impl Store {
     pub fn atlas_available(&self, accounted: u64) -> Result<u64> {
         if crate::draft19::dynamic(&self.db)? {
             let charged=crate::atlas_feed::published_bytes(&self.db)?
-                .saturating_add(crate::draft19::reserved(&self.db)?).max(accounted);
-            return Ok(self.budget.saturating_sub(charged).saturating_sub(file_bytes(&self.dir)?));
+                .saturating_add(crate::draft19::reserved(&self.db)?);
+            return Ok(crate::draft19::dynamic_room(&self.db,&self.dir,self.budget)?
+                .saturating_sub(accounted.saturating_sub(charged)));
         }
         if crate::draft19::enabled(&self.db)? {
             return Ok((self.budget/2).saturating_sub(file_bytes(&self.dir)?));

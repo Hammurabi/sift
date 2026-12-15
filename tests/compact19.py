@@ -121,7 +121,16 @@ def exercise(binary, root):
     after = call("stats")["atlas"]
     assert after["draft_slot_bytes"] == slots["draft_slot_bytes"] - sum(map(len, original.values()))
     assert len(original) == 1 and next(iter(original.values())).startswith(b"SIFT-ATLAS")
+    # Simulate an interrupted publisher whose stage is absent from the
+    # backup. The private copy must not inherit that unused reservation.
+    with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
+        db.execute("UPDATE draft_space SET reserved=8192")
+        db.commit()
     copy = call("backup", backup)
+    assert call("stats", store=backup)["atlas"]["draft_reserved_bytes"] == 0
+    assert call("stats")["atlas"]["draft_reserved_bytes"] == 8192
+    assert refresh(COUNT)["rebuilt_buckets"] == 0
+    assert call("stats")["atlas"]["draft_reserved_bytes"] == 0
     assert copy["complete"] and copy["atlas_bytes"] == sum(map(len, original.values())), copy
     assert files(backup) == original
     assert verified(backup, COUNT) == staged.hexdigest()

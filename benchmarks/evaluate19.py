@@ -463,7 +463,12 @@ def swap(root, engine, count, questions, old_binary, audit):
         before = read(get)
         old_paths = paths()
         old = storage(store, count, binary)
-        marker = [r["url"] for r in search(get, questions[0])["results"]]
+        # A first hashed holdout probe can have no matching result. Keep
+        # the full audit including empty lists, but poll a nonempty one.
+        for watch in questions:
+            marker = [r["url"] for r in search(get, watch)["results"]]
+            if marker:
+                break
         require(marker, "empty reader continuity probe")
         latencies = []
         with monitor(store) as peak, ThreadPoolExecutor(max_workers=1) as pool:
@@ -472,7 +477,7 @@ def swap(root, engine, count, questions, old_binary, audit):
                                "--compact-atlas", "atlas", "refresh")
             while True:
                 tick = time.monotonic()
-                urls = [r["url"] for r in search(get, questions[0])["results"]]
+                urls = [r["url"] for r in search(get, watch)["results"]]
                 latencies.append((time.monotonic()-tick)*1000)
                 require(urls == marker, "reader lost results during publication")
                 if task.done():

@@ -45,17 +45,73 @@ pub(super) fn coverage(columns:&Columns) -> Result<(bool,bool,BTreeSet<String>)>
     Ok((complete,false,unknown))
 }
 
-fn mark_coverage(columns:&mut Columns, words:Option<&BTreeSet<String>>,
-                 phrases:Option<&BTreeSet<String>>) {
-    let mut sparse = Vec::new();
-    let mut bits = vec![0u8;columns.len().div_ceil(8)];
-    for (i,key) in columns.keys().enumerate() {
-        let common = if key.starts_with('^') {phrases} else {words};
-        if common.is_some_and(|known| !known.contains(key)) {
-            bits[i/8] |= 1 << (i%8);
-            if sparse.len()<=8 {sparse.push(format!("{UNCERTAIN}{key}"));}
+// Each key accumulates its own proof count in the same pass that adds
+// live rows. Counts for words exclude exact runs. A phrase needs a proof
+// from every run, since an exact word set says nothing about adjacency.
+// This avoids rescanning the entire base dictionary for each tiny edit.
+#[derive(Default)]
+struct Incremental {
+    required: [usize;2],
+    terms: BTreeMap<String,(usize,Rows)>,
+    live: usize,
+}
+
+impl Incremental {
+    fn add(&mut self, input:Columns, translate:&[Option<usize>], postings:&mut usize)
+        -> Result<()> {
+        let (all_words,mixed,unknown)=coverage(&input)?;
+        let needs_words=!all_words || mixed;
+        self.required[0]+=usize::from(needs_words);
+        self.required[1]+=1;
+        let wildcard=unknown.contains("^");
+        for (key,rows) in input {
+            if key.starts_with(':') {continue;}
+            let phrase=key.starts_with('^');
+            let contributes=if phrase {!wildcard} else {needs_words};
+            let proves=!mixed && contributes && !unknown.contains(&key);
+            // Even when every matching row was withdrawn, the first
+            // projected run can prove absence on surviving documents.
+            // A new dead-only key in a later run can never catch up.
+            let first=proves && self.required[usize::from(phrase)]==1;
+            if !first && !rows.iter().any(|&(i,_)|translate[i as usize].is_some())
+                && !self.terms.contains_key(&key) {continue;}
+            let (proofs,list)=self.terms.entry(key).or_default();
+            *proofs+=usize::from(proves);
+            for (i,w) in rows {
+                if let Some(dst)=translate[i as usize] {
+                    if list.is_empty() {
+                        self.live+=1;
+                        ensure!(self.live<=MAX_KEYS,"split large draft vocabulary");
+                    }
+                    *postings+=1;
+                    ensure!(*postings<=MAX_ROWS,"split large draft posting merge");
+                    list.push((dst as u32,w));
+                }
+            }
         }
+        Ok(())
     }
+
+    fn finish(self) -> (Columns,bool) {
+        let mut sparse=Vec::new();
+        let mut bits=vec![0u8;self.live.div_ceil(8)];
+        let mut columns=Columns::new();
+        for (key,(proofs,mut rows)) in self.terms {
+            if rows.is_empty() {continue;}
+            let i=columns.len();
+            if proofs!=self.required[usize::from(key.starts_with('^'))] {
+                bits[i/8]|=1 << (i%8);
+                if sparse.len()<=8 {sparse.push(format!("{UNCERTAIN}{key}"));}
+            }
+            rows.sort_unstable_by_key(|r|r.0);
+            columns.insert(key,rows);
+        }
+        mark_coverage(&mut columns,sparse,bits);
+        (columns,self.required[0]==0)
+    }
+}
+
+fn mark_coverage(columns:&mut Columns,sparse:Vec<String>,bits:Vec<u8>) {
     if sparse.len()<=8 {
         for flag in sparse {columns.insert(flag,vec![(0,1)]);}
     } else {
@@ -63,19 +119,6 @@ fn mark_coverage(columns:&mut Columns, words:Option<&BTreeSet<String>>,
         for (i,chunk) in bits.chunks(MASK_BYTES).enumerate() {
             columns.insert(format!("{MASK}{i:04x}:{}",STANDARD.encode(chunk)),vec![(0,1)]);
         }
-    }
-}
-
-fn intersect(common:&mut Option<BTreeSet<String>>, columns:&Columns,
-             unknown:&BTreeSet<String>, phrases:bool) {
-    if phrases && unknown.contains("^") {
-        // Legacy mixed frames carried a single wildcard for all phrases.
-        *common = Some(BTreeSet::new());
-    } else if let Some(keys) = common {
-        keys.retain(|k| columns.contains_key(k) && !unknown.contains(k));
-    } else {
-        *common = Some(columns.keys().filter(|s| !s.starts_with(':')
-            && s.starts_with('^')==phrases && !unknown.contains(*s)).cloned().collect());
     }
 }
 
@@ -117,13 +160,13 @@ pub(crate) fn encode_shards(
     let (pages,columns,complete)=prepare(&docs,digests,signals,Some((&leads,projection)))?;
     drop((docs,leads));
     let n=pages.len();
-    let groups=n.div_ceil(crate::draft19::ROLLING_LIMIT);
-    if groups==1 {return Ok(vec![(n,encode(pages,columns,complete)?)]);}
+    let bounds=doc20::boundaries(&pages,&columns);
+    if bounds.len()==1 {return Ok(vec![(n,encode(pages,columns,complete)?)]);}
+    let dict=doc20::dictionary(&columns,n);
     let mut input=pages.into_iter();
-    let mut output=Vec::with_capacity(groups);
-    for shard in 0..groups {
-        let start=shard*n/groups;
-        let end=(shard+1)*n/groups;
+    let mut output=Vec::with_capacity(bounds.len());
+    let mut start=0;
+    for end in bounds {
         let local=input.by_ref().take(end-start).collect::<Vec<_>>();
         let mut slice=Columns::new();
         for (key,rows) in &columns {
@@ -133,8 +176,9 @@ pub(crate) fn encode_shards(
                 slice.insert(key.clone(),rows[a..b].iter().map(|&(i,w)|(i-start as u32,w)).collect());
             }
         }
-        let bytes=encode(local,slice,complete)?;
+        let bytes=encode_with(local,slice,complete,&dict)?;
         output.push((end-start,bytes));
+        start=end;
     }
     Ok(output)
 }
@@ -142,19 +186,24 @@ pub(crate) fn encode_shards(
 // Allocate independent witnesses to the strongest score rows. An exact
 // phrase needs one contiguous source interval. Adjacent words in two
 // unrelated intervals must never become a synthetic phrase.
-fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> {
+fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->(Vec<&'a str>,Vec<Vec<u32>>) {
     let n=lens.len();
+    // A witness refers to the same spelling on many pages. Store one
+    // borrowed slice per key and a four-byte reference per occurrence.
+    let mut labels=Vec::new();
     let mut needs=vec![Vec::new();n];
     let norm=|i:u32|tokens/n as u64+3*u64::from(lens[i as usize]);
     for (name,list) in columns {
         let term=name.strip_prefix('^').unwrap_or(name);
         let phrase=name.starts_with('^');
         if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
+        let id=labels.len() as u32;
+        labels.push(term);
         // Single-word leaders are a poor proxy for the winners of
         // conjunctions. Also preserve occurrences in lower ranked rows.
         let depth=if phrase || list.len()<=n/3 {list.len()} else {512};
         if list.len()<=depth {
-            for &(i,_) in list {needs[i as usize].push(term);}
+            for &(i,_) in list {needs[i as usize].push(id);}
             continue;
         }
         let mut top=list.to_vec();
@@ -163,9 +212,9 @@ fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> 
                 (u64::from(y)*norm(a)).cmp(&(u64::from(x)*norm(b))).then(a.cmp(&b)));
             top.truncate(depth);
         }
-        for (i,_) in top {needs[i as usize].push(term);}
+        for (i,_) in top {needs[i as usize].push(id);}
     }
-    needs
+    (labels,needs)
 }
 
 fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) {
@@ -236,7 +285,9 @@ fn prepare(
     };
     ensure!(lens.len()==docs.len(), "missing draft norms");
     let tokens = lens.iter().map(|&len| u64::from(len)).sum::<u64>();
-    let needs=if salient.is_empty() {Vec::new()} else {witnesses(&columns,&lens,tokens)};
+    let (labels,needs)=if salient.is_empty() {(Vec::new(),Vec::new())}
+        else {witnesses(&columns,&lens,tokens)};
+    let mut terms=Vec::new();
     let mut pages = Vec::with_capacity(docs.len());
     let mut bytes = 0usize;
     for (i,d) in docs.iter().enumerate() {
@@ -251,7 +302,9 @@ fn prepare(
         };
         let (text,quotes)=if let Some(strong)=salient.get(i) {
             let cap=crate::draft_words::display_limit(lead,*strong);
-            cut(lead,cap,&needs[i])
+            terms.clear();
+            terms.extend(needs[i].iter().map(|&id|labels[id as usize]));
+            cut(lead,cap,&terms)
         } else {(lead,Vec::new())};
         if text.len()<lead.len() {tier="passage";}
         bytes+=quotes.iter().map(|(_,q)|q.len()+12).sum::<usize>();
@@ -272,7 +325,12 @@ fn prepare(
 // Keep the wire format independently readable by Atlas. The row permutation
 // affects dictionary locality only. Scores and original ordinals are checked
 // after decoding the final frame, before the manifest may reference it.
-fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8>> {
+fn encode(docs: Vec<Doc>, columns: Columns, complete: bool) -> Result<Vec<u8>> {
+    let dict=doc20::dictionary(&columns,docs.len());
+    encode_with(docs,columns,complete,&dict)
+}
+
+fn encode_with(docs: Vec<Doc>, mut columns: Columns, complete: bool,dict:&[u8]) -> Result<Vec<u8>> {
     ensure!((1..=LIMIT).contains(&docs.len()), "invalid Atlas draft size");
     if complete {
         // Reserved field namespace outside the term alphabet. The claim is
@@ -295,7 +353,8 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     // Physical placement and the posting permutation solve different
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
-    let pages=doc_frame_at(&docs,&order,if large {18} else {5},large)?;
+    let pages=if large {doc20::pack(&docs,&order,dict)?}
+              else {doc_frame_at(&docs,&order,5,false)?};
     let (scores,_)=pack_ordered(&docs,&columns,if large {15} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
@@ -332,10 +391,7 @@ pub(crate) fn merge_drafts(
     ids.sort_unstable();
     ensure!(ids.windows(2).all(|p|p[0]!=p[1]), "overlapping draft maps");
     let mut docs = (0..ids.len()).map(|_|Doc::default()).collect::<Vec<_>>();
-    let mut columns = Columns::new();
-    let mut complete = true;
-    let mut words = None;
-    let mut phrases = None;
+    let mut vocabulary=Incremental::default();
     let mut bytes = 0usize;
     let mut postings = 0usize;
     for (path,map) in parts {
@@ -344,20 +400,6 @@ pub(crate) fn merge_drafts(
         let input = Atlas::load(&read_file(path,MAX_FILE)?)?;
         ensure!(input.profile==Profile::Balanced && input.docs.len()==map.len(),
                 "unexpected draft merge source");
-        let (all_words,mixed,unknown) = coverage(&input.columns)?;
-        complete &= all_words && !mixed;
-        // A word introduced by a small, exact delta cannot certify absence
-        // on a larger projected base. Only words covered by every incomplete
-        // input retain this property through the change of coordinates.
-        if mixed {
-            // A legacy blanket marker did not retain any finer proof.
-            words = Some(BTreeSet::new());
-            phrases = Some(BTreeSet::new());
-        } else {
-            if !all_words {intersect(&mut words,&input.columns,&unknown,false);}
-            // Complete word coverage alone never proves phrase absence.
-            intersect(&mut phrases,&input.columns,&unknown,true);
-        }
         for (i,d) in input.docs.into_iter().enumerate() {
             if let Some(dst) = translate[i] {
                 bytes += d.url.len() + d.title.len() + d.lang.len() + d.display.len() + 96
@@ -366,22 +408,9 @@ pub(crate) fn merge_drafts(
                 docs[dst] = d;
             }
         }
-        for (key,rows) in input.columns {
-            if key.starts_with(':') {continue;}
-            let list = columns.entry(key).or_default();
-            for (i,w) in rows {
-                if let Some(dst) = translate[i as usize] {
-                    postings += 1;
-                    ensure!(postings<=MAX_ROWS, "split large draft posting merge");
-                    list.push((dst as u32,w));
-                }
-            }
-        }
-        columns.retain(|_,list| !list.is_empty());
-        ensure!(columns.len()<=MAX_KEYS, "split large draft vocabulary");
+        vocabulary.add(input.columns,&translate,&mut postings)?;
     }
-    for list in columns.values_mut() { list.sort_unstable_by_key(|r| r.0); }
-    mark_coverage(&mut columns,words.as_ref(),phrases.as_ref());
+    let (columns,complete)=vocabulary.finish();
     Ok((ids,encode(docs,columns,complete)?))
 }
 
@@ -444,6 +473,51 @@ mod tests {
             tier:"full".into(), lang:"en".into(), quality:0.5,
             timestamp:42+id, ..store::Document::default()
         }
+    }
+
+    #[test]
+    fn compressed_stream_matches_source_tiers_and_rejects_bad_hashes() -> Result<()> {
+        let mut docs=[page(1,"orbit"),page(2,"evidence"),page(3,"مدار")];
+        docs[1].quality=0.1;
+        docs[2].quality=0.9;
+        let hashes=docs.iter().map(|d|digest(&d.text)).collect::<Vec<_>>();
+        let mut capture=Capture::default();
+        assert!(capture.push(docs[0].clone(),[0;32]).is_err());
+        for (d,&hash) in docs.iter().zip(&hashes) {capture.push(d.clone(),hash)?;}
+        let signals=[(0.2,0.3);3];
+        let expected=prepare(&docs,&hashes,&signals,None)?;
+        let (meta,leads,index)=capture.finish(&hashes)?;
+        assert!(meta.iter().all(|d|d.text.is_empty()));
+        let actual=prepare(&meta,&hashes,&signals,Some((&leads,index)))?;
+        assert_eq!(expected,actual);
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_proofs_cover_dead_rows_and_respect_legacy_wildcards() -> Result<()> {
+        let mut index=Incremental::default();
+        let mut count=0;
+        let base=Columns::from([
+            ("orbit".into(),vec![(0,5)]),
+            ("^orbit east".into(),vec![(0,5)]),
+            (format!("{UNCERTAIN}^"),vec![(0,1)]),
+        ]);
+        index.add(base,&[None,Some(0)],&mut count)?;
+        let edit=Columns::from([
+            ("orbit".into(),vec![(0,25)]),
+            ("new".into(),vec![(0,5)]),
+            ("^orbit east".into(),vec![(0,5)]),
+            (COMPLETE.into(),vec![(0,1)]),
+        ]);
+        index.add(edit,&[Some(1)],&mut count)?;
+        let (columns,complete)=index.finish();
+        let (_,blanket,unknown)=coverage(&columns)?;
+        assert_eq!(count,3);
+        assert!(!complete && !blanket);
+        assert!(unknown.contains("new") && unknown.contains("^orbit east"));
+        assert!(!unknown.contains("orbit"));
+        assert_eq!(columns["orbit"],[(1,25)]);
+        Ok(())
     }
 
     #[test]

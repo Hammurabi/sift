@@ -20,6 +20,9 @@ pub use rank::{Segment,search_segments};
 pub(crate) use rank::{Run,search_runs,routing_keys};
 pub(crate) use rank::{draft_identity,search_draft};
 
+#[path = "doc20.rs"]
+mod doc20;
+
 #[path = "draft_codec.rs"]
 mod draft_codec;
 pub(crate) use draft_codec::{encode_draft,encode_shards,merge_drafts,retained};
@@ -335,7 +338,7 @@ impl<'a> Input<'a> {
     }
     fn frame(&mut self)->Result<Vec<u8>> {
         let n=self.num(MAX_RAW)?;
-        let bytes=zstd::bulk::decompress(self.blob(MAX_FILE)?,n)?;
+        let bytes=doc20::inflate(self.blob(MAX_FILE)?,n)?;
         ensure!(bytes.len()==n,"atlas frame size mismatch");
         Ok(bytes)
     }
@@ -424,7 +427,9 @@ fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32,delta:bool)->Result<Vec<u8>
 fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
     let mut r=Input(raw);
     ensure!((1..=MAX_DOCS).contains(&n),"invalid atlas document count");
-    let delta=r.num(n)?==n;
+    let tag=r.num(n+1)?;
+    if tag==n+1 {return doc20::unpack(r,n);}
+    let delta=tag==n;
     if !delta {r=Input(raw);}
     let mut out=Vec::with_capacity(n);
     let mut seen=vec![false;n];

@@ -71,9 +71,28 @@ fn sql_peak(db:&Connection,dir:&Path)->Result<u64> {
     Ok(store::file_bytes(dir)?.saturating_add(checkpoint).saturating_add(wal).saturating_add(shm))
 }
 
-fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
+// The initial in-memory import holds the SQL write lock while writing
+// all files. If the process dies before commit, its empty manifest has
+// no durable reservation. Charge any remaining stages until cleanup.
+// Published stores need no directory scan on the admission path.
+fn atlas_charge(dir:&Path,active:u64,staged:u64)->Result<u64> {
+    if active!=0 || staged!=0 {return Ok(active.saturating_add(staged));}
+    let root=dir.join(ROOT);
+    if !root.try_exists()? {return Ok(0);}
+    ensure!(root.symlink_metadata()?.is_dir(),"invalid snapshot directory");
+    let mut total=0u64;
+    for entry in fs::read_dir(root)? {
+        let entry=entry?;
+        if !generation(&entry.file_name().to_string_lossy()) {continue;}
+        let file=entry.path().join("0000/atlas.sft");
+        if file.try_exists()? {total=total.saturating_add(file.symlink_metadata()?.len());}
+    }
+    Ok(total)
+}
+
+pub(crate) fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
     let sql=sql_peak(db,dir)?;
-    let atlas=atlas_feed::published_bytes(db)?.saturating_add(reserved(db)?);
+    let atlas=atlas_charge(dir,atlas_feed::published_bytes(db)?,reserved(db)?)?;
     Ok(size.saturating_sub(atlas).saturating_sub(sql))
 }
 
@@ -104,7 +123,7 @@ pub(crate) fn commit_room(db:&Connection,dir:&Path,unretired:u64)->Result<()> {
     let size=budget(db)?;
     let active=atlas_feed::published_bytes(db)?;
     if dynamic(db)? {
-        ensure!(sql_peak(db,dir)?.saturating_add(active).saturating_add(unretired)<=size,
+        ensure!(sql_peak(db,dir)?.saturating_add(atlas_charge(dir,active,unretired)?)<=size,
             "insufficient space for snapshot, unretired ranges and WAL checkpoint");
     } else {
         ensure!(store::file_bytes(dir)?.max(store::used(db)?).saturating_add(active)<=size/2,
@@ -121,6 +140,7 @@ fn reserve(writer:&mut Store,bytes:u64)->Result<()> {
     let tx=writer.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     ensure!(reserved(&tx)?==0,"draft workspace already reserved");
     let size=budget(&tx)?;
+    ensure!(size==writer.budget,"storage budget changed during draft compilation");
     if dynamic(&tx)? {
         ensure!(bytes<=dynamic_room(&tx,dir,size)?,"insufficient shared draft workspace");
     } else {
@@ -244,7 +264,9 @@ fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range
             if end>start && n+rows>limit {break;}
             // Avoid rewriting an otherwise clean base range merely to
             // absorb a tiny recrawl. A dirty range is being rebuilt anyway.
-            if rolling && retired==0 && n>limit/2 && rows<n/4 {break;}
+            // An explicit compaction may still fill a shard exactly.
+            if rolling && retired==0 && n>limit/2 && rows<n/4
+                && (tail || n+rows<limit) {break;}
             retired+=ids.len()-live;
             n+=rows;
             end+=1;
@@ -558,6 +580,102 @@ mod rolling_tests {
             next+=n as i64;
             (format!("shard-{i}"),(first..next).collect())
         }).collect()
+    }
+
+    fn snapshot_store(dir:&Path)->Result<Store> {
+        let s=Store::open(dir,Some(16<<20))?;
+        atlas_feed::initialize(&s.db,true,true)?;
+        drop(s);
+        Store::publisher(dir)
+    }
+
+    #[test]
+    fn shared_budget_lends_space_without_double_spending_a_swap()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let mut s=snapshot_store(temp.path())?;
+        let db=&s.db;
+        assert!(dynamic(db)?);
+        assert_eq!(store::pragma(db,"cache_spill")?,0);
+        // A 10 MiB snapshot fits a 16 MiB operating budget even though
+        // it cannot fit a fixed half-slot.
+        bootstrap_room(db,&s.dir,s.budget,10<<20)?;
+        db.execute("UPDATE atlas_clock SET bytes=10485760",[])?;
+        assert_eq!(slots(db)?.1,6<<20);
+        assert!(reserve(&mut s,6<<20).is_err());
+        assert_eq!(reserved(&s.db)?,0);
+        reserve(&mut s,2<<20)?;
+        assert_eq!(reserved(&s.db)?,2<<20);
+        assert!(reserve(&mut s,1).is_err());
+        assert!(Store::open(&s.dir,Some(20<<20)).is_err());
+        // New manifest plus old generations must both be charged even
+        // if the replacement alone is much smaller than the original.
+        {
+            let tx=s.db.unchecked_transaction()?;
+            tx.execute("UPDATE atlas_clock SET bytes=6291456",[])?;
+            assert!(commit_room(&tx,&s.dir,10<<20).is_err());
+        }
+        assert_eq!(atlas_feed::published_bytes(&s.db)?,10<<20);
+        let root=s.dir.join(ROOT);
+        fs::create_dir_all(&root)?;
+        cleanup(&s.db,&root)?;
+        assert_eq!(reserved(&s.db)?,0);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_checkpoint_and_dirty_pages_can_block_commit()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let s=snapshot_store(temp.path())?;
+        s.db.execute_batch("PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE pressure(v BLOB);
+            INSERT INTO pressure VALUES(zeroblob(1048576));")?;
+        let before=store::file_bytes(&s.dir)?;
+        assert!(sql_peak(&s.db,&s.dir)? > before+(1<<20));
+        {
+            let tx=s.db.unchecked_transaction()?;
+            tx.execute("INSERT INTO pressure VALUES(zeroblob(7340032))",[])?;
+            assert!(commit_room(&tx,&s.dir,0).is_err());
+        }
+        assert_eq!(s.db.query_row("SELECT count(*) FROM pressure",[],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(store::file_bytes(&s.dir)?,before);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_first_import_remains_charged_until_cleanup()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let s=snapshot_store(temp.path())?;
+        let root=s.dir.join(ROOT);
+        let stage=root.join("gen-12345678901234567890123456789012");
+        fs::create_dir_all(stage.join("0000"))?;
+        File::create_new(stage.join(".sift-stage"))?;
+        File::create_new(stage.join("0000/atlas.sft"))?.set_len(10<<20)?;
+        assert!(bootstrap_room(&s.db,&s.dir,s.budget,6<<20).is_err());
+        cleanup(&s.db,&root)?;
+        bootstrap_room(&s.db,&s.dir,s.budget,10<<20)?;
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_its_split_after_reopen()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let s=snapshot_store(temp.path())?;
+        s.db.execute_batch("DROP VIEW draft_budget20")?;
+        drop(s);
+        let s=Store::publisher(temp.path())?;
+        assert_eq!(slots(&s.db)?,(8<<20,8<<20,false));
+        assert!(bootstrap_room(&s.db,&s.dir,s.budget,10<<20).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_edit_only_rewrites_a_dirty_range() {
+        let sizes=[4200,4190,4230,4100,4235,1];
+        let files=runs(&sizes);
+        assert_eq!(group(&files,&BTreeSet::from([9i64]),false,true),0..1);
+        assert_eq!(group(&files,&BTreeSet::new(),false,true),0..0);
+        let files=runs(&[3000,3000,3000,1]);
+        assert_eq!(group(&files,&BTreeSet::from([7351i64]),false,true),2..4);
     }
 
     #[test]

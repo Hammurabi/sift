@@ -75,6 +75,10 @@ jobs:
             ~/.cargo/registry
             target/release
             target/sift-previous
+      - name: Check archive integrity and sampling offline
+        run: |
+          python3 -I benchmarks/test_unseen20.py
+          python3 -I benchmarks/test_peaks19.py
       - name: Compare both 106-query result hashes with Atlas Passages on the pinned WET pages
         run: |
           target/sift-previous --version

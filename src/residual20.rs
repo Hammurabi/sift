@@ -244,7 +244,7 @@ pub(super) fn pack(
     let mut weights:[Vec<u8>;3]=Default::default();
     let mut streams:[Vec<u8>;6]=Default::default();
     let mut modes=BTreeMap::<u8,usize>::new();
-    let mut prior=Columns::new();
+    let mut rows=Rows::new();
     let mut last="";
     let mut total=0usize;
     let mut work=MAX_ROWS;
@@ -259,7 +259,7 @@ pub(super) fn pack(
             && original.iter().all(|&(i,w)|(i as usize)<n && w!=0)
             && original.windows(2).all(|p|p[0].0<p[1].0),"invalid residual posting");
         total+=original.len();
-        let mut rows=original.clone();
+        rows.clone_from(original);
         transport(&mut rows,inverse);
         let same=key.bytes().zip(last.bytes()).take_while(|(a,b)|a==b).count();
         put(&mut streams[0],same);
@@ -280,8 +280,12 @@ pub(super) fn pack(
                 for &(_,v) in &changes {put(&mut weights[1],v as usize);}
             }
         } else if key.starts_with('^') && work>=n {
-            let common=support(key,&prior,&mut work)?;
+            // Intersections commute with the permutation. Reuse the
+            // source index instead of retaining a second mapped index.
+            let mut common=support(key,columns,&mut work)?;
             if common.len()>=rows.len() && common.len()<n {
+                for id in &mut common {*id=inverse[*id as usize] as u32;}
+                common.sort_unstable();
                 for &(d,w) in &rows {
                     let Ok(i)=common.binary_search(&d) else {break;};
                     adds.push((i as u32,w));
@@ -301,15 +305,15 @@ pub(super) fn pack(
         for &(_,v) in stored {put(&mut weights[lane],v as usize);}
         ensure!(ids.data.len()+streams.iter().map(Vec::len).sum::<usize>()
             +weights.iter().map(Vec::len).sum::<usize>()<=MAX_RAW,"split large residual plane");
-        if !key.starts_with([':', '^']) {prior.insert(name.clone(),rows);}
     }
-    drop(prior);
     drop(predictor);
     let mut raw=vec![0,0,0];
     put(&mut raw,columns.len());
     for bytes in streams {blob(&mut raw,&bytes);}
     let ids=ids.finish();
+    let id_bytes=ids.len();
     blob(&mut raw,&ids);
+    drop(ids);
     let at=raw.len();
     for stream in weights {
         let mut data=Vec::new();
@@ -318,7 +322,7 @@ pub(super) fn pack(
     }
     let bytes=frame(&raw,level.min(8))?;
     Ok((bytes,json!({"codec":"residual20","modes":modes,"postings":total,
-        "id_bytes":ids.len(),"weight_bytes":raw.len()-at,"raw_bytes":raw.len()})))
+        "id_bytes":id_bytes,"weight_bytes":raw.len()-at,"raw_bytes":raw.len()})))
 }
 
 fn read_rows(ids:&mut Reader<'_>,weights:&mut Weights<'_>,count:usize,n:usize)->Result<Rows> {

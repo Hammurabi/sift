@@ -35,6 +35,9 @@ def pinned(result):
 def combine(frozen, independent):
     checks = dict(frozen["checks"])
     checks["independent_complete"] = independent.get("complete") is True
+    checks["independent_count"] = independent.get("documents") == independent.get("selected") == 100_000
+    checks["same_binaries"] = all(frozen["versions"][k] == independent.get("versions", {}).get(k)
+                                   for k in ("full", "current"))
     checks["same_revision"] = bool(frozen["revision"]) and frozen["revision"] == independent.get("revision")
     checks["independent_passed"] = independent.get("merge_eligible") is True
     checks.update({"unseen_" + k: v for k, v in independent.get("checks", {}).items()})
