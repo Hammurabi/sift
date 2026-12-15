@@ -419,7 +419,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     let quote_bytes=evidence["payload_bytes"].as_u64().unwrap_or(0) as usize;
     let payload=budget-sink.remaining+quote_bytes;
     ensure!(payload<=budget,"exceeded supplement cap");
-    let tape_bytes:u64=tape.db.query_row("SELECT page_size*page_count FROM pragma_page_size(),pragma_page_count()",[],|r|r.get(0))?;
+    let tape_bytes:i64=tape.db.query_row("SELECT page_size*page_count FROM pragma_page_size(),pragma_page_count()",[],|r|r.get(0))?;
     Ok(json!({"documents":model.total,"universe":max,"tokens":tape.tokens,
         "vocabulary":vocabulary,"selected":words.len(),"terms":included,
         "postings":postings,"term_bytes":term_bytes,"phrases":phrases,"phrase_bytes":phrase_bytes,
@@ -432,7 +432,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
 // complete import, column validation, store integrity checks and WAL flush.
 struct Stage(PathBuf);
 impl Drop for Stage {
-    fn drop(&mut self) {let _=fs::remove_dir_all(&self.0);}
+    fn drop(&mut self) {if !self.0.as_os_str().is_empty() {let _=fs::remove_dir_all(&self.0);}}
 }
 
 pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
@@ -469,6 +469,8 @@ pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
     drop(store);
     ensure!(!dir.try_exists()?,"output appeared during compilation");
     fs::rename(&stage.0,dir)?;
-    std::mem::forget(stage);
+    // The staging path no longer exists after successful publication.
+    let mut stage=stage;
+    stage.0.clear();
     Ok(report)
 }

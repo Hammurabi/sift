@@ -76,7 +76,7 @@ pub(crate) fn select_for(db: &Connection, words: &mut Vec<(String,u64)>, limit: 
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         if let Some(key) = prior(row.get_ref(0)?.as_str()?) {
-            *hints.entry(key).or_default() += row.get::<_,u64>(1)?;
+            *hints.entry(key).or_default() += u64::try_from(row.get::<_,i64>(1)?)?;
         }
     }
     if hints.is_empty() { select(words,limit); }
@@ -308,6 +308,13 @@ fn alternatives(db:&Connection,word:&str,aliases:&Aliases)->Result<Vec<String>> 
     }
     if output.len()==ALTERNATIVES ||
        !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_champions'")?.exists([])? {
+        return Ok(output);
+    }
+    // A hit on an ordinary ASCII term suppresses spelling corrections.
+    // Avoid a full vocabulary scan when there is no alias or fold to seek.
+    if word.is_ascii() && key==original && word.bytes().all(|b|b.is_ascii_alphabetic()) &&
+       db.prepare_cached("SELECT 1 FROM packed_champions c JOIN sift_mutation m
+            ON m.id=1 AND m.visible=c.generation WHERE c.term=?")?.exists([&original])? {
         return Ok(output);
     }
     let script=family(&key);
