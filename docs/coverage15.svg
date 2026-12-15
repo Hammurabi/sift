@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1090" height="636" viewBox="0 0 1090 636" role="img" aria-labelledby="title description">
+<title id="title">SIFT 0.15 storage and URL overlap</title><desc id="description">Live bytes per page, URL overlap on the original ten, the additional 68 and the original ten under strict evidence.</desc>
+<rect width="1090" height="636" rx="20" fill="#0c192c"/><g font-family="DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="31" y="43" font-size="27" fill="#f0f6ff" font-weight="700" text-anchor="start">How much of the full ranking fits on disk?</text>
+<text x="32" y="75" font-size="17" fill="#b5cbe4" font-weight="500" text-anchor="start">20,955 pages   ·   Each shared top-ten URL counts once per query, regardless of its position.</text>
+<text x="31" y="118" font-size="16" fill="#b5cbe4" font-weight="650" text-anchor="start">Configuration</text>
+<text x="227" y="118" font-size="16" fill="#90bfff" font-weight="650" text-anchor="start">Live B/page</text>
+<text x="419" y="118" font-size="16" fill="#5be0c6" font-weight="650" text-anchor="start">Original / 100</text>
+<text x="626" y="118" font-size="16" fill="#c8b7ff" font-weight="650" text-anchor="start">Extra / 665</text>
+<text x="850" y="118" font-size="16" fill="#ffcc84" font-weight="650" text-anchor="start">Strict / 81</text>
+<rect x="31" y="132" width="1028" height="1" rx="0" fill="#425676"/>
+<text x="31" y="165" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">Impact 512</text>
+<text x="227" y="165" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">715.6</text>
+<rect x="419" y="151" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="151" width="52" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="165" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">41</text>
+<rect x="626" y="151" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="151" width="58" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="165" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">278</text>
+<rect x="850" y="151" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="151" width="48" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="165" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="31" y="214" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.14 Wide</text>
+<text x="227" y="214" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1227.9</text>
+<rect x="419" y="200" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="200" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="214" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="200" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="200" width="128" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="214" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">619</text>
+<rect x="850" y="200" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="200" width="144" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="214" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<text x="31" y="263" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Micro</text>
+<text x="227" y="263" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">826.2</text>
+<rect x="419" y="249" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="249" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="263" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="249" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="249" width="122" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="263" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">587</text>
+<rect x="850" y="249" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="249" width="84" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="263" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">46</text>
+<text x="31" y="312" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Lean</text>
+<text x="227" y="312" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1004.5</text>
+<rect x="419" y="298" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="298" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="312" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="298" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="298" width="131" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="312" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">629</text>
+<rect x="850" y="298" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="298" width="132" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="312" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">72</text>
+<rect x="17" y="331" width="1054" height="46" rx="6" fill="#1b3450"/>
+<text x="31" y="361" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Standard</text>
+<text x="227" y="361" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1133.7</text>
+<rect x="419" y="347" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="347" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="361" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="347" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="347" width="131" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="361" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">629</text>
+<rect x="850" y="347" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="347" width="144" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="361" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<text x="31" y="410" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Wide</text>
+<text x="227" y="410" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1390.5</text>
+<rect x="419" y="396" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="396" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="410" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="396" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="396" width="131" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="410" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">631</text>
+<rect x="850" y="396" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="396" width="144" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="410" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<text x="31" y="459" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Deep</text>
+<text x="227" y="459" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1558.1</text>
+<rect x="419" y="445" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="445" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="459" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="445" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="445" width="135" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="459" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">650</text>
+<rect x="850" y="445" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="445" width="143" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="459" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">78</text>
+<text x="31" y="508" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Layered</text>
+<text x="227" y="508" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1738.5</text>
+<rect x="419" y="494" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="494" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="508" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="494" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="494" width="138" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="508" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">665</text>
+<rect x="850" y="494" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="494" width="148" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="508" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">81</text>
+<text x="31" y="557" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">Full positional</text>
+<text x="227" y="557" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">4028.6</text>
+<rect x="419" y="543" width="128" height="14" rx="4" fill="#2d425d"/>
+<rect x="419" y="543" width="128" height="14" rx="4" fill="#5be0c6"/>
+<text x="560" y="557" font-size="18" fill="#5be0c6" font-weight="700" text-anchor="start">100</text>
+<rect x="626" y="543" width="138" height="14" rx="4" fill="#2d425d"/>
+<rect x="626" y="543" width="138" height="14" rx="4" fill="#c8b7ff"/>
+<text x="777" y="557" font-size="18" fill="#c8b7ff" font-weight="700" text-anchor="start">665</text>
+<rect x="850" y="543" width="148" height="14" rx="4" fill="#2d425d"/>
+<rect x="850" y="543" width="148" height="14" rx="4" fill="#ffcc84"/>
+<text x="1011" y="557" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">81</text>
+<text x="31" y="614" font-size="15" fill="#b5cbe4" font-weight="500" text-anchor="start">Strict counts shared URLs with verified body evidence. Human relevance is evaluated separately on SciFact.</text>
+</g></svg>

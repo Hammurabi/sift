@@ -4,14 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.13-tensor"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.14.0--dev-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.15.0--dev-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release14.md">What changed in 0.14</a> ·
+  <a href="docs/release15.md">What changed in 0.15</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -23,18 +23,24 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
-[**0.14 development results**](docs/release14.md) · [Raw measurements](docs/measurements-0.14.json) · [Build a compact store](docs/release14.md#build-and-use-the-supplement) · [Reversible snapshots](docs/release13.md#build-a-reversible-snapshot) · [0.13 benchmarks](docs/release13.md)
+[**0.15 development results**](docs/release15.md) · [Raw measurements](docs/measurements-0.15.json) · [Compile a collection](docs/release15.md#compile-once-from-the-source) · [Reversible snapshots](docs/release15.md#reversible-snapshots) · [0.14](docs/release14.md) · [0.13](docs/release13.md)
 
-On 20,955 web pages, the optional compiler reproduced **all 100 reference URLs in the same order** for the ten original queries. The compact store used **1,158.33 live bytes/page** versus 4,028.56 for the full positional index. Strict evidence overlap improved from [26/81 in 0.13](docs/release13.md) to **79/81**. The compiler needs a matching full index during the build.
+**The compact compiler now reads the source once and builds without a full reference index.** On 20,955 web pages, Standard used **1,133.71 live bytes per page** and reproduced all ten original top-ten lists and all 28 additional Boolean lists in order. It shared 629/665 URLs on 68 further queries and 79/81 when the original ten required body evidence. Those numbers measure agreement with the full positional index.
 
-The **Wide** configuration costs 1,227.92 bytes/page. It also matched all 28 additional Boolean lists in order, and shared **619/665** reference URLs on a separate set of 68 queries. The largest remaining gap was multilingual search. These scores measure agreement with SIFT's full index. The archive has no human relevance labels.
+**Micro** matched all 100 original URLs at **826.24 bytes per page** with 46/81 strict matches. **Layered** reproduced all **106 ordinary result lists in order**, including the multilingual set, and all **81/81** original strict hits. It cost **1,738.48 bytes per page**, 56.8% less than the full positional index. The broader strict test reached 590/606. For a complete reversible copy, the new snapshot format used **2,169.45 bytes per page**, 23.1% less than 0.14. All 20,955 bodies passed verification.
+
+On **300 judged SciFact claims**, a word-focused configuration matched the full index's clean nDCG@10 of **0.6724** at **859.82 versus 1,654.84 live bytes per paper**. Its p95 CLI latency was 32.51 ms versus 7.69 ms. That configuration omits supplemental quotations, phrase columns and field columns. [Retrieval protocol and results](docs/release15.md#relevance-on-scifact)
 
 <details>
-<summary>Compare storage, ordinary results and strict evidence</summary>
+<summary>Compare web storage, URL overlap and judged retrieval</summary>
 
-![SIFT 0.14 whole-page overlap and storage](docs/coverage14.svg)
+![Whole-page storage and URL overlap](docs/coverage15.svg)
+
+![Judged retrieval on SciFact](docs/scifact15.svg)
 
 </details>
+
+[Spelling and aliases](docs/language15.md) · [Incremental shards](docs/shards15.md) · [Budget tuning](docs/tune15.md) · [Vector experiments](docs/semantic15.md) · [64-byte codes on real questions](docs/dimensions15.md) · [Integer factorization](docs/factor15.md)
 
 [**0.12 benchmarks**](#search-performance) · 5,520 warm top-ten searches/s on one logical CPU · 41.6% smaller passage stores with full postings and shorter excerpts · [All eleven changes](docs/release12.md)
 
@@ -82,7 +88,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13 or 0.14 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13, 0.14 or 0.15 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 

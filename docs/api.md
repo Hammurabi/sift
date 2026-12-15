@@ -199,6 +199,10 @@ Strict queries with exclusions skip sparse discovery pages by default. With the 
 
 `evidence_only=true` retains only results with `spans_cover_query=true`. A publisher description cannot qualify as a quotation. A compact record requires a separately retained, verified body passage to qualify. Title-only and URL-only matches can also disappear. The filter works inside the retrieval window and may require inspecting many candidates. `candidates` still counts retrieved candidates before this filter. Use `has_more` to page through the verified subset. Quote each span separately, retain its URL and timestamp, and check that the text supports your claim.
 
+A [streaming build](release15.md#compile-once-from-the-source) uses the same server settings. A `reference_passage` can come directly from the bounded source display captured during compilation. Offsets refer to that normalized display. For an OR with exclusions inside a branch, a hit can qualify through a different branch. The verifier withholds quotations for that exclusion branch unless the exclusion is mandatory. This can omit valid evidence.
+
+With `SIFT_CHAMPIONS=1` and `SIFT_EXPAND=1`, lexical searches can also use [word alternatives](language15.md). This applies to single positive words and flat disjunctions. Strict evidence searches, quoted phrases, prefixes, filters, exclusions, field searches and the separate Arabic search mode bypass expansion. A standard evidence response may support an alternative spelling. Request strict evidence when literal support is required.
+
 ### Overlapping sources
 
 With `explore=true`, hits sharing substantial ordered word sequences can carry the same positive integer `source_group`. The identifier applies only to the current Explore window of up to 30 results. Ungrouped hits omit the field. A shared label suggests possible repeated reporting. An absent label does not establish independence. The grouping cannot establish who published first.

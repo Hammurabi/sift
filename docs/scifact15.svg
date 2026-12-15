@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1090" height="470" viewBox="0 0 1090 470" role="img" aria-labelledby="title description">
+<title id="title">SIFT on SciFact</title><desc id="description">Comparison of mean nDCG at ten on 300 claims prepared as lexical queries with and without a single synthetic misspelling.</desc>
+<rect width="1090" height="470" rx="20" fill="#0c192c"/><g font-family="DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="31" y="43" font-size="27" fill="#f0f6ff" font-weight="700" text-anchor="start">Can a compact index retrieve the right paper?</text>
+<text x="32" y="75" font-size="17" fill="#b5cbe4" font-weight="500" text-anchor="start">SciFact   ·   5,183 papers   ·   300 judged claims   ·   Higher nDCG@10 is better. Bars run from 0 to 1.</text>
+<text x="31" y="118" font-size="16" fill="#b5cbe4" font-weight="650" text-anchor="start">Configuration</text>
+<text x="238" y="118" font-size="16" fill="#90bfff" font-weight="650" text-anchor="start">Live B/doc</text>
+<text x="414" y="118" font-size="16" fill="#5be0c6" font-weight="650" text-anchor="start">Clean query</text>
+<text x="752" y="118" font-size="16" fill="#ffcc84" font-weight="650" text-anchor="start">One spelling error</text>
+<rect x="31" y="132" width="1028" height="1" rx="0" fill="#425676"/>
+<text x="31" y="165" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">Full positional</text>
+<text x="238" y="165" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1654.8</text>
+<rect x="414" y="151" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="151" width="147" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="165" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.6724</text>
+<rect x="752" y="151" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="151" width="136" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="165" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.6349</text>
+<text x="31" y="211" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.14 Wide</text>
+<text x="238" y="211" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1430.4</text>
+<rect x="414" y="197" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="197" width="132" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="211" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.6060</text>
+<rect x="752" y="197" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="197" width="113" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="211" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.5273</text>
+<text x="31" y="257" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Standard</text>
+<text x="238" y="257" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1262.1</text>
+<rect x="414" y="243" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="243" width="138" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="257" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.6308</text>
+<rect x="752" y="243" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="243" width="128" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="257" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.5988</text>
+<text x="31" y="303" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">With expansion</text>
+<text x="238" y="303" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">1262.1</text>
+<rect x="414" y="289" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="289" width="138" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="303" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.6329</text>
+<rect x="752" y="289" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="289" width="134" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="303" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.6249</text>
+<text x="31" y="349" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">0.15 Tail</text>
+<text x="238" y="349" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">859.8</text>
+<rect x="414" y="335" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="335" width="147" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="349" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.6724</text>
+<rect x="752" y="335" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="335" width="135" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="349" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.6317</text>
+<text x="31" y="395" font-size="18" fill="#f1f6fc" font-weight="620" text-anchor="start">Impact 256</text>
+<text x="238" y="395" font-size="18" fill="#90bfff" font-weight="650" text-anchor="start">539.0</text>
+<rect x="414" y="381" width="218" height="14" rx="4" fill="#2d425d"/>
+<rect x="414" y="381" width="111" height="14" rx="4" fill="#5be0c6"/>
+<text x="645" y="395" font-size="17" fill="#5be0c6" font-weight="700" text-anchor="start">0.5072</text>
+<rect x="752" y="381" width="214" height="14" rx="4" fill="#2d425d"/>
+<rect x="752" y="381" width="100" height="14" rx="4" fill="#ffcc84"/>
+<text x="979" y="395" font-size="17" fill="#ffcc84" font-weight="700" text-anchor="start">0.4669</text>
+<text x="31" y="444" font-size="15" fill="#b5cbe4" font-weight="500" text-anchor="start">Expansion uses the Standard store. Tail spends its supplement on individual words and omits quotation windows.</text>
+</g></svg>
