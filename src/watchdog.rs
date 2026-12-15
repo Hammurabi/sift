@@ -51,7 +51,7 @@ impl Watchdog {
     }
 
     pub(super) fn poll(&mut self, store: &Store) {
-        let low = self.reserve != 0 && store::file_bytes(&store.dir)
+        let low = self.reserve != 0 && store::occupied(&store.db, &store.dir)
             .map_or(true, |bytes| store.budget.saturating_sub(bytes) < self.reserve);
         let stamp = now();
         let age = stamp.saturating_sub(self.report["checked_at"].as_i64().unwrap_or(0));

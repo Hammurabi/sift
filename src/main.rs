@@ -21,7 +21,7 @@ struct Cli {
     /// Required. All engine state is stored in this directory.
     #[arg(long, global = true, value_name = "PATH")]
     dir: Option<PathBuf>,
-    /// Persist the operating budget. Default 1 TB, maximum 2 TB (decimal).
+    /// Persist the operating budget (default 1 TB). Accepts e.g. 3TB or 4TiB.
     #[arg(long, visible_alias = "max-storage", global = true, value_parser=runtime::storage_bytes)]
     budget_bytes: Option<u64>,
     /// Soft compressed title + body target for newly ingested auto-tier pages.
@@ -40,9 +40,15 @@ struct Cli {
     /// Store selected positions on new automatic-tier pages. Reduces phrase recall.
     #[arg(long, global = true)]
     discovery: bool,
-    /// Keep term frequencies and longer passages for automatic-tier pages.
+    /// Continuously publish Atlas Balanced snapshots and serve live searches between refreshes.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
+    /// Time between automatic Atlas refreshes, e.g. 30s, 5m or 1h.
+    #[arg(long, global=true, default_value="1h", value_parser=sift::live::duration)]
+    snapshot_interval: u64,
+    /// Deadline per changed range. Bare numbers are seconds.
+    #[arg(long, global=true, default_value="2m", value_parser=sift::live::duration)]
+    snapshot_timeout: u64,
     /// Select lexical evidence and display passages independently for automatic tiers.
     #[arg(long, global = true, conflicts_with_all = ["discovery", "balanced"])]
     impact: bool,
@@ -72,6 +78,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    #[command(hide=true)]
+    SnapshotWorker { bucket: i64, stage: PathBuf, allowance: u64 },
     /// Build, check or search an independent compiled lexical snapshot.
     Atlas {
         #[command(subcommand)]
@@ -227,6 +235,9 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
             ..Default::default()
         })
         .collect();
+    let reader = if ids { None } else { sift::live::Reader::open(store)? };
+    let mut warm_ids = Vec::new();
+    let mut atlas_queries = 0usize;
     let mut first_ids = Vec::new();
     if ids {
         for i in 0..10_000 {
@@ -235,7 +246,11 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
             std::hint::black_box(hits);
         }
     } else {
-        for opts in &qs { query::search(&store.db, opts)?; }
+        for opts in &qs {
+            let result = sift::live::search(&store.db, reader.as_ref(), opts)?;
+            warm_ids.push(result["results"].as_array().context("missing bench results")?
+                .iter().map(|hit|hit["id"].as_i64().context("missing ID")).collect::<Result<Vec<_>>>()?);
+        }
     }
     query::reset_bound_stats();
     let mut samples = Vec::with_capacity(iterations as usize);
@@ -247,7 +262,8 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
             let result = query::retrieval_ids(&store.db, &queries[i % queries.len()], 10)?;
             hits += std::hint::black_box(&result).len();
         } else {
-            let result = query::search(&store.db, &qs[i % qs.len()])?;
+            let result = sift::live::search(&store.db, reader.as_ref(), &qs[i % qs.len()])?;
+            atlas_queries += usize::from(result["engine"]=="atlas-balanced");
             hits += result["results"].as_array().map_or(0, Vec::len);
         }
         samples.push(t.elapsed().as_secs_f64() * 1_000_000.);
@@ -257,7 +273,7 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
     let percentile = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
     Ok(
         json!({"mode":if ids {"BM25 top 10 IDs"} else {"warm lexical, one client, top 10"},
-        "iterations":iterations,"first_ids":first_ids,"warmup":if ids {10_000} else {qs.len()},
+        "iterations":iterations,"first_ids":first_ids,"warm_ids":warm_ids,"atlas_queries":atlas_queries,"warmup":if ids {10_000} else {qs.len()},
         "queries":queries,"results_returned":hits,"queries_per_second":iterations as f64/elapsed,
         "p50_us":percentile(50),"p95_us":percentile(95),"p99_us":percentile(99),
         "bounds":query::bound_stats(), "store":store.stats()?}),
@@ -307,9 +323,20 @@ fn run() -> Result<Value> {
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
+    if let Some(Action::SnapshotWorker {bucket,stage,allowance}) = &args.action {
+        return sift::live::worker(&dir,*bucket,stage,*allowance);
+    }
+    if args.balanced && !args.auto.emergency_read_only && matches!(&args.action, None |
+            Some(Action::Init { .. } | Action::Import(_) | Action::Crawl(_) | Action::Seed(_))) {
+        sift::atlas_feed::request(&dir)?;
+    }
     let Some(action) = args.action else {
-        return runtime::run(&dir, args.budget_bytes, args.auto);
+        return runtime::run_scheduled(&dir, args.budget_bytes, args.auto, args.snapshot_interval, args.snapshot_timeout);
     };
+    if matches!(&action,Action::Atlas{command:sift::atlas16::Command::Refresh}) {
+        ensure!(args.budget_bytes.is_none(), "set --max-storage with init or at startup");
+        return sift::live::refresh(&dir,args.snapshot_timeout,&std::sync::atomic::AtomicBool::new(false));
+    }
     if let Action::Atlas { command } = &action {
         ensure!(args.budget_bytes.is_none() && !args.discovery && !args.balanced && !args.impact
             && args.display_budget_bytes.is_none() && !args.token_compression,
@@ -352,7 +379,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
-        Action::Compile(_) | Action::Atlas { .. } | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
+        Action::SnapshotWorker {..} | Action::Compile(_) | Action::Atlas { .. } | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
         Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;
@@ -382,8 +409,9 @@ fn run() -> Result<Value> {
             let vector = vector
                 .map(|input| serde_json::from_str(&input))
                 .transpose()?;
-            query::search(
-                &store.db,
+            let reader=sift::live::Reader::open(&store)?;
+            sift::live::search(
+                &store.db, reader.as_ref(),
                 &Search {
                     q,
                     limit,

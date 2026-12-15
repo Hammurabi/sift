@@ -59,6 +59,8 @@ fn plan() -> &'static Plan {
     PLAN.get_or_init(|| Plan::new(512, 4, 4, 8))
 }
 
+pub(crate) fn atlas_bytes() -> usize { plan().share(40,1) }
+
 pub(crate) fn page_kib() -> usize {
     plan().share(30, plan().connections).div_ceil(1024).clamp(16, 1_048_576)
 }

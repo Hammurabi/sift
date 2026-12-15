@@ -96,6 +96,7 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
         "/api/stats" => {
             let mut stats = store.stats()?;
             stats["query_cache"] = cache.stats();
+            if let Some(reader)=&cache.atlas { stats["atlas_reader"]=reader.status(); }
             stats["site_seeds"] = crate::seeds::stats(&store.db)?;
             stats
         }
@@ -365,7 +366,9 @@ pub fn listen_with_access(
         eprintln!("LAN search uses plain HTTP. Use a trusted network only.");
     }
     let metrics = Metrics::new(access.query_cache_mib.min(crate::memory::http_mib()));
-    let cache = Arc::new(Cache::new(metrics));
+    let mut cache = Cache::new(metrics);
+    cache.atlas = crate::live::Reader::follow(&readers[0])?;
+    let cache = Arc::new(cache);
     let mut joins = Vec::new();
     for store in readers {
         let server = server.clone();

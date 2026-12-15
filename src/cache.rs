@@ -125,6 +125,7 @@ impl Entries {
 }
 
 pub(crate) struct Cache {
+    pub(crate) atlas: Option<crate::live::Reader>,
     metrics: Arc<Metrics>,
     entries: Mutex<Entries>,
     running: Mutex<HashMap<Key, Weak<Mutex<()>>>>,
@@ -133,6 +134,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub(crate) fn new(metrics: Arc<Metrics>) -> Self {
         Self {
+            atlas: None,
             entries: Mutex::new(Entries::new(metrics.clone())),
             running: Mutex::new(HashMap::new()),
             metrics,
@@ -145,6 +147,13 @@ impl Cache {
 
     pub(crate) fn search(&self, db: &Connection, options: &Search, bypass: bool) -> Result<String> {
         let start = Instant::now();
+        if let Some(reader)=&self.atlas {
+            if let Some(mut page)=reader.lookup(db,options)? {
+                self.metrics.bypasses.fetch_add(1,Relaxed);
+                page["cached"]=json!(false);
+                return Ok(page.to_string());
+            }
+        }
         let eligible = self.metrics.limit > 0 && !bypass && db.is_autocommit()
             && options.limit <= 30 && options.vector.is_none()
             && (options.lexical || (std::env::var_os("SIFT_EMBED_URL").is_none()

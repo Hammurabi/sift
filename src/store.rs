@@ -17,7 +17,13 @@ pub mod density;
 const DB: &str = "sift.sqlite3";
 const DEFAULT_BUDGET: u64 = 1_000_000_000_000;
 const MIN_BUDGET: u64 = 16 * 1024 * 1024;
-const MAX_BUDGET: u64 = 2_000_000_000_000;
+// The live SQLite file receives 70% of the operating budget. Its largest
+// possible page number is 2^32-2. Derive the bound from that file format
+// rather than choosing an arbitrary server size. It also keeps all existing
+// percentage arithmetic and SQLite's signed size counters in range.
+const SQLITE_PAGES: u64 = u32::MAX as u64 - 1;
+const SQLITE_MAX_PAGE_SIZE: u64 = 65_536;
+const MAX_BUDGET: u64 = SQLITE_PAGES * SQLITE_MAX_PAGE_SIZE * 10 / 7;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const SCHEMA: &str = include_str!("schema.sql");
 const MAX_VICTIMS: usize = 8;
@@ -196,15 +202,19 @@ pub(crate) fn used(db: &Connection) -> Result<u64> {
 }
 
 pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
-    let mut bytes = 0;
+    let mut bytes = 0u64;
     for suffix in ["", "-wal", "-shm", "-journal"] {
         match dir.join(format!("{DB}{suffix}")).metadata() {
-            Ok(m) => bytes += m.len(),
+            Ok(m) => bytes = bytes.saturating_add(m.len()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
     }
     Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?))
+}
+
+pub(crate) fn occupied(db: &Connection, dir: &Path) -> Result<u64> {
+    Ok(file_bytes(dir)?.saturating_add(crate::atlas_feed::published_bytes(db)?))
 }
 
 fn db_path(dir: &Path) -> Result<PathBuf> {
@@ -278,13 +288,14 @@ impl Store {
     }
 
     fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
+        let feed_requested = crate::atlas_feed::requested(dir);
         ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
                 "use a separate directory for mutable stores");
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
         if let Some(n) = budget {
             ensure!(
                 (MIN_BUDGET..=MAX_BUDGET).contains(&n),
-                "budget must be between {MIN_BUDGET} and {MAX_BUDGET} bytes"
+                "budget must be between {MIN_BUDGET} and {MAX_BUDGET} bytes for one SQLite store"
             );
         }
         std::fs::create_dir_all(dir)?;
@@ -303,6 +314,19 @@ impl Store {
             "unrecognized database in data directory"
         );
         if tables == 0 {
+            // Page size cannot be changed in WAL mode. Leave the normal
+            // 4 KiB layout alone (including at 3 TB), growing it only for
+            // a new store that would otherwise exhaust page numbers.
+            if let Some(size) = budget {
+                let current = pragma(&db, "page_size")?;
+                let mut page_size = current;
+                while size * 70 / 100 / page_size > SQLITE_PAGES {
+                    page_size *= 2;
+                }
+                if page_size > current {
+                    db.pragma_update(None, "page_size", page_size)?;
+                }
+            }
             db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
@@ -336,6 +360,7 @@ impl Store {
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
         tx.execute_batch(include_str!("epoch.sql"))?;
+        crate::atlas_feed::init(&tx, feed_requested)?;
         crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
@@ -357,12 +382,21 @@ impl Store {
         )?;
         tx.execute("INSERT OR IGNORE INTO removal_layout VALUES(1,?)",
             [i64::try_from((size / 131_072).min(4_194_304))?])?;
-        let pages = size * 70 / 100 / pragma(&tx, "page_size")?;
+        let page_size = pragma(&tx, "page_size")?;
+        let pages = size * 70 / 100 / page_size;
+        ensure!(pages <= SQLITE_PAGES,
+            "budget exceeds capacity at {page_size} bytes/page. Use a new directory for larger pages");
         ensure!(
             pragma(&tx, "page_count")? <= pages,
             "existing database exceeds requested live pool"
         );
+        // Confirm that SQLite accepted the limit before persisting a
+        // resize. An engine built with a lower ceiling can clamp it.
+        let applied: u64 = tx.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get(0))?;
+        ensure!(applied == pages, "SQLite only accepted {applied} of {pages} requested pages");
         if saved != Some(size) {
+            ensure!(crate::atlas_feed::published_bytes(&tx)? <= size / 5,
+                    "existing Atlas publications exceed 20% of requested budget");
             tx.execute(
                 "INSERT OR REPLACE INTO limits(id,bytes) VALUES (1,?)",
                 [i64::try_from(size)?],
@@ -370,9 +404,9 @@ impl Store {
         }
         tx.commit()?;
         let journal = (size / 50).min(64 * 1024 * 1024);
-        let checkpoint = (journal / pragma(&db, "page_size")?).max(16);
+        let checkpoint = (journal / page_size).max(16);
         db.execute_batch(&format!(
-            "PRAGMA max_page_count={pages}; PRAGMA journal_size_limit={journal};
+            "PRAGMA journal_size_limit={journal};
             PRAGMA wal_autocheckpoint={checkpoint};"
         ))?;
         Ok(Self {
@@ -395,7 +429,17 @@ impl Store {
         );
         db.execute_batch("PRAGMA query_only=ON")?;
         let budget = db.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))?.try_into()?;
+        ensure!((MIN_BUDGET..=MAX_BUDGET).contains(&budget), "invalid stored budget");
         Ok(Self { db, dir, budget, admission: Default::default(), tape: None })
+    }
+
+    /// Upper bound for an incremental build. The caller counts all files
+    /// under atlas-live (published, staging and unreferenced generations).
+    /// Leave room for the live database to grow, even on a fresh store.
+    pub fn atlas_available(&self, accounted: u64) -> Result<u64> {
+        let charged = accounted.max(crate::atlas_feed::published_bytes(&self.db)?);
+        let headroom = (self.budget * 9 / 10).saturating_sub(file_bytes(&self.dir)?);
+        Ok(headroom.min(self.budget / 5).saturating_sub(charged))
     }
 
     pub fn stats(&self) -> Result<Value> {
@@ -412,12 +456,15 @@ impl Store {
             },
         ).context("run init once to upgrade an older store")?;
         let live = used(&self.db)?;
+        let atlas_bytes = crate::atlas_feed::published_bytes(&self.db)?;
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
             "density":density::stats(&self.db, live, (full + passage + compact) as u64)?,
             "compact_urls":urls::enabled(&self.db)?,
+            "atlas_feed":crate::atlas_feed::enabled(&self.db)?,
             "memory":crate::memory::report(),
-            "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
+            "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?.saturating_add(atlas_bytes),
+            "atlas_published_bytes":atlas_bytes,
             "tiers":{"full":full, "passage":passage, "compact":compact},
             "vector_index":crate::vector::status(&self.db)?,
             "vectors":vectors, "budget_bytes":self.budget,
@@ -455,14 +502,14 @@ impl Store {
     /// Physical pressure includes WAL held open by readers. The admission
     /// threshold inside the main file is deliberately a separate decision.
     pub fn pressured(&self) -> Result<bool> {
-        Ok(file_bytes(&self.dir)? > self.budget * 9 / 10)
+        Ok(occupied(&self.db, &self.dir)? > self.budget * 9 / 10)
     }
 
     /// Try to recover space without deleting any documents. The caller must
     /// recheck pressure: a busy reader may have prevented WAL truncation.
     /// Returns physical bytes reclaimed, capped by the platform's usize.
     pub fn relieve_pressure(&mut self) -> Result<usize> {
-        let before = file_bytes(&self.dir)?;
+        let before = occupied(&self.db, &self.dir)?;
         if before > self.budget * 9 / 10 {
             self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
             if self.pressured()? {
@@ -476,7 +523,7 @@ impl Store {
                  PRAGMA wal_checkpoint(TRUNCATE);",
             )?;
         }
-        Ok(usize::try_from(before.saturating_sub(file_bytes(&self.dir)?))
+        Ok(usize::try_from(before.saturating_sub(occupied(&self.db, &self.dir)?))
             .unwrap_or(usize::MAX))
     }
 
@@ -577,12 +624,15 @@ impl Store {
             if continuous {
                 let current: i64 = tx.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
                 ensure!(current == self.budget as i64, "storage budget changed; reopen store");
-                ensure!(file_bytes(&self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
+                ensure!(occupied(&tx, &self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
             }
             let mut output = Vec::with_capacity(n);
             let mut input = 0u64;
             let mut samples = Vec::new();
             let mut display = crate::columns::Batch::for_docs(&docs);
+            // Recheck inside every writer transaction. Another process can
+            // enable the feed on an empty store while this handle is open.
+            let feed = crate::atlas_feed::enabled(&tx)?;
             if source == Source::Direct { begin_direct(&tx)?; }
             for d in docs {
                 if source != Source::Live && withdrawal(&tx, &d.url, Marker::Check)? {
@@ -593,7 +643,7 @@ impl Store {
                 let sample=crate::admission::Sample::new(&d.text);
                 let bytes = (d.url.len() + d.title.len() + d.text.len()) as u64;
                 let replay = self.tape.as_ref().map(|_| d.clone());
-                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy())?;
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy(),feed)?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let (Some(tape), Some(doc)) = (&mut self.tape, replay) {
@@ -687,6 +737,7 @@ impl Store {
         }
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
+        crate::atlas_feed::check(&tx)?;
         density::check(&tx)?;
         crate::vector::check(&tx)?;
         crate::ranking::check(&tx)?;
@@ -901,7 +952,7 @@ fn make_room(
 
 #[cfg(test)]
 fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
-    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None)
+    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None,crate::atlas_feed::enabled(db)?)
 }
 
 // A direct title can be longer than a derived title, so measure both
@@ -999,7 +1050,8 @@ fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()
 }
 
 fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
-                  display: &mut crate::columns::Batch, policy: Option<density::Policy>) -> Result<Outcome> {
+                  display: &mut crate::columns::Batch, policy: Option<density::Policy>,
+                  feed: bool) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -1018,6 +1070,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             if ts != d.timestamp {
                 db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
                     .execute(params![d.timestamp,id])?;
+                if feed { crate::atlas_feed::save(db, id, &crate::atlas_feed::encode(&d)?)?; }
             }
             return Ok(Outcome::Updated);
         }
@@ -1064,7 +1117,10 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         Some(terms) => (terms, host),
         None => (d.text.as_str(), d.url.as_str()),
     };
-    let size = fixed + packed.len() + body_terms.len() / 3;
+    // The full source is additional storage, including on sparse tiers.
+    let payload = feed.then(|| crate::atlas_feed::encode(&d)).transpose()?;
+    let size = fixed + packed.len() + body_terms.len() / 3
+        + payload.as_ref().map_or(0, Vec::len);
     let admission_quality=((d.quality+0.05)*novelty-0.05).max(0.0);
     if !make_room(db, old, size as u64, admission_quality, pool)? {
         return Ok(Outcome::Full);
@@ -1110,6 +1166,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             }
             db.prepare_cached("UPDATE docs SET lang=?,signature=? WHERE id=?")?
                 .execute(params![d.lang, &stamp[..], id])?;
+            if let Some(data) = &payload { crate::atlas_feed::save(db, id, data)?; }
             crate::ranking::record(db, id, &d)?;
             if !ranked {
                 // A legacy row acquired its first SEO score. Ordinary rank
@@ -1142,6 +1199,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     )?.execute(params![urls::key(db, &d.url, true)?,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
         digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..],class])?;
     let id = db.last_insert_rowid();
+    if let Some(data) = &payload { crate::atlas_feed::save(db, id, data)?; }
     display.add(db, id, (&d.title, stored_title), kept, packed, parsed.host_str().unwrap_or_default())?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
         .execute(params![id, d.title, body_terms, url_terms])?;
@@ -1159,6 +1217,35 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_terabyte_limits_are_persisted_without_preallocation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let budget = crate::runtime::storage_bytes("3TB").unwrap();
+        let store = Store::open(dir.path(), Some(budget))?;
+        let page_size = pragma(&store.db, "page_size")?;
+        assert_eq!(store.budget, 3_000_000_000_000);
+        assert_eq!(pragma(&store.db, "max_page_count")?, budget * 70 / 100 / page_size);
+        assert_eq!(store.atlas_available(0)?, budget / 5);
+        assert_eq!(store.atlas_available(u64::MAX)?, 0);
+        assert!(file_bytes(dir.path())? < MIN_BUDGET);
+        drop(store);
+        assert_eq!(Store::open(dir.path(), None)?.budget, budget);
+        assert!(Store::open(dir.path(), Some(u64::MAX)).is_err());
+        // Existing databases must never be silently resized past SQLite's
+        // real page capacity or rewritten to change page size.
+        let larger = 40_000_000_000_000;
+        if page_size <= 4096 {
+            assert!(Store::open(dir.path(), Some(larger)).is_err());
+            assert_eq!(Store::reader(dir.path())?.budget, budget);
+        }
+        let fresh = tempfile::tempdir()?;
+        let store = Store::open(fresh.path(), Some(larger))?;
+        let page_size = pragma(&store.db, "page_size")?;
+        assert!(page_size >= 8192);
+        assert_eq!(pragma(&store.db, "max_page_count")?, larger * 70 / 100 / page_size);
+        Ok(())
+    }
 
     fn page(label: &str, quality: f64) -> Document {
         Document {

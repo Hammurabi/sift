@@ -187,8 +187,15 @@ impl<'a> Sink<'a> {
         Ok(())
     }
 
+    // The live crawler accepts a 2 MiB body. Replaying a captured feed via
+    // compile must keep that whole body. Ordinary imports retain their limits.
+    fn compiling(&self) -> bool {
+        matches!(&self.destination, Destination::Index(store) if store.tape.is_some())
+    }
+
     fn push(&mut self, mut doc: Document) -> Result<()> {
-        if doc.text.len() > MAX_BODY {
+        let max_body = if self.compiling() { 2 * MIB } else { MAX_BODY };
+        if doc.text.len() > max_body {
             self.stats.oversized += 1;
             return Ok(());
         }
@@ -428,21 +435,22 @@ struct Row {
 }
 
 fn json_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
-    const MAX_ROW: u64 = 4 * MIB as u64;
+    // JSON escaping can require six ASCII bytes per original byte.
+    let max_row = if out.compiling() { 13 } else { 4 } * MIB as u64;
     let mut buf = Vec::new();
     while out.stats.stop.is_empty() {
         buf.clear();
-        let n = r.by_ref().take(MAX_ROW + 1).read_until(b'\n', &mut buf)?;
+        let n = r.by_ref().take(max_row + 1).read_until(b'\n', &mut buf)?;
         if n == 0 {
             break;
         }
-        if n as u64 > MAX_ROW {
+        if n as u64 > max_row {
             out.stats.records += 1;
             out.stats.oversized += 1;
             // Discard the rest of this single row in bounded chunks.
             while buf.last() != Some(&b'\n') {
                 buf.clear();
-                if r.by_ref().take(MAX_ROW).read_until(b'\n', &mut buf)? == 0 {
+                if r.by_ref().take(max_row).read_until(b'\n', &mut buf)? == 0 {
                     break;
                 }
             }

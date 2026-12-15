@@ -34,6 +34,8 @@ jobs:
         run: python -I tests/compile15.py ${{ matrix.binary }}
       - name: Exercise standalone lexical snapshots
         run: python -I tests/atlas16.py ${{ matrix.binary }}
+      - name: Verify live capture and incremental Atlas refresh
+        run: python -I tests/live17.py ${{ matrix.binary }}
       - name: Verify compressed retrieval against exhaustive scoring
         run: cargo test --locked --release --lib blocks15 -- --nocapture
       - name: Exercise adaptive vector codes

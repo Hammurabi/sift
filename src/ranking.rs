@@ -449,7 +449,7 @@ impl Graph {
             running(halt)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(dir) = &dir {
-                ensure!(crate::store::file_bytes(dir)? <= budget as u64 * 9 / 10,
+                ensure!(crate::store::occupied(&tx, dir)? <= budget as u64 * 9 / 10,
                     "storage pressure during graph refresh");
             }
             // Replacements, concurrent link edits and explicit score

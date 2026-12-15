@@ -14,6 +14,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[path = "atlas_rank.rs"]
+mod rank;
+pub use rank::{Segment,search_segments};
+
 type Rows = Vec<(u32,u32)>;
 type Columns = BTreeMap<String,Rows>;
 const MAGIC: &[u8] = b"SIFT-ATLAS\x02";
@@ -29,6 +33,8 @@ pub enum Profile { Complete, Balanced, Compact, Dense, Focus, Passages }
 
 #[derive(Subcommand,Debug)]
 pub enum Command {
+    /// Rebuild changed Balanced segments for the live store.
+    Refresh,
     /// Source must be a clean streaming compile with current score columns.
     Build {
         source: PathBuf,
@@ -661,6 +667,44 @@ fn build(dir:&Path,source:&Path,profile:Profile)->Result<Value> {
 }
 
 
+fn excerpt(d:&Doc, plan:&Plan, anchors:&[String], inspect:bool, strict:bool,
+           report:bool) -> (Option<evidence::Evidence>, String) {
+    let mut proof=None;
+    let mut snippet=String::new();
+    if inspect {
+        let digest=hex(&d.digest);
+        let range=passage::excerpt_range(&d.display,anchors);
+        if let Some(e)=evidence::inspect(plan,range.clone(),&d.title,&d.url,&d.display,
+            &d.tier,digest.clone(),strict) {
+            proof=Some(e);
+            if !report {snippet=passage::render(&d.display,range);}
+        } else {
+            for (offset,quote) in &d.quotes {
+                let range=passage::excerpt_range(quote,anchors);
+                if let Some(mut e)=evidence::inspect(plan,range.clone(),&d.title,&d.url,quote,
+                    "full",digest.clone(),true) {
+                    e.rebase(*offset);
+                    proof=Some(e);
+                    if !report {snippet=passage::render(quote,range);}
+                    break;
+                }
+            }
+        }
+        if proof.is_none() {
+            if let Some((e,first))=evidence::separate(plan,&d.tier,&d.display,&d.quotes,digest) {
+                proof=Some(e);
+                if !report {snippet=first;}
+            }
+        }
+    } else {
+        snippet=passage::excerpt(&d.display,anchors);
+        if snippet.is_empty() {
+            if let Some((_,s))=d.quotes.first() {snippet=passage::excerpt(s,anchors);}
+        }
+    }
+    (proof,snippet)
+}
+
 impl Atlas {
     fn rank(&self,plan:&Plan)->Result<(Vec<Candidate>,Vec<String>)> {
         let expr=plan.expression.as_ref().context("missing lexical query")?;
@@ -709,40 +753,8 @@ impl Atlas {
         for c in &ranked {
             let d=&self.docs[c.id as usize-1];
             if urls.len()<limit {urls.push(&d.url);}
-            let mut proof=None;
-            let mut snippet=String::new();
-            if report || strict_only {
-                let digest=hex(&d.digest);
-                let range=passage::excerpt_range(&d.display,&anchors);
-                if let Some(e)=evidence::inspect(&plan,range.clone(),&d.title,&d.url,&d.display,
-                    &d.tier,digest.clone(),true) {
-                    proof=Some(e);
-                    if !report {snippet=passage::render(&d.display,range);}
-                } else {
-                    for (offset,quote) in &d.quotes {
-                        let range=passage::excerpt_range(quote,&anchors);
-                        if let Some(mut e)=evidence::inspect(&plan,range.clone(),&d.title,&d.url,quote,
-                            "full",digest.clone(),true) {
-                            e.rebase(*offset);
-                            proof=Some(e);
-                            if !report {snippet=passage::render(quote,range);}
-                            break;
-                        }
-                    }
-                }
-                if proof.is_none() {
-                    if let Some((e,first))=evidence::separate(&plan,&d.tier,&d.display,&d.quotes,digest) {
-                        proof=Some(e);
-                        if !report {snippet=first;}
-                    }
-                }
-                if proof.is_some() {strict.push(&d.url);}
-            } else {
-                snippet=passage::excerpt(&d.display,&anchors);
-                if snippet.is_empty() {
-                    if let Some((_,s))=d.quotes.first() {snippet=passage::excerpt(s,&anchors);}
-                }
-            }
+            let (proof,snippet)=excerpt(d,&plan,&anchors,report || strict_only,true,report);
+            if proof.is_some() {strict.push(&d.url);}
             if !report && (!strict_only || proof.is_some()) {
                 hits.push(json!({"id":c.id,"url":d.url,"title":d.title,"lang":d.lang,
                     "timestamp":d.timestamp,"score":c.score,"snippet":snippet,"evidence":proof}));
@@ -756,6 +768,7 @@ impl Atlas {
 }
 
 pub fn run(dir:&Path,command:&Command)->Result<Value> {
+    ensure!(!matches!(command,Command::Refresh),"refresh requires the live Atlas runtime");
     if let Command::Build{source,profile}=command {return build(dir,source,*profile);}
     let start=Instant::now();
     let data=read_file(&dir.join("atlas.sft"),MAX_FILE)?;
@@ -785,7 +798,7 @@ pub fn run(dir:&Path,command:&Command)->Result<Value> {
                 "median_ms":ms[(ms.len()-1)/2],"p95_ms":ms[(ms.len()*95).div_ceil(100)-1],
                 "results":results}))
         }
-        Command::Build{..}=>unreachable!(),
+        Command::Build{..}|Command::Refresh=>unreachable!(),
     }
 }
 

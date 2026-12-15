@@ -142,7 +142,7 @@ impl Tape {
             let mut r=get.query([id])?;
             let src=r.next()?.context("incomplete forward tape")?;
             ensure!(src.get_ref(1)?.as_blob()?==row.get_ref(2)?.as_blob()?,"document changed during compilation");
-            let raw=zstd::bulk::decompress(src.get_ref(0)?.as_blob()?,4<<20)?;
+            let raw=zstd::bulk::decompress(src.get_ref(0)?.as_blob()?,8<<20)?;
             ensure!(raw.len()%4==0,"bad token frame");
             let tokens=raw.chunks_exact(4).map(|p|u32::from_le_bytes(p.try_into().unwrap())).collect::<Vec<_>>();
             ensure!(tokens.last()==Some(&FIELD) && tokens.iter().filter(|&&t|t==FIELD).count()==3,

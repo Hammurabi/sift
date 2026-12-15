@@ -360,7 +360,7 @@ pub fn build(db: &Connection) -> Result<Value> {
     let budget = snapshot.query_row("SELECT bytes FROM limits WHERE id=1", [], |r|r.get::<_,i64>(0))?;
     let budget = u64::try_from(budget)?;
     let ceiling = budget / 10 * 9;
-    let cap = (budget / 20).min(ceiling.saturating_sub(crate::store::file_bytes(dir)?));
+    let cap = (budget / 20).min(ceiling.saturating_sub(crate::store::occupied(&snapshot, dir)?));
     ensure!(cap >= 16_384, "insufficient headroom for mapped index");
     // Refuse to truncate any pre-existing file, including a symlink or a
     // stale staging file left by a killed process.
@@ -371,7 +371,7 @@ pub fn build(db: &Connection) -> Result<Value> {
     handle.sync_all()?;
     drop(handle);
     let bytes = fs::metadata(&staging)?.len();
-    ensure!(bytes <= cap && crate::store::file_bytes(dir)? <= ceiling,
+    ensure!(bytes <= cap && crate::store::occupied(&snapshot, dir)? <= ceiling,
         "insufficient space for publication");
     snapshot.commit()?;
     ensure!(identity(db)? == Some(token), "layout changed during export");

@@ -352,6 +352,10 @@ fn heartbeat(lease:&mut Heartbeat,db:&Connection,started:i64,running:bool,
 }
 
 pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
+    run_scheduled(dir,budget,cfg,3600,120)
+}
+
+pub fn run_scheduled(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeout:u64)->Result<Value>{
     ensure!((1..=16).contains(&cfg.seed_workers),"use 1 to 16 seed workers");
     cfg.access.validate(cfg.bind)?;
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
@@ -415,6 +419,10 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     };
     publish(true)?;
     let mut tasks=Vec::new();
+    if crate::atlas_feed::enabled(&s.db)? {
+        let (dir,stop)=(root.clone(),halt.clone());
+        tasks.push(thread::spawn(move || crate::live::schedule(&dir,interval,timeout,stop)));
+    }
     if !cfg.no_seed {
         let (state,stop,dir)=(boot.clone(),halt.clone(),root.clone());
         let (workers,cap)=(cfg.seed_workers,cfg.max_queue);

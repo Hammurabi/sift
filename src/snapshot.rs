@@ -42,6 +42,11 @@ pub fn backup(store: &Store, destination: &Path) -> Result<Value> {
         output.execute("UPDATE service SET stop=0, snapshot=json_set(snapshot,'$.running',json('false'))
                         WHERE id=1", [])?;
     }
+    // Atlas files are derived. Never copy their publication pointers into a
+    // standalone backup that has only the live data and source records.
+    if output.prepare("SELECT 1 FROM sqlite_schema WHERE name='atlas_publications'")?.exists([])? {
+        output.execute("DELETE FROM atlas_publications", [])?;
+    }
     let result: String = output.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(result == "ok", "snapshot quick_check failed: {result}");
     // Leave a standalone database even when the source used WAL mode.
