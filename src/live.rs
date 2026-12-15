@@ -282,7 +282,8 @@ impl Slot {
             if worker.child.try_wait()?.is_some() {old=None;}
         }
         let mut compiler=match old {
-            Some(worker)=>worker,
+            // A prestarted one-shot compiler counts on its first use.
+            Some(worker)=>{self.starts=self.starts.max(1);worker}
             None=>{self.starts+=1; Compiler::start(dir)?}
         };
         let result=compiler.execute(job,allowance,Duration::from_secs(timeout),stop)?;
@@ -495,7 +496,7 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
         }
     }
     ensure!(dir.join("sift.sqlite3").is_file(),"initialize a Balanced store first");
-    let s=Store::open(dir,None)?;
+    let s=Store::publisher(dir)?;
     ensure!(atlas_feed::enabled(&s.db)?,"this store was not initialized with --balanced");
     s.db.busy_timeout(Duration::from_millis(500))?;
     let dir=s.dir.as_path();
@@ -505,6 +506,12 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
     let _owner=lock(&root.join("publish.lock"))?;
     sync_dir(&s.dir)?;
     if draft19::enabled(&s.db)? {
+        // Overlap one-shot worker startup with the manifest audit. An
+        // idle refresh or withdrawal-only pass needs no append compiler.
+        if audit && !maintenance && pool[0].compiler.is_none() &&
+            s.db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])? {
+            pool[0].compiler=Some(Compiler::start(dir)?);
+        }
         return draft19::pass(&s,&root,&mut pool[0],timeout,stop,audit && COMPACT.load(Relaxed),maintenance)
     }
     let changed=plan(&s.db,&root,audit,maintenance)?;
@@ -576,54 +583,97 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
         "parallel_workers":parallel,"bytes":atlas_feed::published_bytes(&s.db)?}))
 }
 
-// Forecast the work in a pass from its moving average cost per bucket.
-// Start early if waiting the entire interval would consume the available
-// budget. Back off failed passes and use spare time for bounded compaction.
+// Snapshot stores retain only uncompiled rows in docs. Combine independent
+// commits there, never in a lossy in-memory channel. The first observed edit
+// sets a fixed deadline: continuous writes cannot keep pushing it forward.
+// The SQL queue also covers deletion-only edits, already masked by the reader.
+const BATCH_ROWS:i64=64;
+const BATCH_WINDOW:Duration=Duration::from_millis(100);
+const BATCH_POLL:Duration=Duration::from_millis(20);
+
+#[derive(Default)]
+struct BatchWindow {
+    deadline:Option<Instant>,
+}
+
+impl BatchWindow {
+    fn due(&mut self,db:&Connection,now:Instant)->Result<bool> {
+        // Read at most one queue entry and BATCH_ROWS rowids, in one
+        // consistent statement. Return the read lock between probes.
+        let full=db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM docs LIMIT 1 OFFSET ?)
+             FROM atlas_pending LIMIT 1")?
+            .query_row([BATCH_ROWS-1],|row|row.get::<_,bool>(0)).optional()?;
+        match full {
+            None=>{self.deadline=None;Ok(false)}
+            Some(true)=>Ok(true),
+            Some(false)=>Ok(now>=*self.deadline.get_or_insert(now+BATCH_WINDOW)),
+        }
+    }
+}
+
+fn wait_for_batch(dir:&Path,next:Instant,seconds:f64,stop:&AtomicBool)->Result<()> {
+    if Instant::now()>=next || stop.load(Relaxed) {return Ok(());}
+    let reader=Store::reader(dir)?;
+    let db=&reader.db;
+    db.busy_timeout(BATCH_POLL)?;
+    let draft=draft19::enabled(db)?;
+    let mut batch=BatchWindow::default();
+    let mut probe=Instant::now()+Duration::from_secs(2);
+    while !stop.load(Relaxed) {
+        let now=Instant::now();
+        if now>=next {break;}
+        let wake=if draft {
+            if batch.due(db,now)? {break;}
+            (now+BATCH_POLL).min(batch.deadline.unwrap_or(next))
+        } else {
+            // Legacy stores retain all rows. Forecast work using the
+            // moving cost per bucket and leave quiet merges time to drain.
+            if now>=probe {
+                let (n,deferred)=db.prepare_cached(
+                    "SELECT count(*),EXISTS(SELECT 1 FROM atlas_editions WHERE deferred=1) FROM atlas_pending")?
+                    .query_row([],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,bool>(1)?)))?;
+                let seconds_left=next.saturating_duration_since(now).as_secs_f64();
+                if (n>0 && (n as f64*seconds*1.25>=seconds_left || n>=32*workers() as i64))
+                    || (n==0 && deferred) {break;}
+                probe=now+Duration::from_secs(2);
+            }
+            now+Duration::from_millis(200)
+        };
+        thread::sleep(wake.min(next).saturating_duration_since(Instant::now()));
+    }
+    Ok(())
+}
+
 pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) {
     let mut pool=slots();
     let mut audit=true;
     let mut seconds=0.25;
-    let mut next=Instant::now();
-    let mut failed=false;
+    let mut retry=Duration::from_millis(100);
     while !stop.load(Relaxed) {
         let start=Instant::now();
-        if start>=next {
-            match pass(dir,timeout,&stop,audit,true,&mut pool) {
-                Ok(report)=>{
-                    let done=report["rebuilt_buckets"].as_u64().unwrap_or(0);
-                    if done>0 {
-                        let observed=start.elapsed().as_secs_f64()/done as f64;
-                        seconds=if audit {observed} else {0.7*seconds+0.3*observed};
-                    }
-                    if audit || done>0 {eprintln!("Atlas refresh {report}");}
-                    audit=false;
-                    failed=false;
-                }
-                Err(e)=>{
-                    if !stop.load(Relaxed) {eprintln!("Atlas refresh deferred: {e:#}");}
-                    failed=true;
-                    audit=true;
-                }
+        let result=pass(dir,timeout,&stop,audit,true,&mut pool).and_then(|report|{
+            let done=report["rebuilt_buckets"].as_u64().unwrap_or(0);
+            if done>0 {
+                let observed=start.elapsed().as_secs_f64()/done as f64;
+                seconds=if audit {observed} else {0.7*seconds+0.3*observed};
             }
-            next=start+Duration::from_secs(interval);
-            if failed {next=Instant::now()+Duration::from_secs(interval.min(30));}
-        }
-        let mut probe=Instant::now();
-        while Instant::now()<next && !stop.load(Relaxed) {
-            thread::sleep(Duration::from_millis(200));
-            if !failed && probe.elapsed()>=Duration::from_secs(2) {
-                probe=Instant::now();
-                let pending=Store::reader(dir).ok().and_then(|s|s.db.query_row(
-                    "SELECT count(*),EXISTS(SELECT 1 FROM atlas_editions WHERE deferred=1) FROM atlas_pending",
-                    [],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,bool>(1)?))).ok());
-                if let Some((n,deferred))=pending {
-                    let seconds_left=next.saturating_duration_since(Instant::now()).as_secs_f64();
-                    if (n>0 && (n as f64*seconds*1.25>=seconds_left || n>=32*workers() as i64))
-                        || (n==0 && deferred) {
-                        next=Instant::now();
-                    }
-                }
+            if audit || done>0 {eprintln!("Atlas refresh {report}");}
+            wait_for_batch(dir,start+Duration::from_secs(interval),seconds,&stop)
+        });
+        audit=result.is_err();
+        if let Err(e)=result {
+            if stop.load(Relaxed) {break;}
+            eprintln!("Atlas refresh deferred: {e:#}");
+            // An overlapping writer or manual refresh should not strand a
+            // batch for a full interval. Bound persistent errors and shutdown.
+            let until=Instant::now()+retry;
+            while !stop.load(Relaxed) && Instant::now()<until {
+                thread::sleep(BATCH_POLL.min(until.saturating_duration_since(Instant::now())));
             }
+            retry=(retry*2).min(Duration::from_secs(interval.min(30)));
+        } else {
+            retry=Duration::from_millis(100);
         }
     }
 }
@@ -897,6 +947,46 @@ mod tests {
         }
         for bad in ["","0","0s","3hr","18446744073709551615h"] {assert!(duration(bad).is_err());}
     }
+    #[test]
+    fn snapshot_edits_share_fixed_deadline_and_flush_at_capacity()->Result<()> {
+        let db=Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE atlas_pending(bucket INTEGER PRIMARY KEY);
+                          CREATE TABLE docs(id INTEGER PRIMARY KEY);")?;
+        let mut batch=BatchWindow::default();
+        let now=Instant::now();
+        assert!(!batch.due(&db,now)?);
+        // A withdrawal creates a queue marker even without a new row.
+        db.execute("INSERT INTO atlas_pending VALUES(-1)",[])?;
+        assert!(!batch.due(&db,now)?);
+        db.execute("INSERT INTO docs VALUES(1)",[])?;
+        assert!(!batch.due(&db,now+BATCH_WINDOW/2)?);
+        assert!(batch.due(&db,now+BATCH_WINDOW)?);
+
+        // A manual publisher draining the queue cancels an earlier timer.
+        db.execute_batch("DELETE FROM atlas_pending; DELETE FROM docs;")?;
+        let later=now+2*BATCH_WINDOW;
+        assert!(!batch.due(&db,later)?);
+        db.execute("INSERT INTO atlas_pending VALUES(0)",[])?;
+        for id in 1..BATCH_ROWS {
+            db.execute("INSERT INTO docs VALUES(?)",[id])?;
+        }
+        assert!(!batch.due(&db,later)?);
+        db.execute("INSERT INTO docs VALUES(?)",[BATCH_ROWS])?;
+        assert!(batch.due(&db,later)?);
+        assert!(db.is_autocommit());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_wait_honors_shutdown_and_interval_before_opening_store()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let stop=AtomicBool::new(true);
+        wait_for_batch(temp.path(),Instant::now()+Duration::from_secs(3600),0.25,&stop)?;
+        stop.store(false,Relaxed);
+        wait_for_batch(temp.path(),Instant::now(),0.25,&stop)?;
+        Ok(())
+    }
+
     #[test]
     fn merge_debt_uses_run_sizes() {
         let run=|id:u32,n:u64|Part{file:format!("gen-{id:032x}/0000/atlas.sft"),

@@ -60,20 +60,21 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     }
     let n = ids.len();
     ensure!(n > 0 && ids[n-1] <= sequence, "invalid RAM input sequence");
-    let mut docs = Vec::with_capacity(n);
+    let mut capture = crate::draft_words::Capture::default();
+    let mut ledger = Vec::with_capacity(n);
     let mut expanded = 0usize;
     atlas_source::load_range(db, ids[0], ids[n-1], None, |id, doc| {
-        ensure!(ids.get(docs.len()) == Some(&id), "RAM input identity mismatch");
+        ensure!(ids.get(ledger.len()) == Some(&id), "RAM input identity mismatch");
         expanded += doc.url.len() + doc.title.len() + doc.text.len() + doc.lang.len() + 256;
         ensure!(expanded <= allowance * 2, "split expanded RAM input");
-        docs.push(doc);
-        Ok(())
+        let hash=digests[ledger.len()];
+        ledger.push((id,doc.url.clone(),hash,doc.timestamp));
+        capture.push(doc,hash)
     })?;
-    ensure!(docs.len() == n, "missing RAM input document");
+    ensure!(ledger.len() == n, "missing RAM input document");
     drop(stage);
-    let shards = atlas16::encode_shards(&docs, &digests, &signals)?;
-    let ledger = docs.into_iter().zip(&ids).zip(digests)
-        .map(|((d,&id),hash)| (id,d.url,hash,d.timestamp)).collect::<Vec<_>>();
+    let shards = atlas16::encode_shards(capture, &digests, &signals)?;
+    drop((digests,signals));
     // A generation per physical shard lets a later compaction retire only
     // the changed ranges. Slice the actual IDs, including any gaps left by
     // replacements and duplicate-body withdrawals during staging.
@@ -97,9 +98,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     ensure!(version(&tx)? == start_version, "store changed during RAM bootstrap");
     fresh(&tx)?;
-    let cap = half(&tx)?;
-    ensure!(cap == store.budget/2 && store::file_bytes(&store.dir)?.saturating_add(bytes)
-            <= workspace(cap), "RAM snapshot exceeds draft budget");
+    bootstrap_room(&tx, &store.dir, store.budget, bytes)?;
     let written = (|| -> Result<u64> {
         // A failed sync or checksum rolls the entire manifest back. No
         // reader can observe a subset of the new files or ledger entries.
@@ -132,8 +131,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
                    [i64::try_from(bytes)?])?;
         tx.execute("UPDATE sift_mutation SET corpus=random(),visible=random() WHERE id=1", [])?;
         let sql = store::file_bytes(&store.dir)?;
-        ensure!(sql.max(store::used(&tx)?).saturating_add(bytes) <= cap,
-                "RAM publication exceeds slot budget");
+        commit_room(&tx, &store.dir, 0)?;
         tx.commit()?;
         Ok(sql)
     })();

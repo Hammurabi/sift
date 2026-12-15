@@ -14,7 +14,7 @@ pub(crate) mod urls;
 #[path = "density.rs"]
 pub mod density;
 
-const DB: &str = "sift.sqlite3";
+pub(crate) const DB: &str = "sift.sqlite3";
 const DEFAULT_BUDGET: u64 = 1_000_000_000_000;
 const MIN_BUDGET: u64 = 16 * 1024 * 1024;
 // The live SQLite file receives 70% of the operating budget. Its largest
@@ -188,7 +188,7 @@ pub struct Store {
     pub(crate) tape: Option<crate::compile15::Tape>,
 }
 
-fn pragma(db: &Connection, name: &str) -> Result<u64> {
+pub(crate) fn pragma(db: &Connection, name: &str) -> Result<u64> {
     Ok(db.pragma_query_value(None, name, |r| r.get::<_, i64>(0))?.try_into()?)
 }
 
@@ -389,7 +389,12 @@ impl Store {
             [i64::try_from((size / 131_072).min(4_194_304))?])?;
         let page_size = pragma(&tx, "page_size")?;
         let swap = crate::draft19::enabled(&tx)?;
-        let pages = if swap {size / 2} else {size * 70 / 100} / page_size;
+        let elastic = swap && crate::draft19::dynamic(&tx)?;
+        let pages = if elastic {
+            // The SQL pool may borrow unused Atlas space within SQLite's
+            // page-number ceiling. Every admission checks the combined peak.
+            (size / page_size).min(SQLITE_PAGES)
+        } else if swap {size / 2 / page_size} else {size * 70 / 100 / page_size};
         ensure!(pages <= SQLITE_PAGES,
             "budget exceeds capacity at {page_size} bytes/page. Use a new directory for larger pages");
         ensure!(
@@ -402,17 +407,22 @@ impl Store {
         ensure!(applied == pages, "SQLite only accepted {applied} of {pages} requested pages");
         if saved != Some(size) {
             if swap && saved.is_some() {
-                ensure!(crate::draft19::reserved(&tx)?==0 && file_bytes(&dir)?<=size/2,
+                ensure!(crate::draft19::reserved(&tx)?==0 && (elastic || file_bytes(&dir)?<=size/2),
                     "draft workspace in use or too large to resize");
             }
-            ensure!(crate::atlas_feed::published_bytes(&tx)? <= if swap {size/2} else {size/5},
+            ensure!(crate::atlas_feed::published_bytes(&tx)? <= if elastic {size} else if swap {size/2} else {size/5},
                     "existing Atlas publications exceed requested slot budget");
             tx.execute(
                 "INSERT OR REPLACE INTO limits(id,bytes) VALUES (1,?)",
                 [i64::try_from(size)?],
             )?;
+            if elastic {crate::draft19::commit_room(&tx,&dir,0)?;}
         }
         tx.commit()?;
+        if elastic {
+            // Do not write uncommitted frames ahead of the budget check.
+            db.execute_batch("PRAGMA cache_spill=OFF;")?;
+        }
         let journal = (size / 50).min(64 * 1024 * 1024);
         let checkpoint = (journal / page_size).max(16);
         db.execute_batch(&format!(
@@ -452,6 +462,37 @@ impl Store {
         Ok(Self { db, dir:self.dir.clone(), budget:self.budget, admission:Default::default(), tape:None })
     }
 
+    /// Reopen an initialized snapshot writer without replaying migrations
+    /// on every edit. Older and non-snapshot stores use the normal path.
+    pub(crate) fn publisher(dir: &Path) -> Result<Self> {
+        ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
+                "use a separate directory for mutable stores");
+        let path=dir.canonicalize()?;
+        let db=Connection::open_with_flags(db_path(&path)?,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        configure(&db)?;
+        if pragma(&db,"application_id")?!=0x53494654 || pragma(&db,"user_version")?!=9
+            || !crate::draft19::dynamic(&db)?
+            || db.pragma_query_value(None,"journal_mode",|r|r.get::<_,String>(0))?!="wal" {
+            drop(db);
+            return Self::open(dir,None);
+        }
+        ensure!(crate::draft19::enabled(&db)? && db.prepare(
+            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=4")?.exists([])?,
+            "incomplete or unsupported snapshot store");
+        let budget=u64::try_from(db.query_row("SELECT bytes FROM limits WHERE id=1",
+            [],|r|r.get::<_,i64>(0))?)?;
+        ensure!((MIN_BUDGET..=MAX_BUDGET).contains(&budget),"invalid stored budget");
+        let page=pragma(&db,"page_size")?;
+        let pages=(budget/page).min(SQLITE_PAGES);
+        let journal=(budget/50).min(64<<20);
+        let checkpoint=(journal/page).max(16);
+        let applied=db.query_row(&format!("PRAGMA max_page_count={pages}"),[],|r|r.get::<_,i64>(0))?;
+        ensure!(applied==pages as i64,"invalid SQLite capacity for snapshot");
+        db.execute_batch(&format!("PRAGMA cache_spill=OFF; PRAGMA synchronous=FULL;
+            PRAGMA journal_size_limit={journal}; PRAGMA wal_autocheckpoint={checkpoint};"))?;
+        Ok(Self{db,dir:path,budget,admission:Default::default(),tape:None})
+    }
+
     pub fn reader(dir: &Path) -> Result<Self> {
         let dir = dir.canonicalize()?;
         let db = Connection::open_with_flags(db_path(&dir)?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -471,6 +512,11 @@ impl Store {
     /// under atlas-live (published, staging and unreferenced generations).
     /// Leave room for the live database to grow, even on a fresh store.
     pub fn atlas_available(&self, accounted: u64) -> Result<u64> {
+        if crate::draft19::dynamic(&self.db)? {
+            let charged=crate::atlas_feed::published_bytes(&self.db)?
+                .saturating_add(crate::draft19::reserved(&self.db)?).max(accounted);
+            return Ok(self.budget.saturating_sub(charged).saturating_sub(file_bytes(&self.dir)?));
+        }
         if crate::draft19::enabled(&self.db)? {
             return Ok((self.budget/2).saturating_sub(file_bytes(&self.dir)?));
         }
@@ -503,6 +549,10 @@ impl Store {
             documents+=i64::try_from(archived)?;
             tiers["snapshot"]=json!(archived);
         }
+        let limit=if crate::draft19::dynamic(&self.db)? {
+            self.budget.saturating_sub(atlas_bytes).saturating_sub(crate::draft19::reserved(&self.db)?)
+                .min(SQLITE_PAGES*pragma(&self.db,"page_size")?)
+        } else if crate::draft19::enabled(&self.db)? {self.budget/2} else {self.budget*70/100};
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
             "density":density::stats(&self.db, live, (full + passage + compact) as u64)?,
@@ -515,7 +565,7 @@ impl Store {
             "tiers":tiers,
             "vector_index":crate::vector::status(&self.db)?,
             "vectors":vectors, "budget_bytes":self.budget,
-            "database_limit_bytes":if crate::draft19::enabled(&self.db)? {self.budget/2} else {self.budget*70/100},
+            "database_limit_bytes":limit,
             "database_used_bytes":live, "blocked":blocked,
             "queue":queue, "evictions":evictions,
             "runtime":crate::runtime::status(&self.db)?
@@ -550,8 +600,8 @@ impl Store {
     /// threshold inside the main file is deliberately a separate decision.
     pub fn pressured(&self) -> Result<bool> {
         if crate::draft19::enabled(&self.db)? {
-            return Ok(file_bytes(&self.dir)?.saturating_add(crate::draft19::reserved(&self.db)?) >=
-                crate::draft19::workspace(self.budget/2));
+            let room=crate::draft19::writer_pool(&self.db,&self.dir,self.budget)?;
+            return Ok(!crate::draft19::memory_stage(&self.db)? && file_bytes(&self.dir)? >= room);
         }
         Ok(occupied(&self.db, &self.dir)? > self.budget * 9 / 10)
     }
@@ -676,8 +726,9 @@ impl Store {
             let current: i64 = tx.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
             ensure!(current == self.budget as i64, "storage budget changed; reopen store");
             let pool=if swap {
-                let room=crate::draft19::workspace(self.budget/2).saturating_sub(crate::draft19::reserved(&tx)?);
-                ensure!(file_bytes(&self.dir)?<room,"draft space reserved for publication");
+                let room=crate::draft19::writer_pool(&tx,&self.dir,self.budget)?;
+                ensure!(crate::draft19::memory_stage(&tx)? || file_bytes(&self.dir)?<room,
+                    "draft space reserved for publication");
                 room
             } else {
                 if continuous {
@@ -723,7 +774,13 @@ impl Store {
             if source == Source::Direct && !unified { finish_direct(&tx)?; }
             crate::vector::maintain(&tx)?;
             if swap {
-                ensure!(file_bytes(&self.dir)?.max(used(&tx)?)<=pool,"batch would consume the draft reserve");
+                if crate::draft19::dynamic(&tx)? {
+                    if !crate::draft19::memory_stage(&tx)? {
+                        crate::draft19::commit_room(&tx,&self.dir,crate::draft19::reserved(&tx)?)?;
+                    }
+                } else {
+                    ensure!(file_bytes(&self.dir)?.max(used(&tx)?)<=pool,"batch would consume the draft reserve");
+                }
             }
             tx.commit()?;
             crate::wear::account_input(input);
@@ -761,6 +818,9 @@ impl Store {
         withdrawal(&tx, &url, Marker::Record)?;
         let n = purge(&tx, &url)?;
         crate::vector::maintain(&tx)?;
+        if crate::draft19::dynamic(&tx)? {
+            crate::draft19::commit_room(&tx,&self.dir,crate::draft19::reserved(&tx)?)?;
+        }
         tx.commit()?;
         Ok(n)
     }
@@ -774,6 +834,9 @@ impl Store {
         tx.execute("DELETE FROM skim_queue WHERE url=?", [&url])?;
         let removed = purge(&tx, &url)?;
         crate::vector::maintain(&tx)?;
+        if crate::draft19::dynamic(&tx)? {
+            crate::draft19::commit_room(&tx,&self.dir,crate::draft19::reserved(&tx)?)?;
+        }
         tx.commit()?;
         Ok(removed)
     }

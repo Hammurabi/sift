@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
-type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
+type Gram = [u16; 3]; // [0, b, c] or [a, b, c]
 const MAX_TERMS: usize = 21_504;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
@@ -18,12 +18,40 @@ const ARABIC: usize = 12_288;
 const PHRASES: usize = 1_536;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
 
+// A block per field lets us discard the original source immediately.
+// Codes 0..127 cost one byte, the next 16K two, and the remaining codes
+// three. Bounds on vocabulary size keep every block independently readable.
+#[derive(Default)]
 struct Tape {
-    tokens: Vec<u32>,
-    // Exclusive offsets after the body, title, then URL of each page.
-    ends: Vec<usize>,
+    fields: Vec<Box<[u8]>>,
+    count: usize,
     lengths: Vec<u32>,
     visible: Vec<usize>,
+    shown: Vec<[usize;2]>,
+}
+
+fn put_code(buf: &mut Vec<u8>, mut code: u32) {
+    debug_assert!(code <= MAX_WORDS as u32);
+    while code >= 128 {
+        buf.push((code as u8) | 128);
+        code >>= 7;
+    }
+    buf.push(code as u8);
+}
+
+fn codes(mut data: &[u8]) -> impl Iterator<Item=u32> + '_ {
+    std::iter::from_fn(move || {
+        let first = *data.first()?;
+        data = &data[1..];
+        if first < 128 {return Some(u32::from(first));}
+        let second = data[0];
+        data = &data[1..];
+        let lo = u32::from(first & 127) | (u32::from(second & 127) << 7);
+        if second < 128 {return Some(lo);}
+        let third = data[0];
+        data = &data[1..];
+        Some(lo | (u32::from(third) << 14))
+    })
 }
 
 #[derive(Clone)]
@@ -33,17 +61,66 @@ struct Word {
     code: u32,
 }
 
-fn read(docs: &[Document]) -> Result<(Tape, Vec<Word>)> {
-    ensure!((1..=100_000).contains(&docs.len()), "split Atlas publication");
-    let mut ids = HashMap::new();
-    let mut stats = vec![(0u32, 0u32)];
-    let mut bytes = 0;
-    let mut tape = Tape {
-        tokens: Vec::new(), ends: Vec::with_capacity(3 * docs.len()),
-        lengths: Vec::with_capacity(docs.len()), visible:Vec::with_capacity(docs.len()),
-    };
-    for (i,d) in docs.iter().enumerate() {
-        let start = tape.tokens.len();
+pub(crate) fn digest(text: &str) -> [u8;32] {
+    let mut hash = blake3::Hasher::new();
+    for word in text.split_whitespace() {
+        hash.update(word.as_bytes());
+        hash.update(&[0]);
+    }
+    *hash.finalize().as_bytes()
+}
+
+// A streaming source is verified while the entire body is still in
+// hand. Keep only the original tier and its compressed evidence. Decode
+// each lead once, after selection, when cutting the final witness spans.
+#[derive(Default)]
+pub(crate) struct Capture {
+    vocabulary: Vocabulary,
+    documents: Vec<Document>,
+    leads: Vec<Box<[u8]>>,
+    hashes: Vec<[u8;32]>,
+}
+
+impl Capture {
+    pub(crate) fn push(&mut self,mut d:Document,expected:[u8;32]) -> Result<()> {
+        ensure!(digest(&d.text)==expected, "draft body identity mismatch");
+        self.vocabulary.push(&d)?;
+        let (tier,lead)=crate::atlas16::retained(&d);
+        self.leads.push(crate::store::pack(lead)?.into_boxed_slice());
+        d.text=String::new();
+        d.tier=tier.to_owned();
+        self.documents.push(d);
+        self.hashes.push(expected);
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, expected:&[[u8;32]]) ->
+        Result<(Vec<Document>,Vec<Box<[u8]>>,Projection)> {
+        ensure!(self.hashes==expected,"streaming draft identity mismatch");
+        let projected=self.vocabulary.finish()?;
+        Ok((self.documents,self.leads,projected))
+    }
+}
+
+pub(crate) type Projection = (Vec<u32>,Columns,Vec<bool>);
+
+// Incremental document frequency, shared by delta and bootstrap builds.
+// Positions are stable across appends. A single last-seen ordinal handles
+// repeated tokens, including repeats across fields of the same document.
+#[derive(Default)]
+struct Vocabulary {
+    ids: HashMap<String,u32>,
+    stats: Vec<(u32,u32)>,
+    bytes: usize,
+    tape: Tape,
+}
+
+impl Vocabulary {
+    fn push(&mut self, d: &Document) -> Result<()> {
+        let tape = &mut self.tape;
+        let i = tape.lengths.len();
+        ensure!(i < 100_000, "split Atlas publication");
+        let start = tape.count;
         for (f,field) in [&d.text, &d.title, &d.url].into_iter().enumerate() {
             let words = tokenize::stream_words(field)?;
             if f==0 {
@@ -51,42 +128,61 @@ fn read(docs: &[Document]) -> Result<(Tape, Vec<Word>)> {
                 let covered=if lead.is_empty() {0} else if lead.len()==d.text.len() {words.len()}
                     else {tokenize::stream_words(lead)?.len().min(words.len())};
                 tape.visible.push(covered);
+                let mut shown=[covered;2];
+                for (i,count) in shown.iter_mut().enumerate() {
+                    let mut end=display_limit(lead,i!=0);
+                    if end<lead.len() {
+                        while !lead.is_char_boundary(end) {end-=1;}
+                        *count=tokenize::stream_words(&lead[..end])?.len()
+                            .saturating_sub(1).min(covered);
+                    }
+                }
+                tape.shown.push(shown);
             }
-            ensure!(tape.tokens.len()+words.len() <= MAX_TOKENS, "split Atlas token tape");
+            ensure!(tape.count+words.len() <= MAX_TOKENS, "split Atlas token tape");
+            tape.count += words.len();
+            let mut field = Vec::with_capacity(words.len()*2);
             for w in words {
                 if w.is_empty() || w.len() > 128 {
-                    tape.tokens.push(0);
+                    field.push(0);
                     continue;
                 }
-                let code = match ids.entry(w) {
+                let code = match self.ids.entry(w) {
                     Entry::Occupied(e) => *e.get(),
                     Entry::Vacant(e) => {
-                        bytes += e.key().len();
-                        ensure!(stats.len() <= MAX_WORDS && bytes <= 96 << 20,
+                        self.bytes += e.key().len();
+                        ensure!(self.stats.len() < MAX_WORDS && self.bytes <= 96 << 20,
                                 "split Atlas vocabulary");
-                        let code = stats.len() as u32;
+                        let code = self.stats.len() as u32 + 1;
                         e.insert(code);
-                        stats.push((0,0));
+                        self.stats.push((0,0));
                         code
                     }
                 };
-                let (last,df) = &mut stats[code as usize];
+                let (last,df) = &mut self.stats[code as usize-1];
                 if *last != i as u32 + 1 {
                     *df += 1;
                     *last = i as u32 + 1;
                 }
-                tape.tokens.push(code);
+                put_code(&mut field,code);
             }
-            tape.ends.push(tape.tokens.len());
+            tape.fields.push(field.into_boxed_slice());
         }
-        let length = tape.tokens.len()-start;
+        let length = tape.count-start;
         ensure!(length > 0, "empty Atlas document");
         tape.lengths.push(length as u32);
+        Ok(())
     }
-    let words = ids.into_iter().map(|(text,code)| Word {
-        text, df:stats[code as usize].1, code,
-    }).collect();
-    Ok((tape,words))
+
+    fn finish(self) -> Result<Projection> {
+        let Self {ids,stats,tape,..}=self;
+        ensure!(!tape.lengths.is_empty(), "invalid Atlas vocabulary extent");
+        let words = ids.into_iter().map(|(text,code)| Word {
+            text, df:stats[code as usize-1].1, code,
+        }).collect();
+        drop(stats);
+        project(tape,words)
+    }
 }
 
 fn arabic(s: &str) -> bool {
@@ -141,10 +237,10 @@ fn append(rows: &mut Rows, doc: u32, weight: u32) {
     else { rows.push((doc,weight)); }
 }
 
-fn grams(field: &[u32], mut emit: impl FnMut(Gram)) {
+fn grams(field: &[u8], mut emit: impl FnMut(Gram)) {
     let (mut a,mut b) = (0,0);
-    for &code in field {
-        let c = code;
+    for code in codes(field) {
+        let c = code as u16;
         if b!=0 && c!=0 {
             emit([0,b,c]);
             if a!=0 {emit([a,b,c]);}
@@ -159,12 +255,10 @@ fn grams(field: &[u32], mut emit: impl FnMut(Gram)) {
 fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
     let mut counts = HashMap::<Gram,u32>::new();
     let mut events = Vec::new();
-    let mut start = 0;
-    for ends in tape.ends.chunks_exact(3) {
+    for fields in tape.fields.chunks_exact(3) {
         events.clear();
-        for &end in ends {
-            grams(&tape.tokens[start..end], |g| events.push(g));
-            start=end;
+        for field in fields {
+            grams(field, |g| events.push(g));
         }
         events.sort_unstable();
         events.dedup();
@@ -178,13 +272,16 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
         }
     }
     drop(events);
-    let small = tape.tokens.len() <= 65_535;
+    let small = tape.count <= 65_535;
     let limit = if small {32_768} else {PHRASES};
     let n=tape.lengths.len() as u64;
-    let df=|k:u32| words[k as usize-1].df as u64;
+    let df=|k:u16| words[k as usize-1].df as u64;
     let mut content = vec![false];
     content.extend(words.iter().map(|w| w.text.chars().nth(2).is_some()));
-    let mut order=counts.into_iter().map(|(gram @ [a,b,c],support)| {
+    // Bound the selection workspace by k, independent of the number of
+    // observed grams. The tie break is total, so each cut is lossless.
+    let mut order=Vec::with_capacity(2*limit);
+    for (gram @ [a,b,c],support) in counts {
         // Ratio to expected independent document support, clipped to
         // eight bits of log-lift. Square-root support limits the fraction
         // of the byte budget spent on very frequent grammatical phrases.
@@ -193,8 +290,12 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
         let joint=gram.iter().filter(|&&k|content[k as usize]).count()>=2;
         let gain=(4+lift.max(1).ilog2().min(8)) * if joint {4} else {1};
         let value=support.isqrt()*gain * if a==0 {2} else {1};
-        (Reverse(value),Reverse(support),gram)
-    }).collect::<Vec<_>>();
+        order.push((Reverse(value),Reverse(support),gram));
+        if order.len()==2*limit {
+            order.select_nth_unstable(limit);
+            order.truncate(limit);
+        }
+    }
     if order.len()>limit {
         order.select_nth_unstable(limit);
         order.truncate(limit);
@@ -207,25 +308,23 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
 // queries or judged examples. Scale BM25's length penalty by a constant.
 fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->Vec<Vec<u32>> {
     let n=tape.lengths.len();
-    let mut anchors=vec![0usize;vocab.len()+1];
+    let mut anchors=vec![0u32;vocab.len()+1];
     let mut lists=vec![(0u32,Rows::new())];
     for w in vocab {
         let k=w.code as usize;
         if head[k]!=0 && w.df as usize >= (n/100).max(16)
             && w.text.chars().nth(2).is_some() && w.text.chars().all(char::is_alphabetic) {
-            anchors[k]=lists.len();
+            anchors[k]=lists.len() as u32;
             lists.push((w.code,Rows::new()));
         }
     }
-    let mut start=0;
-    for (f,&end) in tape.ends.iter().enumerate() {
-        for &word in &tape.tokens[start..end] {
-            let slot=anchors[word as usize];
+    for (f,field) in tape.fields.iter().enumerate() {
+        for word in codes(field) {
+            let slot=anchors[word as usize] as usize;
             if slot!=0 {append(&mut lists[slot].1,(f/3) as u32,WEIGHTS[f%3]);}
         }
-        start=end;
     }
-    let avg=tape.tokens.len() as u64/n as u64;
+    let avg=tape.count as u64/n as u64;
     let norm=|id:u32|avg+3*tape.lengths[id as usize] as u64;
     let mut chosen=vec![vec![];n];
     for (code,mut rows) in lists {
@@ -260,12 +359,12 @@ fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32]))
 fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize])->Columns {
     let n=vocab.len()+1;
     let mut labels=vec!["";n];
-    let mut info=vec![0usize;n];
+    let mut info=vec![0u8;n];
     for w in vocab {
         let i=w.code as usize;
         labels[i]=&w.text;
         if w.text.chars().all(char::is_alphabetic) {
-            info[i]=w.text.chars().count();
+            info[i]=w.text.chars().count() as u8;
         }
     }
     // Source snippets can begin or end inside a compound. If a
@@ -275,12 +374,19 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         .map(|w|(w.text.as_str(),w.code)).collect::<HashMap<_,_>>();
     let mut fragments=HashMap::<u32,(Vec<u32>,Vec<u32>)>::new();
     let mut presence=vec![0u8;n];
-    let mut pairs=HashMap::<[u32;2],u8>::new();
-
-    let mut at=0;
-    for (f,&end) in tape.ends.iter().enumerate() {
+    #[derive(Default)]
+    struct Support {
+        flags: u8,
+        last: u32,
+        df: u32,
+    }
+    let mut pairs=HashMap::<[u32;2],Support>::new();
+    let mut seen=vec![false;n];
+    let mut tokens=Vec::new();
+    for (f,field) in tape.fields.iter().enumerate() {
         if f%3==0 {
-            let tokens=&tape.tokens[at..end];
+            tokens.clear();
+            tokens.extend(codes(field));
             let visible=tape.visible[f/3];
             for &k in &tokens[shown[f/3]..] {presence[k as usize]|=2;}
             // A pair exposed in any source passage can also occur in
@@ -290,15 +396,16 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
                 if info[pair[0] as usize]>=5 && info[pair[1] as usize]>=5 && pairs.len()<850_000 {
                     if head[pair[0] as usize]==0 || head[pair[1] as usize]==0 {continue;}
                     let flag=4;
-                    *pairs.entry([pair[0],pair[1]]).or_default()|=flag;
+                    pairs.entry([pair[0],pair[1]]).or_default().flags|=flag;
                 }
             }
-            windows(tokens,visible,&chosen[f/3],|slice|{
+            windows(&tokens,visible,&chosen[f/3],|slice|{
                 let mut last=0;
                 for &word in slice {
                     let k=word as usize;
                     presence[k]|=1;
-                    if info[k]>5 && info[k]<=32 && !fragments.contains_key(&word) {
+                    if info[k]>5 && info[k]<=32 && !seen[k] {
+                        seen[k]=true;
                         let mut parts=(vec![],vec![]);
                         for (i,_) in labels[k].char_indices().skip(1) {
                             if let Some(&v)=lexicon.get(&labels[k][..i]) {
@@ -310,67 +417,62 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
                                 parts.1.push(v);
                             }
                         }
-                        fragments.insert(word,parts);
+                        if !parts.0.is_empty() || !parts.1.is_empty() {
+                            fragments.insert(word,parts);
+                        }
                     }
                     if info[k]>=5 && info[last]>=5 && pairs.len()<1_000_000 {
-                        *pairs.entry([last as u32,word]).or_default()|=2;
+                        pairs.entry([last as u32,word]).or_default().flags|=2;
                         if let Some((prefixes,_))=fragments.get(&word) {
-                            for &v in prefixes {*pairs.entry([last as u32,v]).or_default()|=2;}
+                            for &v in prefixes {pairs.entry([last as u32,v]).or_default().flags|=2;}
                         }
                         if let Some((_,suffixes))=fragments.get(&(last as u32)) {
-                            for &v in suffixes {*pairs.entry([v,word]).or_default()|=2;}
+                            for &v in suffixes {pairs.entry([v,word]).or_default().flags|=2;}
                         }
                     }
                     last=k;
                 }
             });
         }
-        at=end;
     }
+    drop(tokens);
+    drop(seen);
     drop(fragments);
     drop(lexicon);
-    // A word is worth a column here if it is both visible and missing
-    // elsewhere. Retain uncommon long content words across scripts.
-    let mut singles=HashMap::<u32,Rows>::new();
-    for i in 1..n {
-        if head[i]==0 && presence[i]==3 && info[i]>=9 {singles.insert(i as u32,vec![]);}
-    }
-    let mut support=HashMap::<[u32;2],Rows>::new();
-    at=0;
-    for (f,&end) in tape.ends.iter().enumerate() {
-        let (doc,w)=((f/3) as u32,WEIGHTS[f%3]);
-        let exposed=if f%3==0 {at+shown[f/3]} else {end};
+    // Retain one support counter per distinct pair. Materializing all
+    // postings here would allocate a separate vector even for each
+    // singleton. Replay only the winning pairs after the global cutoff.
+    for (f,field) in tape.fields.iter().enumerate() {
+        let doc=(f/3) as u32+1;
         let mut last=0u32;
-        for (i,&word) in tape.tokens[at..end].iter().enumerate() {
-            if let Some(rows)=singles.get_mut(&word) {append(rows,doc,w);}
+        for (i,word) in codes(field).enumerate() {
             if info[last as usize]>=4 && info[word as usize]>=4 {
-                let pair=[last,word];
-                if let Some(hidden)=pairs.get_mut(&pair) {
-                    if at+i>=exposed {*hidden|=1;}
-                    if f%3==0 && i>=tape.visible[f/3] {*hidden|=8;}
-                    append(support.entry(pair).or_default(),doc,w);
+                if let Some(s)=pairs.get_mut(&[last,word]) {
+                    if f%3==0 && i>=shown[f/3] {s.flags|=1;}
+                    if f%3==0 && i>=tape.visible[f/3] {s.flags|=8;}
+                    if s.last!=doc {s.last=doc; s.df+=1;}
                 }
             }
             last=word;
         }
-        at=end;
     }
-    // One fixed allowance for the supplemental vocabulary. Avoid
-    // awarding it to the first documents encountered in input order.
+    // A word is worth a column here if it is both visible and missing
+    // elsewhere. Retain uncommon long content words across scripts.
     let mut frequency=vec![0u32;n];
     for w in vocab {frequency[w.code as usize]=w.df;}
-    let mut singles=singles.into_iter().collect::<Vec<_>>();
+    let mut singles=(1..n).filter(|&i|head[i]==0 && presence[i]==3 && info[i]>=9)
+        .map(|i|i as u32).collect::<Vec<_>>();
+    drop(presence);
     let limit=(tape.lengths.len()*7/2).clamp(16_384,96_000);
     if singles.len()>limit {
-        singles.select_nth_unstable_by_key(limit,|(id,rows)|
-            (Reverse(rows.len()),Reverse(info[*id as usize]),*id));
+        singles.select_nth_unstable_by_key(limit,|&id|
+            (Reverse(frequency[id as usize]),Reverse(info[id as usize]),id));
         singles.truncate(limit);
     }
-    let mut out=Columns::new();
-    for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
-    let mut choices=Vec::new();
-    for (pair @ [a,b],rows) in support {
-        let flag=pairs[&pair];
+    let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
+    let mut choices=Vec::with_capacity(2*limit);
+    for (pair @ [a,b],support) in pairs {
+        let flag=support.flags;
         if flag&1==0 {continue;}
         let outside=flag&8!=0;
         let local=flag&2!=0;
@@ -380,19 +482,39 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         let product=u64::from(frequency[a as usize])*u64::from(frequency[b as usize]);
         let shortest=info[a as usize].min(info[b as usize]);
         let longest=info[a as usize].max(info[b as usize]);
-        let gain=product/(rows.len() as u64);
-        let class=if rows.len()>=8 && outside {6}
-            else if rows.len()>1 && (outside || local) {4}
+        let gain=product/u64::from(support.df);
+        let class=if support.df>=8 && outside {6}
+            else if support.df>1 && (outside || local) {4}
             else if local && shortest>=7 && longest>=9 {3}
             else if outside || local {2} else {1};
-        choices.push((Reverse(class),Reverse(gain),pair,rows));
+        choices.push((Reverse(class),Reverse(gain),pair));
+        if choices.len()==2*limit {
+            choices.select_nth_unstable(limit);
+            choices.truncate(limit);
+        }
     }
-    let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
     if choices.len()>limit {
         choices.select_nth_unstable(limit);
         choices.truncate(limit);
     }
-    for (_,_,[a,b],rows) in choices {
+    let mut singles=singles.into_iter()
+        .map(|id|(id,Rows::with_capacity(frequency[id as usize] as usize))).collect::<HashMap<_,_>>();
+    drop(frequency);
+    let mut pairs=choices.into_iter().map(|(_,_,key)|(key,Rows::new())).collect::<HashMap<_,_>>();
+    for (f,field) in tape.fields.iter().enumerate() {
+        let (doc,w)=((f/3) as u32,WEIGHTS[f%3]);
+        let mut last=0u32;
+        for word in codes(field) {
+            if let Some(rows)=singles.get_mut(&word) {append(rows,doc,w);}
+            if info[last as usize]>=4 && info[word as usize]>=4 {
+                if let Some(rows)=pairs.get_mut(&[last,word]) {append(rows,doc,w);}
+            }
+            last=word;
+        }
+    }
+    let mut out=Columns::new();
+    for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
+    for ([a,b],rows) in pairs {
         out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
     }
     out
@@ -406,11 +528,16 @@ pub(crate) fn display_limit(text:&str,topical:bool)->usize {
     if topical {512} else {128}
 }
 
-pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {
-    let (mut tape,words)=read(docs)?;
+pub(crate) fn columns(docs:&[Document]) -> Result<Projection> {
+    let mut vocab=Vocabulary::default();
+    for d in docs {vocab.push(d)?;}
+    vocab.finish()
+}
+
+fn project(mut tape:Tape,words:Vec<Word>) -> Result<Projection> {
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
-    let (words,all)=if tape.tokens.len()<=65_535 {
+    let (words,all)=if tape.count<=65_535 {
         let mut words=words;
         words.sort_unstable_by(|a,b|a.text.cmp(&b.text));
         (words,None)
@@ -420,39 +547,34 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
     // Reserve longer previews for documents that are leaders of
     // multiple topics. Keep a short lead on the remaining pages.
     let salient=chosen.iter().map(|a|a.len()>=3).collect::<Vec<_>>();
-    let mut shown=Vec::new();
-    for (i,&strong) in salient.iter().enumerate() {
-        let (_,lead)=crate::atlas16::retained(&docs[i]);
-        let cap=display_limit(lead,strong);
-        let covered=if lead.len()<=cap {tape.visible[i]} else {
-            let mut end=cap;
-            while !lead.is_char_boundary(end) {end-=1;}
-            tokenize::stream_words(&lead[..end])?.len().saturating_sub(1).min(tape.visible[i])
-        };
-        shown.push(covered);
-    }
+    let shown=salient.iter().zip(&tape.shown)
+        .map(|(&strong,counts)|counts[usize::from(strong)]).collect::<Vec<_>>();
     let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen,&shown)).unwrap_or_default();
 
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
-    for code in &mut tape.tokens { *code=map[*code as usize]; }
+    // Project one field at a time. Even exact deltas fit u16 because
+    // the complete-vocabulary path only accepts <= 65,535 tokens.
+    ensure!(words.len()<=u16::MAX as usize, "split Atlas projected alphabet");
+    for field in &mut tape.fields {
+        let mut projected=Vec::with_capacity(field.len());
+        for code in codes(field) {put_code(&mut projected,map[code as usize]);}
+        *field=projected.into_boxed_slice();
+    }
     drop(map);
     let mut phrases=phrases(&tape,&words);
-    let mut lists=vec![Rows::new();words.len()];
-    let mut start=0;
-    for (i,&end) in tape.ends.iter().enumerate() {
-        let field=&tape.tokens[start..end];
+    let mut lists=words.iter().map(|w|Rows::with_capacity(w.df as usize)).collect::<Vec<_>>();
+    for (i,field) in tape.fields.iter().enumerate() {
         let weight=WEIGHTS[i%3];
         let doc=(i/3) as u32;
-        for &k in field {
+        for k in codes(field) {
             if k!=0 {append(&mut lists[k as usize-1],doc,weight);}
         }
         grams(field,|g| {
             if let Some(rows)=phrases.get_mut(&g) {append(rows,doc,weight);}
         });
-        start=end;
     }
-    drop(tape.tokens);
+    drop(tape.fields);
     for (g,rows) in phrases {
         let mut key=String::from("^");
         for k in g {

@@ -549,6 +549,9 @@ fn transport(rows:&mut Rows,map:&[usize]) {
 fn pack_columns_at(docs:&[Doc],columns:&Columns,level:i32)->Result<(Vec<u8>,Value)> {
     pack_ordered(docs,columns,level,false)
 }
+#[path = "residual20.rs"]
+mod residual20;
+
 fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec<u8>,Value)> {
     ensure!((1..=MAX_DOCS).contains(&docs.len()) && (1..=MAX_KEYS).contains(&columns.len()),
             "invalid atlas dimensions");
@@ -562,6 +565,9 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
     if ranked {
         inverse.resize(docs.len(),0);
         for (i,id) in order.into_iter().enumerate() {inverse[id]=i;}
+        if columns.len()>=256 {
+            return residual20::pack(columns,&inverse,predictor,level);
+        }
     }
     let mut prior=Columns::new();
     let mut depth=BTreeMap::<String,usize>::new();
@@ -575,13 +581,7 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
     let mut raw=Vec::new();
     let mut delta=0usize;
     let mut postings=0usize;
-    // Rank order and edge semantics stay fixed. Group the short integer
-    // streams, suffixes and codec tags before entropy coding so a large
-    // posting list never breaks the next dictionary match.
-    let grouped=ranked && keys.len()>=256;
-    let mut streams:[Vec<u8>;6]=Default::default();
     if ranked {raw.push(0);}
-    if grouped {raw.push(0);}
     put(&mut raw,keys.len());
     for (name,original) in keys {
         let key=name.as_str();
@@ -618,20 +618,10 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         *modes.entry(data[0]).or_default()+=1;
         *sizes.entry(data[0]).or_default()+=data.len();
         let same=key.bytes().zip(prefix.bytes()).take_while(|(a,b)|a==b).count();
-        if grouped {
-            put(&mut streams[0],same);
-            put(&mut streams[1],key.len()-same);
-            put(&mut streams[2],data.len());
-            streams[3].extend_from_slice(&key.as_bytes()[same..]);
-            streams[4].push(data[0]);
-            streams[5].extend_from_slice(&data[1..]);
-            ensure!(streams.iter().map(Vec::len).sum::<usize>()<=MAX_RAW,"atlas column limit exceeded");
-        } else {
-            put(&mut raw,same);
-            blob(&mut raw,&key.as_bytes()[same..]);
-            blob(&mut raw,&data);
-            ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
-        }
+        put(&mut raw,same);
+        blob(&mut raw,&key.as_bytes()[same..]);
+        blob(&mut raw,&data);
+        ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
         prefix=key;
         prior.insert(name.clone(),rows);
         depth.insert(name.clone(),h);
@@ -639,9 +629,6 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
     drop(prior);
     drop(predictor);
     drop(nearest);
-    if grouped {
-        for stream in streams {blob(&mut raw,&stream);}
-    }
     let bytes=frame(&raw,level)?;
     Ok((bytes,json!({"modes":modes,"mode_payload_bytes":sizes,"max_depth":depth.values().max(),
         "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
@@ -725,6 +712,8 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
         count=input.num(MAX_KEYS)?;
         if count==0 {
             count=input.num(MAX_KEYS)?;
+            // Zero is outside both historical count domains.
+            if count==0 {return residual20::unpack(input,docs);}
             restored=interleave(input.0,count)?;
             input=Input(&restored);
         }

@@ -96,7 +96,9 @@ def exercise(binary, root):
         assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='atlas_sealed'").fetchone()
     call("--balanced", "--snapshot-swap", "--max-storage", "3TB", "init")
     slots = call("stats")["atlas"]
-    assert slots["active_slot_bytes"] == slots["draft_slot_bytes"] == 1_500_000_000_000
+    assert slots["dynamic_budget"] and slots["draft_reserved_bytes"] == 0, slots
+    assert 1_500_000_000_000 < slots["active_slot_bytes"] < 3_000_000_000_000, slots
+    assert slots["draft_slot_bytes"] == 3_000_000_000_000, slots
     assert put(report(i) for i in range(COUNT))["indexed"] == COUNT
     staged = sha256()
     with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
@@ -116,6 +118,8 @@ def exercise(binary, root):
     expect("quartzite", SAMPLES)
 
     original = files(live)
+    after = call("stats")["atlas"]
+    assert after["draft_slot_bytes"] == slots["draft_slot_bytes"] - sum(map(len, original.values()))
     assert len(original) == 1 and next(iter(original.values())).startswith(b"SIFT-ATLAS")
     copy = call("backup", backup)
     assert copy["complete"] and copy["atlas_bytes"] == sum(map(len, original.values())), copy

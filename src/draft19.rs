@@ -28,34 +28,111 @@ pub(crate) fn init(db:&Connection)->Result<()> {
         CREATE TABLE draft_dead(id INTEGER PRIMARY KEY);
         CREATE TABLE draft_space(id INTEGER PRIMARY KEY CHECK(id=1),reserved INTEGER NOT NULL CHECK(reserved>=0));
         INSERT INTO draft_space VALUES(1,0);
+        CREATE VIEW draft_budget20 AS SELECT bytes AS budget, reserved
+            FROM limits JOIN draft_space USING(id) WHERE id=1;
         CREATE TRIGGER draft_withdraw AFTER INSERT ON draft_dead BEGIN
             UPDATE atlas_clock SET invalidated=invalidated+1,rev=rev+1 WHERE id=1;
             INSERT OR IGNORE INTO atlas_pending VALUES(-1);
         END;")?;
     draft_keys::init(db)
 }
-fn half(db:&Connection)->Result<u64> {
-    Ok(db.query_row("SELECT bytes/2 FROM limits WHERE id=1",[],|r|r.get::<_,i64>(0))?.try_into()?)
+// Fresh 0.20a stores share a single limit. Presence of the view is the
+// durable policy marker, so reopening a 0.19a store never silently changes
+// its on-disk contract. The view costs no additional b-tree.
+pub(crate) fn dynamic(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='draft_budget20'")?.exists([])?)
+}
+fn budget(db:&Connection)->Result<u64> {
+    Ok(db.query_row("SELECT bytes FROM limits WHERE id=1",[],|r|r.get::<_,i64>(0))?.try_into()?)
 }
 pub(crate) fn reserved(db:&Connection)->Result<u64> {
     Ok(db.query_row("SELECT reserved FROM draft_space",[],|r|r.get::<_,i64>(0))?.try_into()?)
 }
+fn slots(db:&Connection)->Result<(u64,u64,bool)> {
+    let size=budget(db)?;
+    if !dynamic(db)? {return Ok((size/2,size/2,false));}
+    let sql=store::used(db)?.saturating_add(reserved(db)?);
+    Ok((size.saturating_sub(sql),size.saturating_sub(atlas_feed::published_bytes(db)?),true))
+}
 
-// Reserve the exact output only after encoding. A crawling writer takes
-// the same SQLite write lock before admission. A crash leaves a conservative
-// reservation until the supervisor has removed the abandoned stage.
-fn reserve(dir:&Path,bytes:u64)->Result<()> {
-    let mut writer=Store::open(dir,None)?;
+// Bound the transient checkpoint, including a pinned WAL. Dirty pages stay
+// in the writer until the admission check (cache_spill=off). In the worst
+// case each page is written once into a new WAL frame while the previous
+// WAL remains pinned. Reserve the WAL header, frame headers, index growth
+// and a handful of additional frames for manifest/cleanup transactions.
+// A failed check is inside the transaction, before the manifest switch.
+fn sql_peak(db:&Connection,dir:&Path)->Result<u64> {
+    let page=store::pragma(db,"page_size")?;
+    let count=store::pragma(db,"page_count")?;
+    let checkpoint=(count*page).saturating_sub(dir.join(store::DB).metadata()?.len());
+    let frames=count+8;
+    let wal=32+frames*(page+24);
+    let shm=frames.div_ceil(4000)*32768;
+    Ok(store::file_bytes(dir)?.saturating_add(checkpoint).saturating_add(wal).saturating_add(shm))
+}
+
+fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
+    let sql=sql_peak(db,dir)?;
+    let atlas=atlas_feed::published_bytes(db)?.saturating_add(reserved(db)?);
+    Ok(size.saturating_sub(atlas).saturating_sub(sql))
+}
+
+// The in-memory bootstrap uses the separately bounded RAM pager and does
+// not consume disk headroom until it has actual encoded shards to publish.
+pub(crate) fn memory_stage(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM pragma_database_list WHERE name='main' AND file=''")?.exists([])?)
+}
+pub(crate) fn writer_pool(db:&Connection,dir:&Path,size:u64)->Result<u64> {
+    if !dynamic(db)? {return Ok(workspace(size/2).saturating_sub(reserved(db)?));}
+    if memory_stage(db)? {return Ok(store::pragma(db,"max_page_count")?*store::pragma(db,"page_size")?);}
+    if dynamic_room(db,dir,size)?==0 {return Ok(0);}
+    Ok(size.saturating_sub(atlas_feed::published_bytes(db)?).saturating_sub(reserved(db)?))
+}
+
+fn bootstrap_room(db:&Connection,dir:&Path,size:u64,bytes:u64)->Result<()> {
+    ensure!(budget(db)?==size,"storage budget changed, retry bootstrap");
+    let available=if dynamic(db)? {dynamic_room(db,dir,size)?}
+        else {workspace(size/2).saturating_sub(store::file_bytes(dir)?)};
+    ensure!(bytes<=available,"RAM snapshot exceeds draft budget");
+    Ok(())
+}
+
+// The Atlas clock must already describe the *next* manifest. During a
+// swap the reservation is transferred to the retired files until unlink.
+// For a legacy bootstrap the old combined half-slot check still applies.
+pub(crate) fn commit_room(db:&Connection,dir:&Path,unretired:u64)->Result<()> {
+    let size=budget(db)?;
+    let active=atlas_feed::published_bytes(db)?;
+    if dynamic(db)? {
+        ensure!(sql_peak(db,dir)?.saturating_add(active).saturating_add(unretired)<=size,
+            "insufficient space for snapshot, unretired ranges and WAL checkpoint");
+    } else {
+        ensure!(store::file_bytes(dir)?.max(store::used(db)?).saturating_add(active)<=size/2,
+            "RAM publication exceeds slot budget");
+    }
+    Ok(())
+}
+
+// Reserve only after encoding. A crawling writer takes the same SQLite
+// write lock before admission. A crash leaves a conservative reservation
+// until the supervisor has removed the abandoned stage.
+fn reserve(writer:&mut Store,bytes:u64)->Result<()> {
+    let dir=&writer.dir;
     let tx=writer.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let cap=half(&tx)?;
-    ensure!(reserved(&tx)?==0 && store::file_bytes(dir)?.saturating_add(bytes)<=workspace(cap),
-        "insufficient draft workspace");
+    ensure!(reserved(&tx)?==0,"draft workspace already reserved");
+    let size=budget(&tx)?;
+    if dynamic(&tx)? {
+        ensure!(bytes<=dynamic_room(&tx,dir,size)?,"insufficient shared draft workspace");
+    } else {
+        ensure!(store::file_bytes(dir)?.saturating_add(bytes)<=workspace(size/2),
+            "insufficient draft workspace");
+    }
     tx.execute("UPDATE draft_space SET reserved=?",[i64::try_from(bytes)?])?;
     tx.commit()?;
     Ok(())
 }
 pub(crate) fn workspace(cap:u64)->u64 {
-    // Leave headroom for SQLite dirty pages, WAL frames and checkpointing.
+    // Pre-0.20a stores retain the original fixed split and headroom.
     cap-(cap/8).min(256<<20)
 }
 pub(crate) fn status(db:&Connection)->Result<Value> {
@@ -63,10 +140,10 @@ pub(crate) fn status(db:&Connection)->Result<Value> {
         "SELECT published,invalidated,bytes,(SELECT count(*) FROM atlas_pending),
             (SELECT count(*) FROM draft_files) FROM atlas_clock WHERE id=1",[],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
-    let cap=half(db)?;
+    let (active_cap,draft_cap,elastic)=slots(db)?;
     Ok(json!({"publication":seq,"invalidations":invalid,"bytes":bytes,
-        "pending_ranges":queue,"published_ranges":n,"active_slot_bytes":cap,
-        "draft_slot_bytes":cap,"draft_reserved_bytes":reserved(db)?,"snapshot_swap":true,
+        "pending_ranges":queue,"published_ranges":n,"dynamic_budget":elastic,"active_slot_bytes":active_cap,
+        "draft_slot_bytes":draft_cap,"draft_reserved_bytes":reserved(db)?,"snapshot_swap":true,
         "rolling":rolling(db)?}))
 }
 
@@ -140,9 +217,9 @@ pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
         hash.update(digest);
     }
     let identity=hash.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>();
-    let cap=half(db)?;
+    let (active_cap,draft_cap,elastic)=slots(db)?;
     Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":rows.len(),
-        "draft_files":runs.len(),"active_slot_bytes":cap,"draft_slot_bytes":cap,
+        "draft_files":runs.len(),"dynamic_budget":elastic,"active_slot_bytes":active_cap,"draft_slot_bytes":draft_cap,
         "rolling":rolling(db)?}))
 }
 
@@ -165,6 +242,9 @@ fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range
             let live=ids.iter().filter(|id|!dead.contains(*id)).count();
             let rows=if rolling {ids.len()} else {live};
             if end>start && n+rows>limit {break;}
+            // Avoid rewriting an otherwise clean base range merely to
+            // absorb a tiny recrawl. A dirty range is being rebuilt anyway.
+            if rolling && retired==0 && n>limit/2 && rows<n/4 {break;}
             retired+=ids.len()-live;
             n+=rows;
             end+=1;
@@ -180,7 +260,7 @@ fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range
     0..0
 }
 pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Value> {
-    let s=Store::reader(dir)?;
+    let mut s=Store::publisher(dir)?;
     let tx=s.db.unchecked_transaction()?;
     let rolling=rolling(&tx)?;
     let invalidated=tx.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
@@ -245,7 +325,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let name=stage.file_name().unwrap().to_str().context("invalid stage name")?;
         let path=stage.join("0000");
         fs::create_dir(&path)?;
-        reserve(dir,bytes)?;
+        reserve(&mut s,bytes)?;
         let mut out=File::create_new(path.join("atlas.sft"))?;
         out.write_all(&data)?;
         out.sync_all()?;
@@ -315,12 +395,17 @@ fn cleanup(db:&Connection,root:&Path)->Result<()> {
         .map(|s|s.map(|s|s.split('/').next().unwrap().to_owned()))
         .collect::<rusqlite::Result<_>>()?;
     clean(root,&keep)?;
-    db.execute("UPDATE draft_space SET reserved=0 WHERE reserved<>0",[])?;
+    if reserved(db)?!=0 {
+        // Make retirement durable before giving these bytes back to writers.
+        sync_dir(root)?;
+        db.execute("UPDATE draft_space SET reserved=0 WHERE reserved<>0",[])?;
+    }
     Ok(())
 }
 pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBool,compact:bool,maintenance:bool)->Result<Value> {
     let db=&s.db;
     let rolling=rolling(db)?;
+    let elastic=dynamic(db)?;
     let high:i64=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
     let starts=slot.starts;
     let mut publication_peak_bytes=0u64;
@@ -331,10 +416,12 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
     loop {
         ensure!(!stop.load(Relaxed),"shutdown requested");
         let mut append=db.prepare("SELECT 1 FROM docs WHERE id<=? LIMIT 1")?.exists([high])?;
-        let cap=half(db)?;
-        ensure!(cap==s.budget/2,"storage budget changed, retry refresh");
+        let size=budget(db)?;
+        ensure!(size==s.budget,"storage budget changed, retry refresh");
         let active=atlas_feed::published_bytes(db)?;
-        let pressure=active>=cap-cap/8;
+        let cap=size/2;
+        let pressure=if elastic {dynamic_room(db,&s.dir,size)?<(size/16).min(256<<20)}
+            else {active>=cap-cap/8};
         if append && compacted==0 && (pressure || compact) && db.prepare("SELECT 1 FROM draft_dead LIMIT 1")?.exists([])? {
             append=false;
         }
@@ -343,7 +430,8 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         let epoch:i64=db.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
         let tail=maintenance && !pressure && !compact;
         if !append {
-            if maintenance && compacted>0 {break;}
+            if maintenance && (compacted>0 || (!pressure && !compact &&
+                db.prepare("SELECT 1 FROM docs WHERE id>? LIMIT 1")?.exists([high])?)) {break;}
             let runs=files(db)?;
             if compact || pressure || (maintenance && runs.len()>=10) {
                 for (name,_) in &runs[group(&runs,&withdrawn(db)?,tail,rolling)] {
@@ -356,8 +444,12 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         let name:String=db.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
         let job=Job{bucket:if append {-1} else if tail {-3} else {-2},name,full:!append};
         if append {db.execute("DELETE FROM atlas_touches",[])?;}
-        let allowance=cap.saturating_sub(active.saturating_sub(freed))
-            .min(workspace(cap).saturating_sub(store::file_bytes(&s.dir)?));
+        // Old ranges remain on disk until the new transaction commits.
+        // Never credit their eventual deletion towards this reservation.
+        let allowance=if elastic {dynamic_room(db,&s.dir,size)?} else {
+            cap.saturating_sub(active.saturating_sub(freed))
+                .min(workspace(cap).saturating_sub(store::file_bytes(&s.dir)?))
+        };
         let path=root.join(&job.name);
         fs::create_dir(&path)?;
         File::create_new(path.join(".sift-stage"))?;
@@ -376,7 +468,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             ensure!(!stop.load(Relaxed),"shutdown requested");
             let tx=db.unchecked_transaction()?;
             tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1",[])?;
-            ensure!(reserved(&tx)?==m.bytes && half(&tx)?==cap,"draft reservation changed");
+            ensure!(reserved(&tx)?==m.bytes && budget(&tx)?==size,"draft reservation changed");
             if append {
                 let ids=&m.parts[0].ids;
                 ensure!(!tx.prepare("SELECT 1 FROM atlas_touches WHERE id<=? LIMIT 1")?.exists([ids[ids.len()-1]])?,
@@ -405,10 +497,15 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             }
             if let Some(p)=m.parts.first() {install(&tx,p,&m.token)?;}
             tx.execute("UPDATE atlas_clock SET bytes=(SELECT coalesce(sum(bytes),0) FROM draft_files)",[])?;
-            tx.execute("UPDATE draft_space SET reserved=0",[])?;
             let sidecars=store::file_bytes(&s.dir)?;
-            ensure!(atlas_feed::published_bytes(&tx)?<=half(&tx)? &&
-                sidecars.saturating_add(m.bytes)<=half(&tx)?,"snapshot slot budget exceeded");
+            if elastic {
+                tx.execute("UPDATE draft_space SET reserved=?",[i64::try_from(freed)?])?;
+                commit_room(&tx,&s.dir,freed)?;
+            } else {
+                tx.execute("UPDATE draft_space SET reserved=0",[])?;
+                ensure!(atlas_feed::published_bytes(&tx)?<=cap &&
+                    sidecars.saturating_add(m.bytes)<=cap,"snapshot slot budget exceeded");
+            }
             tx.commit()?;
             // Observe the overlap even if the polling interval misses it.
             // file_bytes counts SQL and its sidecars, not the Atlas files.
@@ -428,7 +525,16 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
         else if rolling {let _=db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");}
     }
     let tx=db.unchecked_transaction()?;
-    if tx.execute("DELETE FROM atlas_pending WHERE bucket=-1",[])?!=0 {
+    // Take the writer lock before checking for concurrent appends. A
+    // withdrawal of the final unpublished row leaves no input to retire().
+    let mut cleared=tx.execute("DELETE FROM atlas_pending WHERE bucket=-1",[])?;
+    if !tx.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])? {
+        cleared+=tx.execute("DELETE FROM atlas_pending",[])?;
+        tx.execute("DELETE FROM atlas_versions",[])?;
+        tx.execute("DELETE FROM atlas_touches",[])?;
+        tx.execute("DELETE FROM atlas_invalidations",[])?;
+    }
+    if cleared!=0 {
         tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1",[])?;
     }
     tx.commit()?;

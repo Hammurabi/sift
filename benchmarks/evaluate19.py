@@ -366,8 +366,15 @@ def build(root, engines, result, save):
             out["budget"] = {k: check.get(k, status["atlas"].get(k))
                              for k in ("active_slot_bytes", "draft_slot_bytes")}
             out["budget"]["total_bytes"] = budget
-            require(all(out["budget"][k] == budget // 2 for k in
-                        ("active_slot_bytes", "draft_slot_bytes")), "unequal snapshot slots")
+            if os.environ.get("SIFT_EVALUATE20") == "1":
+                out["budget"]["dynamic"] = check.get("dynamic_budget")
+                require(out["budget"]["dynamic"] is True and all(
+                    budget // 2 < out["budget"][k] <= budget
+                    for k in ("active_slot_bytes", "draft_slot_bytes")),
+                    "dynamic storage headroom missing on lightly loaded store")
+            else:
+                require(all(out["budget"][k] == budget // 2 for k in
+                            ("active_slot_bytes", "draft_slot_bytes")), "unequal snapshot slots")
         else:
             expanded, _ = identity(store)
         require(expanded == EXPANDED, "ordered URLs, IDs or body hashes differ")
@@ -597,11 +604,14 @@ def finish(root, engines, result, save):
     result["peaks"] = audit_peaks(out)
     result["checks"].update(result["peaks"]["checks"])
     result["merge_eligible"] = all(result["checks"].values())
+    if os.environ.get("SIFT_EVALUATE20") == "1":
+        from checks20 import pinned
+        pinned(result)
     print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
     save()
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            print("## SIFT 0.19a release checks", file=summary)
+            print("## SIFT frozen replay checks", file=summary)
             print("\nAll required criteria passed." if result["merge_eligible"] else
                   "\n**Keep this candidate off main.**", file=summary)
             print("\nThese checks use the 0.16 Passages ordinary and strict positional controls "

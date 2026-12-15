@@ -27,6 +27,8 @@ struct Projection {
     order: Vec<u32>,
     // Suffix minima at x=0, m/2, m and 2m, then the least slope.
     knots: Vec<[f64; 5]>,
+    // Independent minima in document order for block-max WAND.
+    blocks: Vec<f64>,
 }
 
 impl Projection {
@@ -52,7 +54,17 @@ impl Projection {
             }
             knots[i] = mins;
         }
-        Self { order, knots }
+        let blocks=rows.chunks(BLOCK).map(|chunk|chunk.iter().map(|&(d,w)|
+            (m+3.0*lens[d as usize] as f64)/w as f64
+        ).fold(f64::INFINITY,f64::min)).collect();
+        Self { order, knots, blocks }
+    }
+
+    // For L >= 0, (x + 3L)/x >= (m + 3L)/max(x,m). The bound remains
+    // valid for every live global average, including after a remask.
+    #[inline]
+    fn block_max(&self, block:usize, m:f64, x:f64, idf:f64)->f64 {
+        (1.0+1e-10)*idf*2.2/(1.0+1.5*self.blocks[block]/x.max(m))
     }
 
     #[inline]
@@ -300,7 +312,8 @@ impl Segment {
         for (k,rows) in &index.columns {
             if rows.len() >= 2*BLOCK {
                 let p = Projection::build(rows, &index.lens, index.avg);
-                memory += 256 + k.len() + 4*p.order.capacity() + 40*p.knots.capacity();
+                memory += 256 + k.len() + 4*p.order.capacity() + 40*p.knots.capacity()
+                    + 8*p.blocks.capacity();
                 projected.insert(k.clone(), p);
             }
         }
@@ -767,6 +780,69 @@ fn pair(expr:&Expr) -> Option<Pair> {
     }
 }
 
+// A monotone cursor for the scalar tail, skewed lists and other CPUs.
+#[inline]
+fn seek<'a>(rows:&mut &'a [(u32,u32)], doc:u32)->Option<u32> {
+    if rows.len()>=16 && rows[15].0<doc {
+        *rows=&rows[rows.partition_point(|p|p.0<doc)..];
+    } else {
+        while rows.first().is_some_and(|p|p.0<doc) {*rows=&rows[1..];}
+    }
+    rows.first().filter(|p|p.0==doc).map(|p|p.1)
+}
+
+// The low four bits of each nibble mark equal ordinal lanes in B for
+// one lane of A. Construct lanes explicitly: Rust tuples have no C ABI.
+#[cfg(all(target_arch="x86_64",target_feature="sse2"))]
+#[inline]
+fn lanes(a:&[(u32,u32)],b:&[(u32,u32)])->u32 {
+    use std::arch::x86_64::*;
+    // SAFETY: this function is built only with SSE2. All loads are
+    // bounds-checked scalar reads, with no alignment assumptions.
+    unsafe {
+        let v=_mm_setr_epi32(b[0].0 as i32,b[1].0 as i32,b[2].0 as i32,b[3].0 as i32);
+        let matches=|d:u32|_mm_movemask_ps(_mm_castsi128_ps(
+            _mm_cmpeq_epi32(v,_mm_set1_epi32(d as i32)))) as u32;
+        matches(a[0].0) | matches(a[1].0)<<4 | matches(a[2].0)<<8 | matches(a[3].0)<<12
+    }
+}
+
+// Emit common ordinals in increasing order with both unmodified weights.
+// A visitor can stop at the phrase verification budget.
+#[inline]
+fn intersect(mut a:&[(u32,u32)],mut b:&[(u32,u32)],mut visit:impl FnMut(u32,u32,u32)->bool) {
+    #[cfg(all(target_arch="x86_64",target_feature="sse2"))]
+    if a.len().max(b.len())/8<=a.len().min(b.len()) {
+        while a.len()>=4 && b.len()>=4 {
+            let (x,y)=(a[3].0,b[3].0);
+            if x>=b[0].0 && y>=a[0].0 {
+                let mut hits=lanes(a,b);
+                while hits!=0 {
+                    let bit=hits.trailing_zeros() as usize;
+                    let (doc,w)=a[bit/4];
+                    if !visit(doc,w,b[bit%4].1) {return;}
+                    hits&=hits-1;
+                }
+            }
+            if x<=y {a=&a[4..];}
+            if y<=x {b=&b[4..];}
+        }
+    }
+    if a.len()<=b.len() {
+        for &(d,w) in a {
+            if let Some(v)=seek(&mut b,d) {
+                if !visit(d,w,v) {return;}
+            }
+        }
+    } else {
+        for &(d,v) in b {
+            if let Some(w)=seek(&mut a,d) {
+                if !visit(d,w,v) {return;}
+            }
+        }
+    }
+}
+
 // The support function of the sum of two independent score envelopes
 // equals their summed upper bounds, even if the maximizing documents are
 // different. An OR operand unable to win alone only needs to be evaluated
@@ -775,7 +851,6 @@ fn pair(expr:&Expr) -> Option<Pair> {
 fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, keys:&[String],
        lists:&[&[(u32,u32)]], avg:f64, idf:&[f64]) {
     let (a,b)=(lists[0],lists[1]);
-    let lens=segment.lens();
     let mut left=false;
     let mut right=false;
     if out.count>=WINDOW && out.wanted!=0 {
@@ -796,31 +871,93 @@ fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, keys:&[String],
         left=x*BOOST_BOUND<out.floor;
         right=y*BOOST_BOUND<out.floor;
     }
-    // Intersect using the shorter axis. Gallop across long gaps instead of
-    // normalizing and scoring nonmatching documents. NOT always drives on A.
-    if !matches!(mode,Pair::Either) || left || right {
-        let reverse=match mode {
-            Pair::Both=>b.len()<a.len(),
-            Pair::Except=>false,
-            Pair::Either=>left && (!right || b.len()<a.len()),
-        };
-        let (lead,mut rest,first)=if reverse {(b,a,1)} else {(a,b,0)};
+    if let Slice::Hot(h,_,_)=segment {
+        if out.wanted!=0 && a.len().max(b.len())>=2*BLOCK {
+            let pa=h.projected.get(&keys[0]);
+            let pb=h.projected.get(&keys[1]);
+            if pa.is_some() || pb.is_some() && !matches!(mode,Pair::Except) {
+                // Both cursors remain inside one document-order block up
+                // to the earlier endpoint. Sum only bounds of active terms.
+                let mut i=0;
+                let mut j=0;
+                while i<a.len() || j<b.len() {
+                    if i==a.len() && !matches!(mode,Pair::Either)
+                        || j==b.len() && matches!(mode,Pair::Both) {break;}
+                    let end=|list:&[(u32,u32)],pos:usize| {
+                        if pos==list.len() {u32::MAX}
+                        else {list[((pos/BLOCK+1)*BLOCK).min(list.len())-1].0}
+                    };
+                    let last=end(a,i).min(end(b,j));
+                    let take=|list:&[(u32,u32)],pos:usize| {
+                        let n=((pos/BLOCK+1)*BLOCK).min(list.len());
+                        if n==pos || list[n-1].0<=last {n}
+                        else {pos+list[pos..n].partition_point(|p|p.0<=last)}
+                    };
+                    let next_i=take(a,i);
+                    let next_j=take(b,j);
+                    out.certify();
+                    let bound=|p:Option<&Projection>,pos:usize,next:usize,k:usize| {
+                        if pos==next {0.0} else {
+                            p.map_or(idf[k]*2.2,|p|p.block_max(pos/BLOCK,h.index.avg,avg,idf[k]))
+                        }
+                    };
+                    let x=bound(pa,i,next_i,0);
+                    let y=if matches!(mode,Pair::Except) {0.0} else {bound(pb,j,next_j,1)};
+                    let weak=(x+y)*BOOST_BOUND<out.floor;
+                    if !weak || out.count<WINDOW {
+                        pair_range(out,s,segment,mode,&a[i..next_i],&b[j..next_j],avg,idf,
+                            x*BOOST_BOUND<out.floor,y*BOOST_BOUND<out.floor,weak);
+                    }
+                    i=next_i;
+                    j=next_j;
+                }
+                return;
+            }
+        }
+    }
+    pair_range(out,s,segment,mode,a,b,avg,idf,left,right,false);
+}
+
+fn pair_range(out:&mut Window,s:u32,segment:Slice<'_>,mode:Pair,
+              a:&[(u32,u32)],b:&[(u32,u32)],avg:f64,idf:&[f64],
+              left:bool,right:bool,weak:bool) {
+    let lens=segment.lens();
+    // If neither singleton reaches the pivot threshold, only common
+    // postings can win. Until WINDOW is reached, count even skipped
+    // scores exactly using |A union B| = |A| + |B| - |A intersect B|.
+    if weak || matches!(mode,Pair::Both) || matches!(mode,Pair::Either) && left && right {
+        let mut common=0;
+        intersect(a,b,|d,w,v|{
+            if !segment.hidden(d) {
+                common+=1;
+                if !weak {
+                    let n=norm(lens[d as usize],avg);
+                    out.push(s,d,segment.id(d),idf[0]*packed::saturation(w,n)
+                        +idf[1]*packed::saturation(v,n));
+                }
+            }
+            true
+        });
+        if out.count<WINDOW {
+            out.count+=match mode {
+                Pair::Both=>common,
+                Pair::Except=>segment.count(a)-common,
+                Pair::Either=>segment.count(a)+segment.count(b)-common,
+            };
+        }
+        return;
+    }
+    // With the hit count already capped, WAND can advance past any
+    // noncompetitive singleton. NOT always drives on A.
+    if matches!(mode,Pair::Except) || out.count>=WINDOW && (left || right) {
+        let (lead,mut rest,first)=if matches!(mode,Pair::Either) && left {(b,a,1)} else {(a,b,0)};
         for &(d,w) in lead {
             if segment.hidden(d) {continue;}
-            if rest.len()>=16 && rest[15].0<d {
-                rest=&rest[rest.partition_point(|p|p.0<d)..];
-            } else {
-                while rest.first().is_some_and(|p|p.0<d) {rest=&rest[1..];}
-            }
-            let other=rest.first().filter(|p|p.0==d);
-            match mode {
-                Pair::Both if other.is_none()=>continue,
-                Pair::Except if other.is_some()=>continue,
-                _=>{}
-            }
+            let other=seek(&mut rest,d);
+            if matches!(mode,Pair::Except) && other.is_some() {continue;}
             let n=norm(lens[d as usize],avg);
             let mut score=idf[first]*packed::saturation(w,n);
-            if let Some(&(_,v))=other {score+=idf[1-first]*packed::saturation(v,n);}
+            if let Some(v)=other {score+=idf[1-first]*packed::saturation(v,n);}
             out.push(s,d,segment.id(d),score);
             out.count+=1;
         }
@@ -908,7 +1045,46 @@ struct Tapes {
 thread_local! {
     static TAPES:std::cell::RefCell<Tapes> = std::cell::RefCell::new(Tapes::default());
 }
-fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str)->Result<u32> {
+// A short ASCII passage is cheaper to stream once than to tokenize,
+// allocate and cache. Bit k tracks a matching prefix of length k+1.
+// Restart at every token so repeated words and overlapping phrases work.
+fn ascii_occurrences(text:&str,terms:&[String])->u32 {
+    let mut state=0u32;
+    let mut count=0;
+    let last=1u32<<(terms.len()-1);
+    for token in text.as_bytes().split(|b|!b.is_ascii_alphanumeric()) {
+        if token.is_empty() {continue;}
+        let token=&token[..token.len().min(32768)];
+        let mut active=(state<<1 | 1) & (2*last-1);
+        state=0;
+        while active!=0 {
+            let k=active.trailing_zeros();
+            if token.eq_ignore_ascii_case(terms[k as usize].as_bytes()) {state|=1<<k;}
+            active&=active-1;
+        }
+        count+=u32::from(state & last!=0);
+    }
+    count
+}
+
+fn direct_frequency(d:&Doc,terms:&[String])->Option<u32> {
+    let fields=[(&d.display,5),(&d.title,25),(&d.url,2)];
+    let mut bytes=0;
+    let mut sum=0;
+    for (field,weight) in fields.into_iter().chain(d.quotes.iter()
+        .filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(q,5))) {
+        bytes+=field.len();
+        if bytes>1024 || !field.is_ascii() {return None;}
+        sum+=weight*ascii_occurrences(field,terms);
+    }
+    Some(sum)
+}
+
+fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str,
+                    terms:&[String])->Result<u32> {
+    if let (None,Slice::Hot(h,_,_))=(db,seg) {
+        if let Some(n)=direct_frequency(&h.index.docs[doc as usize],terms) {return Ok(n);}
+    }
     let source=match seg {
         Slice::Hot(s,_,_)=>s.source_id,
         Slice::Cold(r)=>r.source_id,
@@ -978,16 +1154,28 @@ fn recover_phrase(db:Option<&Connection>,seg:Slice<'_>,terms:&[String],budget:&m
         *axis=list;
     }
     axes.sort_unstable_by_key(|list|list.len());
-    let needle=format!("\0{}\0",terms.join("\0"));
-    for &(doc,_) in axes[0] {
-        if seg.hidden(doc) || axes[1..].iter().any(|list|
-            list.binary_search_by_key(&doc,|p|p.0).is_err()) {continue;}
-        if *budget==0 {return Ok((rows,true));}
+    // Bound the buffer by the original query-wide budget. Probe one
+    // extra candidate to distinguish exhaustion from an exact fit.
+    let mut docs=Vec::with_capacity(axes[0].len().min(*budget));
+    let mut third=axes.get(2).copied();
+    let mut incomplete=false;
+    intersect(axes[0],axes[1],|doc,_,_|{
+        if seg.hidden(doc) {return true;}
+        if let Some(axis)=third.as_mut() {
+            if seek(axis,doc).is_none() {return true;}
+        }
+        if *budget==0 {incomplete=true;return false;}
         *budget-=1;
-        let frequency=phrase_frequency(db,seg,doc,&needle)?;
+        docs.push(doc);
+        true
+    });
+    if docs.is_empty() {return Ok((rows,incomplete));}
+    let needle=format!("\0{}\0",terms.join("\0"));
+    for doc in docs {
+        let frequency=phrase_frequency(db,seg,doc,&needle,terms)?;
         if frequency>0 {rows.push((doc,frequency));}
     }
-    Ok((rows,false))
+    Ok((rows,incomplete))
 }
 
 // Any operand in the removed branch can change whether a document is
@@ -1569,12 +1757,82 @@ mod tests {
     }
 
     #[test]
+    fn intersection_lanes_and_scalar_tails_match_binary_search() {
+        for n in [0u32,1,3,4,5,7,17,63,64,65,257] {
+            for step in [1u32,2,3,4,13,113] {
+                let a=(0..n).filter(|i|i%3!=1).map(|i|(u32::MAX-n+i,2*i+1)).collect::<Rows>();
+                let b=(0..n).filter(|i|i%step==0).map(|i|(u32::MAX-n+i,3*i+2)).collect::<Rows>();
+                for (x,y) in [(&a,&b),(&b,&a),(&a,&a)] {
+                    let expected=x.iter().filter_map(|&(d,w)|y.binary_search_by_key(&d,|v|v.0)
+                        .ok().map(|j|(d,w,y[j].1))).collect::<Vec<_>>();
+                    let mut actual=vec![];
+                    intersect(x,y,|d,w,v|{actual.push((d,w,v));true});
+                    assert_eq!(actual,expected);
+                    actual.clear();
+                    intersect(x,y,|d,w,v|{actual.push((d,w,v));actual.len()<5});
+                    assert_eq!(actual,expected[..expected.len().min(5)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_verification_matches_normalized_tapes()->Result<()> {
+        let mut d=Doc {display:"A-a a A!! aba B. b".into(),title:"A A B".into(),
+            url:"https://a.a/A-b".into(),quotes:vec![(0,"a a".into()),(100,"B A a".into())],
+            ..Default::default()};
+        let mut tape=Tape::new(&store::Document {
+            text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()
+        })?;
+        tape.append_quote(&d.quotes[1].1)?;
+        for q in ["a a","a a a","a b","a b a","b b","b b b","aba b","b https"] {
+            let terms=crate::tokenize::words(q)?;
+            let needle=format!("\0{}\0",terms.join("\0"));
+            assert_eq!(direct_frequency(&d,&terms),Some(tape.frequency(&needle)));
+        }
+        d.display="café".into();
+        assert_eq!(direct_frequency(&d,&["a".into(),"a".into()]),None);
+        Ok(())
+    }
+
+    #[test]
+    fn block_pruning_keeps_counts_before_saturation_under_masks()->Result<()> {
+        let run=seg(0..701)?;
+        let mut mask=vec![0u8;88];
+        for i in (0..701).step_by(5) {mask[i/8]|=1<<(i%8);}
+        let view=Slice::Hot(&run,&mask,true);
+        let keys=vec!["b".to_owned(),"c".to_owned()];
+        let a=run.index.columns.get("b").unwrap();
+        let b=run.index.columns.get("c").unwrap();
+        for mode in [Pair::Both,Pair::Either,Pair::Except] {
+            let count=(0u32..701).filter(|&i|i%5!=0 && match mode {
+                Pair::Both=>i%3!=0 && i%7==0,
+                Pair::Either=>i%3!=0 || i%7==0,
+                Pair::Except=>i%3!=0 && i%7!=0,
+            }).count();
+            for floor in [0.0,0.5,10.0] {
+                let mut out=Window::new(8);
+                out.floor=floor;
+                two(&mut out,0,view,mode,&keys,&[a,b],100.0,&[0.1,1.0]);
+                assert_eq!(out.count,count);
+                if floor==10.0 {assert!(out.points.is_empty());}
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn envelope_bounds_hold_at_and_between_knots_and_after_large_drift() {
         let index = fixture(0..4096);
         let rows = &index.columns["a"];
         let m = index.avg;
         let p = Projection::build(rows,&index.lens,m);
         for x in [1.0,1.1,199.0,m*0.49,m*0.5,m*0.8,m,m*1.1,m*2.0,m*2.1,4_194_304.0] {
+            for (i,chunk) in rows.chunks(BLOCK).enumerate() {
+                let ceiling=p.block_max(i,m,x,1.0);
+                assert!(chunk.iter().all(|&(d,w)|
+                    packed::saturation(w,norm(index.lens[d as usize],x))<=ceiling));
+            }
             let mut max: f64 = 0.0;
             for (i,chunk) in p.order.chunks(BLOCK).enumerate().rev() {
                 for &entry in chunk {

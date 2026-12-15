@@ -98,19 +98,12 @@ pub(crate) fn retained(d: &store::Document) -> (&'static str, &str) {
     ("passage", d.text[..end].trim_end_matches(boundary))
 }
 
-fn digest(text: &str) -> [u8;32] {
-    let mut hash = blake3::Hasher::new();
-    for word in text.split_whitespace() {
-        hash.update(word.as_bytes());
-        hash.update(&[0]);
-    }
-    *hash.finalize().as_bytes()
-}
+use crate::draft_words::{digest, Capture};
 
 pub(crate) fn encode_draft(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<Vec<u8>> {
-    let (pages,columns,complete)=prepare(docs,digests,signals)?;
+    let (pages,columns,complete)=prepare(docs,digests,signals,None)?;
     encode(pages,columns,complete)
 }
 
@@ -118,9 +111,11 @@ pub(crate) fn encode_draft(
 // top-k selection can lose a term just outside a shard's vocabulary even
 // when that term is globally important. Partition only after scoring.
 pub(crate) fn encode_shards(
-    docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
+    captured: Capture, digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<Vec<(usize,Vec<u8>)>> {
-    let (pages,columns,complete)=prepare(docs,digests,signals)?;
+    let (docs,leads,projection)=captured.finish(digests)?;
+    let (pages,columns,complete)=prepare(&docs,digests,signals,Some((&leads,projection)))?;
+    drop((docs,leads));
     let n=pages.len();
     let groups=n.div_ceil(crate::draft19::ROLLING_LIMIT);
     if groups==1 {return Ok(vec![(n,encode(pages,columns,complete)?)]);}
@@ -228,17 +223,32 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
 
 fn prepare(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
+    captured: Option<(&[Box<[u8]>],crate::draft_words::Projection)>,
 ) -> Result<(Vec<Doc>,Columns,bool)> {
     ensure!((1..=LIMIT).contains(&docs.len()) && digests.len()==docs.len()
             && signals.len()==docs.len(), "invalid Atlas draft extent");
-    let (lens, columns, salient) = crate::draft_words::columns(docs)?;
+    let (leads,(lens,columns,salient))=match captured {
+        Some((leads,projection)) => {
+            ensure!(leads.len()==docs.len(),"missing streaming draft lead");
+            (Some(leads),projection)
+        }
+        None => (None,crate::draft_words::columns(docs)?),
+    };
     ensure!(lens.len()==docs.len(), "missing draft norms");
     let tokens = lens.iter().map(|&len| u64::from(len)).sum::<u64>();
     let needs=if salient.is_empty() {Vec::new()} else {witnesses(&columns,&lens,tokens)};
     let mut pages = Vec::with_capacity(docs.len());
     let mut bytes = 0usize;
     for (i,d) in docs.iter().enumerate() {
-        let (mut tier, lead) = retained(d);
+        let decoded;
+        let (mut tier, lead) = if let Some(leads)=leads {
+            // Capture verified the full body before discarding its suffix.
+            decoded=store::unpack(&leads[i])?;
+            (d.tier.as_str(),decoded.as_str())
+        } else {
+            ensure!(digest(&d.text)==digests[i], "draft body identity mismatch");
+            retained(d)
+        };
         let (text,quotes)=if let Some(strong)=salient.get(i) {
             let cap=crate::draft_words::display_limit(lead,*strong);
             cut(lead,cap,&needs[i])
@@ -247,7 +257,6 @@ fn prepare(
         bytes+=quotes.iter().map(|(_,q)|q.len()+12).sum::<usize>();
         bytes += d.url.len() + d.title.len() + d.lang.len() + text.len() + 96;
         ensure!(bytes <= MAX_RAW, "split large draft document plane");
-        ensure!(digest(&d.text)==digests[i], "draft body identity mismatch");
         let (seo,pagerank) = signals[i];
         ensure!(lens[i]>0 && [seo,pagerank,d.quality].into_iter()
             .all(|v| (0.0..=1.0).contains(&v)), "invalid draft rank signal");
