@@ -575,7 +575,13 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
     let mut raw=Vec::new();
     let mut delta=0usize;
     let mut postings=0usize;
+    // Rank order and edge semantics stay fixed. Group the short integer
+    // streams, suffixes and codec tags before entropy coding so a large
+    // posting list never breaks the next dictionary match.
+    let grouped=ranked && keys.len()>=256;
+    let mut streams:[Vec<u8>;6]=Default::default();
     if ranked {raw.push(0);}
+    if grouped {raw.push(0);}
     put(&mut raw,keys.len());
     for (name,original) in keys {
         let key=name.as_str();
@@ -612,10 +618,20 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         *modes.entry(data[0]).or_default()+=1;
         *sizes.entry(data[0]).or_default()+=data.len();
         let same=key.bytes().zip(prefix.bytes()).take_while(|(a,b)|a==b).count();
-        put(&mut raw,same);
-        blob(&mut raw,&key.as_bytes()[same..]);
-        blob(&mut raw,&data);
-        ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
+        if grouped {
+            put(&mut streams[0],same);
+            put(&mut streams[1],key.len()-same);
+            put(&mut streams[2],data.len());
+            streams[3].extend_from_slice(&key.as_bytes()[same..]);
+            streams[4].push(data[0]);
+            streams[5].extend_from_slice(&data[1..]);
+            ensure!(streams.iter().map(Vec::len).sum::<usize>()<=MAX_RAW,"atlas column limit exceeded");
+        } else {
+            put(&mut raw,same);
+            blob(&mut raw,&key.as_bytes()[same..]);
+            blob(&mut raw,&data);
+            ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
+        }
         prefix=key;
         prior.insert(name.clone(),rows);
         depth.insert(name.clone(),h);
@@ -623,6 +639,9 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
     drop(prior);
     drop(predictor);
     drop(nearest);
+    if grouped {
+        for stream in streams {blob(&mut raw,&stream);}
+    }
     let bytes=frame(&raw,level)?;
     Ok((bytes,json!({"modes":modes,"mode_payload_bytes":sizes,"max_depth":depth.values().max(),
         "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
@@ -659,6 +678,39 @@ fn prediction_keys(raw:&[u8],count:usize)->Result<HashMap<String,Rows>> {
     Ok(keys)
 }
 
+// A zero ranked count was invalid in earlier files. It now introduces a
+// bounded, nonrecursive transpose. The legacy decoder still verifies every
+// UTF-8 suffix, dependency and reconstructed integer frequency.
+fn interleave(raw:&[u8],n:usize)->Result<Vec<u8>> {
+    ensure!((1..=MAX_KEYS).contains(&n) && raw.len()<=MAX_RAW,"invalid column count");
+    let mut input=Input(raw);
+    let mut prefixes=Input(input.blob(MAX_RAW)?);
+    let mut widths=Input(input.blob(MAX_RAW)?);
+    let mut sizes=Input(input.blob(MAX_RAW)?);
+    let mut labels=Input(input.blob(MAX_RAW)?);
+    let mut tags=Input(input.blob(n)?);
+    let mut data=Input(input.blob(MAX_RAW)?);
+    input.done()?;
+    ensure!(tags.0.len()==n,"missing grouped tags");
+    let mut out=Vec::with_capacity(raw.len());
+    let mut last=0;
+    for _ in 0..n {
+        let prefix=prefixes.num(last)?;
+        let width=widths.num(512-prefix)?;
+        let size=sizes.num(32<<20)?;
+        ensure!(size>0,"empty grouped posting");
+        last=prefix+width;
+        put(&mut out,prefix);
+        blob(&mut out,labels.take(width)?);
+        put(&mut out,size);
+        out.push(tags.byte()?);
+        out.extend_from_slice(data.take(size-1)?);
+    }
+    prefixes.done()?; widths.done()?; sizes.done()?;
+    labels.done()?; tags.done()?; data.done()?;
+    Ok(out)
+}
+
 fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     ensure!((1..=MAX_DOCS).contains(&docs.len()) && raw.len()<=MAX_RAW,"invalid atlas dimensions");
     let mut input=Input(raw);
@@ -668,8 +720,14 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     let mut total=0usize;
     let mut count=input.num(MAX_KEYS)?;
     let ranked=count==0;
+    let restored;
     let order=if ranked {
         count=input.num(MAX_KEYS)?;
+        if count==0 {
+            count=input.num(MAX_KEYS)?;
+            restored=interleave(input.0,count)?;
+            input=Input(&restored);
+        }
         score_order(docs)
     } else {(0..docs.len()).collect()};
     let mut predictor=prediction_keys(input.0,count)?;

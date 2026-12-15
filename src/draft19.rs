@@ -7,7 +7,7 @@ use crate::{atlas_source,store,draft_keys};
 pub(crate) mod ram_bootstrap;
 
 const LIMIT:usize=32_768;
-pub(crate) const ROLLING_LIMIT:usize=3_072;
+pub(crate) const ROLLING_LIMIT:usize=4_352;
 
 // The RAM bootstrap installs this marker together with its first shard set.
 // Both the supervisor and any newly spawned workers must agree after restart.

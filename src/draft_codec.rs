@@ -287,7 +287,7 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
     let pages=doc_frame_at(&docs,&order,if large {18} else {5},large)?;
-    let (scores,_)=pack_ordered(&docs,&columns,if large {12} else {5},large)?;
+    let (scores,_)=pack_ordered(&docs,&columns,if large {15} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());
@@ -380,6 +380,23 @@ pub(crate) fn merge_drafts(
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn grouped_scores_round_trip_and_reject_bad_stream_extents() -> Result<()> {
+        let docs=vec![Doc {len:1,tier:"full".into(),display:"earth".into(),..Doc::default()}];
+        let mut columns=Columns::new();
+        for i in 0..512u32 {columns.insert(format!("école{i}"),vec![(0,i+1)]);}
+        columns.insert("earth".into(),vec![(0,5)]);
+        let (encoded,_)=pack_ordered(&docs,&columns,2,true)?;
+        let mut raw=Input(&encoded).frame()?;
+        assert!(raw.starts_with(&[0,0]));
+        assert_eq!(unpack_columns(&raw,&docs)?,columns);
+        assert!(unpack_columns(&raw[..raw.len()-1],&docs).is_err());
+        raw.push(0);
+        assert!(unpack_columns(&raw,&docs).is_err());
+        assert!(unpack_columns(&[0,0,0],&docs).is_err());
+        Ok(())
+    }
 
     #[test]
     fn grouped_intervals_keep_absolute_offsets_and_read_legacy_frames() -> Result<()> {
