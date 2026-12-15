@@ -1,0 +1,114 @@
+name: 0.12 matched readers
+on:
+  push:
+    paths: ['.github/workflows/matched12.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    env:
+      GH_TOKEN: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus: [web, scifact, arabic, steady]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Host and inputs
+        env:
+          CORPUS: ${{ matrix.corpus }}
+          PAGES: 100000
+        run: |
+          set -euo pipefail
+          if [[ "$CORPUS" == steady ]]; then CORPUS=web; fi
+          uname -a; df -h /; lscpu | head -25; free -h
+          mkdir -p "$RUNNER_TEMP/out"
+          args=()
+          if [[ "$CORPUS" == web ]]; then args+=(--limit "$PAGES"); fi
+          python3 -I benchmarks/suite/corpus.py "$CORPUS" "$RUNNER_TEMP/corpus" "${args[@]}"
+          {
+            uname -srv
+            lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+            python3 --version
+            echo "Revision: $GITHUB_SHA"
+            echo "Workflow: $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          } > "$RUNNER_TEMP/out/host.txt"
+          cp "$RUNNER_TEMP/corpus/meta.json" "$RUNNER_TEMP/out/meta.json"
+          python3 -c 'import json,sys;print("SOURCE",json.dumps(json.load(open(sys.argv[1])),separators=(",",":")))' "$RUNNER_TEMP/corpus/meta.json"
+      - name: Restore 0.10, Lucene, PISA, Tantivy
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y libtbb12
+          for name in lucene tantivy sift pisa; do
+            job=49459305940
+            if [[ "$name" == pisa ]]; then job=49459893552; fi
+            gh run download "$job" --name "suite-$name" -D "$RUNNER_TEMP/engines"
+            tar xzf "$RUNNER_TEMP/engines/$name.tar.gz"
+          done
+          mkdir -p target/suite/sift10
+          mv target/release/examples/benchmark_reader target/suite/sift10/benchmark_reader
+          python3 -I benchmarks/suite/smoke.py sqlite
+      - name: Matched controls
+        if: matrix.corpus != 'steady'
+        run: |
+          set -uo pipefail
+          failed=0
+          for name in sqlite sift10 lucene tantivy elastic meili typesense vespa pisa; do
+            echo "Testing $name at $(date -u)"
+            case "$name" in
+              elastic|meili|typesense|vespa)
+                bash "benchmarks/suite/$name.sh" && python3 -I benchmarks/suite/smoke.py "$name" || { failed=1; continue; };;
+            esac
+            timeout 30m python3 -I benchmarks/suite/run.py "$name" "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/out" || failed=1
+          done
+          echo "$failed" > "$RUNNER_TEMP/out/controls"
+      - name: Restore 0.11 and tested 0.12
+        run: |
+          set -euo pipefail
+          for i in {1..150}; do
+            record=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=verify-012&event=push&status=success" --jq '.workflow_runs[] | select(.path==".github/workflows/build12.yml") | [.id,.head_sha] | @tsv' 2>/dev/null | head -1 || :)
+            if [[ -n "$record" ]]; then
+              read -r run rev <<< "$record"
+              echo "CANDIDATE $run $rev"
+              echo "$run $rev" > "$RUNNER_TEMP/out/candidate.txt"
+              gh run download 49474040515 -n base11 -D "$RUNNER_TEMP"
+              tar xzf "$RUNNER_TEMP/base.tar.gz"
+              mkdir -p target/suite/sift11
+              mv target/release/examples/benchmark_reader target/suite/sift11/benchmark_reader
+              gh run download "$run" -n rc12 -D "$RUNNER_TEMP"
+              tar xzf "$RUNNER_TEMP/rc12.tar.gz"
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
+      - name: Candidates
+        if: matrix.corpus != 'steady'
+        run: |
+          set -uo pipefail
+          failed=$(cat "$RUNNER_TEMP/out/controls")
+          for name in sift11 sift tokens discovery balanced exact impact; do
+            echo "Testing $name at $(date -u)"
+            timeout 30m python3 -I benchmarks/suite/run.py "$name" "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/out" || failed=1
+          done
+          exit "$failed"
+      - name: Rotate local readers after a longer warm-up
+        if: matrix.corpus == 'steady'
+        run: |
+          set -euo pipefail
+          python3 -I benchmarks/suite/steady.py "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/out/steady.txt"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: measurements-${{ matrix.corpus }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
