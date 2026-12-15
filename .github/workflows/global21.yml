@@ -1,0 +1,107 @@
+name: SIFT 0.21a global Common Crawl replay
+on:
+  push:
+    branches: [sift-0.21a]
+  workflow_dispatch:
+    inputs:
+      million:
+        description: Continue the 100k trial through one million pages
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  global:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[global21]') || contains(github.event.head_commit.message, '[smoke21]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      PREVIOUS: e8a673cd6a8189e37590d804ad401e5e83bb2b98
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+          persist-credentials: false
+      - name: Record host and toolchain
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: restore
+        with:
+          key: global21-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            web20-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Build candidate
+        run: |
+          cargo build --release --locked --bin sift
+          mkdir -p candidate/licenses
+          cp target/release/sift candidate/
+          cp licenses/* candidate/licenses/
+          candidate/sift --version
+      - uses: actions/upload-artifact@v5
+        with:
+          name: global21-binary
+          path: candidate/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build pinned 0.18a
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          if [ -x target/sift-previous ] && target/sift-previous --version | grep -q '^sift 0.18'; then exit 0; fi
+          cargo clean --release -p sift
+          cargo build --manifest-path previous/Cargo.toml --release --locked --bin sift
+          cp target/release/sift target/sift-previous
+          cargo clean --manifest-path previous/Cargo.toml --release -p sift
+      - name: Save dependencies and baseline executable
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+
+      - name: Verify the selector and build one globally searchable 100,000-page index
+        run: |
+          python3 -I benchmarks/test_global21.py
+          df -h "$RUNNER_TEMP"
+          python3 -I benchmarks/global21.py candidate/sift target/sift-previous \
+            --workspace "$RUNNER_TEMP/global21" --output "$RUNNER_TEMP/global21.json" --pages 100000
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: global21-100k
+          path: ${{ runner.temp }}/global21.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Append 900,000 fresh records and rerun global search and live publication
+        if: success() && (inputs.million || contains(github.event.head_commit.message, '[global21]'))
+        timeout-minutes: 175
+        run: |
+          cp "$RUNNER_TEMP/global21.json" "$RUNNER_TEMP/million21.json"
+          python3 -I benchmarks/global21.py candidate/sift target/sift-previous \
+            --workspace "$RUNNER_TEMP/global21" --output "$RUNNER_TEMP/million21.json" --pages 1000000
+      - uses: actions/upload-artifact@v5
+        if: always() && (inputs.million || contains(github.event.head_commit.message, '[global21]'))
+        with:
+          name: global21-million
+          path: ${{ runner.temp }}/million21.json
+          retention-days: 30
+          if-no-files-found: warn
