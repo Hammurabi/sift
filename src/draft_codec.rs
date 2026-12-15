@@ -81,7 +81,7 @@ fn intersect(common:&mut Option<BTreeSet<String>>, columns:&Columns,
 
 // Match the automatic source tier used by compile15::Tape. Replaying a
 // full capture from a draft should not upgrade its original evidence tier.
-fn retained(d: &store::Document) -> (&'static str, &str) {
+pub(crate) fn retained(d: &store::Document) -> (&'static str, &str) {
     let full = d.text.len() <= 1024 || d.quality >= 0.8;
     let mut end = if full {
         d.text.len().min(16_384)
@@ -153,26 +153,11 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     let order = layout(&docs, &columns, true);
     ensure!(order.len()==docs.len() && order.iter().all(|&i| i<docs.len()),
             "invalid draft placement");
-    let direct = (0..docs.len()).collect::<Vec<_>>();
-    // Compare complete byte prices for ordinary and geometric order. Use
-    // stronger entropy coding for archived cohorts than for tiny live edits.
-    let large = docs.len() >= 512;
-    let mut pages = doc_frame(&docs, &direct)?;
-    let mut geometric = false;
-    if order != direct {
-        let trial = doc_frame(&docs, &order)?;
-        geometric = trial.len() < pages.len();
-        if geometric { pages = trial; }
-    }
-    if large {
-        let trial = doc_frame_at(&docs, if geometric {&order} else {&direct}, 19)?;
-        if trial.len() < pages.len() { pages = trial; }
-    }
-    let (mut scores,_) = pack_columns_at(&docs, &columns, if large {17} else {9})?;
-    if large {
-        let trial=pack_ordered(&docs,&columns,17,true)?.0;
-        if trial.len()<scores.len() {scores=trial;}
-    }
+    // Physical placement and the posting permutation solve different
+    // problems. Use one entropy pass per frame for continuous publication.
+    let large=docs.len()>=512;
+    let pages=doc_frame_at(&docs,&order,if large {19} else {5})?;
+    let (scores,_)=pack_ordered(&docs,&columns,if large {13} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());

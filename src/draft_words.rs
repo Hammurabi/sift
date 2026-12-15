@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
 type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
-const MAX_TERMS: usize = 53_248;
+const MAX_TERMS: usize = 36_864;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
 const MAX_CANDIDATES: usize = 1_700_000;
-const HEAD: usize = 31_744;
+const HEAD: usize = 15_360;
 const ARABIC: usize = 12_288;
 const PHRASES: usize = 3_072;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
@@ -23,8 +23,10 @@ struct Tape {
     // Exclusive offsets after the body, title, then URL of each page.
     ends: Vec<usize>,
     lengths: Vec<u32>,
+    visible: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct Word {
     text: String,
     df: u32,
@@ -38,12 +40,18 @@ fn read(docs: &[Document]) -> Result<(Tape, Vec<Word>)> {
     let mut bytes = 0;
     let mut tape = Tape {
         tokens: Vec::new(), ends: Vec::with_capacity(3 * docs.len()),
-        lengths: Vec::with_capacity(docs.len()),
+        lengths: Vec::with_capacity(docs.len()), visible:Vec::with_capacity(docs.len()),
     };
     for (i,d) in docs.iter().enumerate() {
         let start = tape.tokens.len();
-        for field in [&d.text, &d.title, &d.url] {
+        for (f,field) in [&d.text, &d.title, &d.url].into_iter().enumerate() {
             let words = tokenize::stream_words(field)?;
+            if f==0 {
+                let (_,lead)=crate::atlas16::retained(d);
+                let covered=if lead.is_empty() {0} else if lead.len()==d.text.len() {words.len()}
+                    else {tokenize::stream_words(lead)?.len().min(words.len())};
+                tape.visible.push(covered);
+            }
             ensure!(tape.tokens.len()+words.len() <= MAX_TOKENS, "split Atlas token tape");
             for w in words {
                 if w.is_empty() || w.len() > 128 {
@@ -192,16 +200,88 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
     order.into_iter().map(|(_,_,gram)| (gram,Vec::new())).collect()
 }
 
+// A word or adjacent pair whose occurrences are all visible can be
+// answered from the document frame. Spend the supplement where an exposed
+// lexical feature has support outside that frame. No query log is needed.
+fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
+    let n=vocab.len()+1;
+    let mut labels=vec!["";n];
+    let mut info=vec![0usize;n];
+    for w in vocab {
+        let i=w.code as usize;
+        labels[i]=&w.text;
+        if w.text.chars().all(char::is_alphabetic) {
+            info[i]=w.text.chars().count();
+        }
+    }
+    let mut presence=vec![0u8;n];
+    let mut pairs=HashMap::<[u32;2],u8>::new();
+    let mut at=0;
+    for (f,&end) in tape.ends.iter().enumerate() {
+        let exposed=if f%3==0 {at+tape.visible[f/3]} else {end};
+        let mut last=0;
+        for (i,&word) in tape.tokens[at..end].iter().enumerate() {
+            let flag=if at+i<exposed {1} else {2};
+            let k=word as usize;
+            presence[k]|=flag;
+            if info[k]>=4 && info[last]>=4 && info[k]+info[last]>=10 {
+                let pair=[last as u32,word];
+                if flag==1 && pairs.len()<1_200_000 {pairs.entry(pair).or_default();}
+            }
+            last=k;
+        }
+        at=end;
+    }
+    // A word is worth a column here if it is both visible and missing
+    // elsewhere. Retain uncommon long content words across scripts.
+    let mut singles=HashMap::<u32,Rows>::new();
+    for i in 1..n {
+        if head[i]==0 && presence[i]==3 && info[i]>=8 {singles.insert(i as u32,vec![]);}
+    }
+    let mut support=HashMap::<[u32;2],Rows>::new();
+    at=0;
+    for (f,&end) in tape.ends.iter().enumerate() {
+        let (doc,w)=((f/3) as u32,WEIGHTS[f%3]);
+        let exposed=if f%3==0 {at+tape.visible[f/3]} else {end};
+        let mut last=0u32;
+        for (i,&word) in tape.tokens[at..end].iter().enumerate() {
+            if let Some(rows)=singles.get_mut(&word) {append(rows,doc,w);}
+            if info[last as usize]>=4 && info[word as usize]>=4 {
+                let pair=[last,word];
+                if let Some(hidden)=pairs.get_mut(&pair) {
+                    if at+i>=exposed {*hidden=1;}
+                    append(support.entry(pair).or_default(),doc,w);
+                }
+            }
+            last=word;
+        }
+        at=end;
+    }
+    let mut out=Columns::new();
+    for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
+    for (pair,rows) in support {
+        if pairs[&pair]!=0 {
+            let [a,b]=pair;
+            out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
+        }
+    }
+    out
+}
+
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
+    let all=if tape.tokens.len()>65_535 {Some(words.clone())} else {None};
     let words=if tape.tokens.len()<=65_535 {
         let mut words=words;
         words.sort_unstable_by(|a,b|a.text.cmp(&b.text));
         words
     } else {alphabet(words)};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
+    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map)).unwrap_or_default();
+    drop(all);
+    ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
     for code in &mut tape.tokens { *code=map[*code as usize]; }
     drop(map);
     let mut phrases=phrases(&tape,&words);
@@ -220,7 +300,6 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
         start=end;
     }
     drop(tape.tokens);
-    let mut out=Columns::new();
     for (g,rows) in phrases {
         let mut key=String::from("^");
         for k in g {

@@ -10,7 +10,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use crate::matcher::{Atom, Expr};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::{BTreeMap,BTreeSet,HashMap};
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
@@ -85,6 +85,10 @@ impl Dictionary {
     fn pack(columns:super::Columns) -> Result<Self> {
         let bytes = columns.keys().map(String::len).sum::<usize>();
         let count = columns.values().map(Vec::len).sum::<usize>();
+        Self::pack_ordered(columns.into_iter(),bytes,count)
+    }
+
+    fn pack_ordered(columns:impl ExactSizeIterator<Item=(String,Rows)>,bytes:usize,count:usize) -> Result<Self> {
         ensure!(bytes<=u32::MAX as usize && count<=u32::MAX as usize,
             "oversized resident Atlas dictionary");
         let mut keys = Vec::with_capacity(bytes);
@@ -107,6 +111,10 @@ impl Dictionary {
             prefix[i]+=previous;
         }
         Ok(Self { prefix, bounds, keys, rows })
+    }
+
+    fn bytes(&self)->usize {
+        self.keys.capacity()+4*self.prefix.capacity()+8*(self.rows.capacity()+self.bounds.capacity())
     }
 
     fn get(&self, key:&str) -> Option<&[(u32,u32)]> {
@@ -146,6 +154,8 @@ pub struct Segment {
     exact_words: bool,
     mixed: bool,
     uncertain: BTreeSet<String>,
+    evidence: Option<Box<Dictionary>>,
+    simple_display: Vec<bool>,
     memory: usize,
 }
 
@@ -158,6 +168,28 @@ pub(crate) fn draft_identity(path:&Path, ids:&[i64]) -> Result<Vec<(i64,String,[
         (id,d.url,d.digest,d.timestamp)).collect())
 }
 
+// We only count weights here, never positions. ASCII punctuation and space
+// are hard Unicode61 separators. Fold pure ASCII islands in a shared buffer
+// and retain every mixed island intact for the original SQLite tokenizer.
+// In particular a letter and its combining marks are never split.
+fn draft_bag(text:&str,mut emit:impl FnMut(&str))->Result<()> {
+    let folded=text.to_ascii_lowercase();
+    let mut unicode=String::new();
+    for token in folded.split(|c:char|c.is_ascii() && !c.is_ascii_alphanumeric()) {
+        if token.is_empty() {continue;}
+        if token.is_ascii() {
+            emit(&token[..token.len().min(32768)]);
+        } else {
+            if !unicode.is_empty() {unicode.push(' ');}
+            unicode.push_str(token);
+        }
+    }
+    if !unicode.is_empty() {
+        for token in crate::tokenize::stream_words(&unicode)? {emit(&token);}
+    }
+    Ok(())
+}
+
 impl Segment {
     pub fn open(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let index = Atlas::load(&read_file(path, MAX_FILE)?)?;
@@ -168,13 +200,18 @@ impl Segment {
     // a duplicate on-disk index and build these columns once on activation.
     pub(crate) fn open_draft(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
-        let (exact_words,mixed,mut uncertain)=super::draft_codec::coverage(&atlas.columns)?;
+        let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
-        // The retained evidence is itself searchable. Reconstruct the
-        // missing positive columns only, and never infer an exclusion or
-        // overwrite a full weighted count from a clipped passage.
-        let mut extra=Columns::new();
-        for (i,d) in atlas.docs.iter().enumerate() {
+        // Empty entries stand for words already covered by the measured
+        // index. No extra B-tree lookup or copy of each recovered key in
+        // an uncertainty set. Membership in the second dictionary is the
+        // proof that a body score came only from the retained passage.
+        let mut extra=HashMap::<String,Rows>::new();
+        if !exact_words {
+            extra.extend(atlas.columns.keys().filter(|k|!k.starts_with('^')).map(|k|(k.clone(),Vec::new())));
+        }
+        let mut segment=Self::new(atlas,ids)?;
+        for (i,d) in segment.index.docs.iter().enumerate() {
             let append=|list:&mut Rows,weight:u32| {
                 if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
                     *w+=weight;
@@ -182,17 +219,28 @@ impl Segment {
             };
             for (field,text,weight) in [(0,&d.display,5u32),(1,&d.title,25),(2,&d.url,2)] {
                 if field==0 && exact_words {continue;}
-                for word in crate::tokenize::stream_words(text)? {
-                    if field!=0 {append(atlas.columns.entry(format!(":{field}{word}")).or_default(),weight);}
-                    if !exact_words && !word.is_empty() && word.len()<=128 && !atlas.columns.contains_key(&word) {
-                        append(extra.entry(word).or_default(),weight);
+                draft_bag(text,|word|{
+                    if field!=0 {append(extra.entry(format!(":{field}{word}")).or_default(),weight);}
+                    if !exact_words && !word.is_empty() && word.len()<=128 {
+                        if let Some(list)=extra.get_mut(word) {
+                            if !list.is_empty() {append(list,weight);}
+                        } else {
+                            extra.insert(word.to_owned(),vec![(i as u32,weight)]);
+                        }
                     }
-                }
+                })?;
             }
         }
-        uncertain.extend(extra.keys().cloned());
-        atlas.columns.append(&mut extra);
-        let mut segment=Self::new(atlas,ids)?;
+        extra.retain(|_,list|!list.is_empty());
+        let mut extra=extra.into_iter().collect::<Vec<_>>();
+        extra.sort_unstable_by(|a,b|a.0.cmp(&b.0));
+        let bytes=extra.iter().map(|(k,_)|k.len()).sum();
+        let rows=extra.iter().map(|(_,list)|list.len()).sum();
+        let evidence=Dictionary::pack_ordered(extra.into_iter(),bytes,rows)?;
+        segment.memory+=evidence.bytes()+size_of::<Dictionary>();
+        segment.evidence=Some(Box::new(evidence));
+        segment.simple_display=segment.index.docs.iter().map(|d|simple_display(&d.display)).collect();
+        segment.memory+=segment.simple_display.capacity();
         segment.draft=true;
         segment.exact_words=exact_words;
         segment.mixed=mixed;
@@ -202,6 +250,18 @@ impl Segment {
     }
 
     pub(crate) fn draft_ids(&self)->&[i64] {&self.ids}
+
+    #[inline]
+    fn lookup(&self,key:&str)->(Option<&[(u32,u32)]>,bool) {
+        if let Some(rows)=self.index.columns.get(key) {
+            let partial=self.draft && ((self.mixed && !key.starts_with(':'))
+                || self.uncertain.contains(key)
+                || (key.starts_with('^') && self.uncertain.contains("^")));
+            return (Some(rows),partial);
+        }
+        let rows=self.evidence.as_ref().and_then(|d|d.get(key));
+        (rows,!self.certifies_absent(key))
+    }
 
     pub(crate) fn mask_draft(&self, retired:&BTreeSet<i64>)->(Vec<u8>,u64,u64) {
         let mut bits=Vec::new();
@@ -242,11 +302,10 @@ impl Segment {
             }
         }
         let columns = Dictionary::pack(index.columns)?;
-        memory += columns.keys.capacity() + 4*columns.prefix.capacity()
-            + 8*(columns.rows.capacity()+columns.bounds.capacity());
+        memory += columns.bytes();
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
         Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
-            draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new() })
+            draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new(),evidence:None,simple_display:Vec::new() })
     }
 
     pub(crate) fn with_gaps(mut self, data:&str) -> Result<Self> {
@@ -503,7 +562,7 @@ impl<'a> Slice<'a> {
 
     fn list<'b>(self,disk:Option<&'b Columns>,key:&str)->Option<&'b [(u32,u32)]> where 'a:'b {
         match self {
-            Self::Hot(s,_,_)=>s.index.columns.get(key),
+            Self::Hot(s,_,_)=>s.lookup(key).0,
             Self::Cold(_)=>disk?.get(key).map(|v|v.as_slice()),
         }
     }
@@ -934,6 +993,24 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     let Some(expr)=plan.expression.as_ref() else {return Ok(None);};
     ensure!(segments.len()<=u32::MAX as usize,"too many segments");
     if docs==0 || tokens==0 || keys.is_empty() {return Ok(None);}
+    // A single resident axis already carries its own global DF. Avoid the
+    // general fan-out buffers and operand pass on this common query shape.
+    if let ([seg @ Slice::Hot(h,_,_)],[key],Expr::Atom(0))=(segments,keys,expr) {
+        if h.draft {
+            let (rows,incomplete)=h.lookup(key);
+            if let Some(list)=rows {
+                let count=seg.count(list) as u64;
+                ensure!(count<=docs,"invalid visible document count");
+                let mut out=Window::new(wanted);
+                single(&mut out,0,*seg,key,list,tokens as f64/docs as f64,
+                    packed::inverse_frequency(docs,count));
+                let (points,n)=out.finish(segments,db,now)?;
+                return Ok(Some((points,n,incomplete)));
+            } else if !key.starts_with('^') {
+                return Ok(Some((Vec::new(),0,incomplete)));
+            }
+        }
+    }
     let mut df=vec![0u64;keys.len()];
     let projected_negatives=plan.has_exclusions && match db {
         Some(db)=>crate::seal19::any(db)?, None=>false
@@ -961,25 +1038,19 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
         };
         for (j,key) in keys.iter().enumerate() {
             let rows=match seg {
-                Slice::Hot(h,_,_) if remember=>{
-                    let rows=h.index.columns.get(key);
-                    warm[i*keys.len()+j]=rows;
-                    rows
-                }
-                _=>seg.list(selected.as_ref(),key),
-            };
-            if draft {
-                if let Slice::Hot(h,_,_)=seg {
-                    if (rows.is_none() && !h.certifies_absent(key)) ||
-                        (h.mixed && !key.starts_with(':')) || h.uncertain.contains(key) ||
-                        (key.starts_with('^') && h.uncertain.contains("^")) {
+                Slice::Hot(h,_,_)=>{
+                    let (rows,incomplete)=h.lookup(key);
+                    if draft && incomplete {
                         // Do not turn an omitted exclusion into a match.
                         // Other immutable runs may still prove the query.
                         skip[i]|=negative[j];
                         partial=true;
                     }
+                    if remember {warm[i*keys.len()+j]=rows;}
+                    rows
                 }
-            }
+                _=>seg.list(selected.as_ref(),key),
+            };
             if let Some(rows)=rows {
                 df[j]+=seg.count(rows) as u64;
             } else if let Some(db)=db {
@@ -1087,9 +1158,15 @@ pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Val
 pub(crate) fn search_draft(segments:&[Arc<Segment>],masks:&[Vec<u8>],
     docs:u64,tokens:u64,q:&Search)->Result<Value> {
     ensure!(masks.len()==segments.len(),"invalid draft mask count");
+    if let ([seg],[mask])=(segments,masks) {
+        if let Some(page)=search_views(None,&[Slice::Hot(seg,mask,true)],docs,tokens,q)? {
+            return Ok(page);
+        }
+    } else {
     let views=segments.iter().zip(masks).map(|(seg,mask)|
         Slice::Hot(seg,mask,true)).collect::<Vec<_>>();
     if let Some(page)=search_views(None,&views,docs,tokens,q)? {return Ok(page);}
+    }
     // Never submit an unsupported query to the unpublished mutable tail.
     // That would hide the committed documents and mix two generations.
     let limit=if q.limit==0 {10} else {q.limit};
@@ -1145,6 +1222,105 @@ fn load_document(db:&Connection,id:i64,evidence:bool)->Result<Option<Doc>> {
     Ok(Some(doc))
 }
 
+// Folded ASCII anchors can be searched directly when the display has no
+// ignored scalars or non-ASCII characters that become ASCII during folding.
+// All other cases still use passage::best_span through the ordinary excerpt.
+fn simple_display(text:&str)->bool {
+    text.is_ascii() || text.chars().all(|c|c.is_ascii() || (
+        !matches!(c,'\u{0300}'..='\u{036f}' | '\u{0640}' | '\u{064b}'..='\u{065f}' | '\u{0670}')
+        && !c.to_lowercase().next().is_some_and(|x|x.is_ascii())))
+}
+
+struct Anchors {
+    patterns:[String;2],
+    count:usize,
+}
+
+impl Anchors {
+    fn build(terms:&[String])->Option<Self> {
+        if !(1..=2).contains(&terms.len()) {return None;}
+        let mut patterns=[String::new(),String::new()];
+        let mut count=0;
+        for term in terms {
+            let term=term.trim();
+            if !term.is_ascii() || !(2..=64).contains(&term.len()) {return None;}
+            if count!=0 && term.eq_ignore_ascii_case(&patterns[0]) {continue;}
+            patterns[count]=term.to_ascii_lowercase();
+            count+=1;
+        }
+        Some(Self{patterns,count})
+    }
+
+    // Merge the end offsets of the two literal streams. The same three
+    // word-boundary classes and tie breaks as passage.rs are used here.
+    // Only measure scalar distances for spans close enough to qualify.
+    fn snippet(&self,raw:&str)->String {
+        use crate::passage::{LEN,render};
+        let text=raw.trim();
+        if text.len()<=LEN || text.chars().nth(LEN).is_none() {return text.to_owned();}
+        let ascii=text.is_ascii();
+        let lower=text.to_ascii_lowercase();
+        let mut next=[usize::MAX;2];
+        let mut starts=[[None::<usize>;3];2];
+        for i in 0..self.count {
+            let key=self.patterns[i].as_str();
+            if let Some(at)=lower.find(key) {next[i]=at+key.len();}
+        }
+        let mut score=(0,0,std::cmp::Reverse(usize::MAX));
+        let (mut best,mut width)=(0,0);
+        loop {
+            let end=next[0].min(next[1]);
+            if end==usize::MAX {break;}
+            for i in 0..self.count {
+                if next[i]!=end {continue;}
+                let key=self.patterns[i].as_str();
+                let start=end-key.len();
+                let left=!text[..start].chars().next_back().is_some_and(char::is_alphanumeric);
+                let right=!text[end..].chars().next().is_some_and(char::is_alphanumeric);
+                starts[i][if !left {2} else if right {0} else {1}]=Some(start);
+                if self.count==1 && left && right {
+                    best=start;
+                    width=key.len();
+                    break;
+                }
+                next[i]=lower[start+1..].find(key).map_or(usize::MAX,|at|at+end+1);
+            }
+            if self.count==1 && starts[0][0].is_some() {break;}
+            let (mut start,mut weight,mut covered)=(end,0,0);
+            for i in 0..self.count {
+                for (p,points) in starts[i].iter().zip([4,2,1]) {
+                    if let Some(p)=*p {
+                        if end-p>4*LEN || (end-p>LEN && (ascii || text[p..end].chars().count()>LEN)) {continue;}
+                        start=start.min(p);
+                        weight+=if self.patterns[i].contains(char::is_whitespace) {2*points} else {points};
+                        covered+=1;
+                        break;
+                    }
+                }
+            }
+            let length=if ascii {end-start} else {text[start..end].chars().count()};
+            let rank=(weight,covered,std::cmp::Reverse(length));
+            if rank>score {score=rank;best=start;width=length;}
+        }
+        let padding=(LEN-width)/3;
+        let (left,right)=if ascii {
+            let left=best.saturating_sub(padding).min(text.len()-LEN);
+            (left,left+LEN)
+        } else {
+            let left=if padding==0 {best} else {
+                text[..best].char_indices().rev().nth(padding-1).map_or(0,|(i,_)|i)
+            };
+            match text[left..].char_indices().nth(LEN) {
+                Some((len,_))=>(left,left+len),
+                None=>(text.char_indices().rev().nth(LEN-1).unwrap().0,text.len()),
+            }
+        };
+        let span=&text[left..right];
+        let at=left+span.len()-span.trim_start().len();
+        render(text,at..at+span.trim().len())
+    }
+}
+
 fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,q:&Search)
     ->Result<Option<Value>> {
     let start = Instant::now();
@@ -1174,6 +1350,9 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
 
     let mut anchors = plan.terms.clone();
     anchors.sort_by_key(|s|std::cmp::Reverse(s.len()));
+    let locator=if db.is_none() && !q.evidence && !q.evidence_only {
+        Anchors::build(&anchors)
+    } else {None};
     let mut hits = Vec::with_capacity(limit);
     let mut verified = 0;
     for p in points.iter().skip(if q.evidence_only {0} else {q.offset}) {
@@ -1188,8 +1367,11 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
                 &hydrated
             }
         };
-        let (proof,snippet) = super::excerpt(d,&plan,&anchors,q.evidence || q.evidence_only,
-                                            q.evidence_only,false);
+        let (proof,snippet) = match (&locator,segments[p.segment as usize]) {
+            (Some(fast),Slice::Hot(seg,_,true)) if d.quotes.is_empty() &&
+                seg.simple_display.get(p.doc as usize)==Some(&true)=>(None,fast.snippet(&d.display)),
+            _=>super::excerpt(d,&plan,&anchors,inspect,q.evidence_only,false),
+        };
         if q.evidence_only {
             if proof.is_none() { continue; }
             verified+=1;
@@ -1479,6 +1661,40 @@ mod tests {
         assert_eq!(read(s,1,1)?,1);
         assert_eq!(read(s,1,0)?,4);
         Ok(())
+    }
+
+    #[test]
+    fn draft_bag_preserves_unicode61_frequencies() -> Result<()> {
+        let giant=format!("{} News {}","X".repeat(33_000),"é".repeat(17_000));
+        for text in ["A-b_C,D;X\r\n Café́ Café́ عربي NEWS i\u{307} İ", "İSTANBUL foo’s Foo-Bar",
+                     "A&K T'A ㎀ 仮名123 .NET 123ֶ4", "A B b ! e\u{301} éx@ex.com", &giant] {
+            let mut observed=Vec::new();
+            draft_bag(text,|word|observed.push(word.to_owned()))?;
+            let mut expected=crate::tokenize::stream_words(text)?;
+            expected.sort_unstable();
+            observed.sort_unstable();
+            assert_eq!(observed,expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn byte_locator_preserves_display_spans() {
+        assert!(!simple_display("İstanbul"));
+        assert!(!simple_display("énergie\u{0301}"));
+        for pad in ["punctuation. ","électricité, ","تجربة "] {
+            for n in [0,5,21,30,85,200] {
+                let gap=pad.repeat(n);
+                let text=format!("  {gap}cartography HOMEpage foo foo {gap} car {gap} home PAGE {gap}foo foo foo   ");
+                assert!(simple_display(&text));
+                for keys in [vec!["home"],vec!["home","page"],vec!["home page","page"],
+                    vec!["home","HOME"],vec!["car"],vec!["foo foo"],vec!["fo","foo"],vec!["absent"]] {
+                    let terms=keys.iter().map(|k|k.to_string()).collect::<Vec<_>>();
+                    let fast=Anchors::build(&terms).unwrap();
+                    assert_eq!(fast.snippet(&text),crate::passage::excerpt(&text,&terms));
+                }
+            }
+        }
     }
 
     #[test]

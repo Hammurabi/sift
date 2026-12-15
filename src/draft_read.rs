@@ -27,7 +27,8 @@ impl Visibility {
         // Arc must not resurrect a removed id between commit and reload.
         let published:i64=db.query_row("SELECT published FROM atlas_clock",[],|r|r.get(0))?;
         if generation!=published {
-            let ids=draft19::files(db)?.into_iter().flat_map(|(_,ids)|ids).collect::<Vec<_>>();
+            let mut ids=draft19::files(db)?.into_iter().flat_map(|(_,ids)|ids).collect::<Vec<_>>();
+            if !ids.is_sorted() {ids.sort_unstable();}
             for seg in segments {
                 retired.extend(seg.draft_ids().iter().filter(|id|ids.binary_search(id).is_err()).copied());
             }
@@ -108,10 +109,10 @@ impl View {
         // Keep the steady-state query free of SQLite body reads. A withdrawal
         // concurrent with ranking forces a fresh, transaction-pinned rerank.
         let cached=self.visible.read().unwrap().clone();
-        if cached.invalidated==clock()? {
-            let page=score(&cached)?;
-            if cached.invalidated==clock()? {return Ok(page);}
-        }
+        // The visibility epoch increases monotonically, so a single
+        // post-ranking comparison covers earlier and concurrent edits.
+        let page=score(&cached)?;
+        if cached.invalidated==clock()? {return Ok(page);}
         let _guard=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
         let epoch=clock()?;
         let latest=self.visible.read().unwrap().clone();

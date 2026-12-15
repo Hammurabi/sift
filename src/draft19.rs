@@ -298,6 +298,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
     let db=&s.db;
     let high:i64=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
     let starts=slot.starts;
+    let mut publication_peak_bytes=0u64;
     let (mut compiled,mut rebuilt,mut compacted)=(0,0usize,0);
     for (name,_) in files(db)? {validate_file(root,&name,metadata(db,&name)?.0,None)?;}
     cleanup(db,root)?;
@@ -382,6 +383,10 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             ensure!(atlas_feed::published_bytes(&tx)?<=half(&tx)? &&
                 store::file_bytes(&s.dir)?.saturating_add(m.bytes)<=half(&tx)?,"snapshot slot budget exceeded");
             tx.commit()?;
+            // Observe the overlap even if the polling interval misses it.
+            // file_bytes counts SQL and its sidecars, not the Atlas files.
+            publication_peak_bytes=publication_peak_bytes.max(store::file_bytes(&s.dir)?
+                .saturating_add(active).saturating_add(m.bytes));
             compiled+=out.compiled;
             rebuilt+=1;
             if !append {compacted+=1;}
@@ -398,7 +403,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
     tx.commit()?;
     let started=slot.starts-starts;
     let n:i64=db.query_row("SELECT count(*) FROM draft_files",[],|r|r.get(0))?;
-    Ok(json!({"rebuilt_buckets":rebuilt,"files":n,"documents":draft_keys::count(db)?,
+    Ok(json!({"publication_peak_bytes":publication_peak_bytes,"rebuilt_buckets":rebuilt,"files":n,"documents":draft_keys::count(db)?,
         "worker_starts":started,"worker_reuses":rebuilt.saturating_sub(started),
         "compiled_documents":compiled,"compacted_buckets":compacted,
         "parallel_workers":usize::from(rebuilt!=0),"bytes":atlas_feed::published_bytes(db)?}))

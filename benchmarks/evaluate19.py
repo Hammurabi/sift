@@ -248,7 +248,11 @@ def audit_rankings(root, engines, questions, count):
             for i, query in enumerate(groups[group]):
                 base, got = rows[ref][0][i], observed[i]
                 info = {name: data[i] for name, data in details[group].items()}
-                probes.append(dict(index=i, lengths=[len(t) for t in query.strip('"').split()],
+                probes.append(dict(index=i,
+                    full_hits=len(rows["full"][0][i]),
+                    prior_vs_full=len(set(base)&set(rows["full"][0][i])),
+                    current_vs_full=len(set(got)&set(rows["full"][0][i])),
+                    lengths=[len(t) for t in query.strip('"').split()],
                     candidates={k: v[0] for k, v in info.items()},
                     partial={k: v[1] for k, v in info.items()},
                     reference_hits=len(base), missing=len(set(base)-set(got)),
@@ -493,7 +497,7 @@ def finish(root, engines, result, save):
         at_most_balanced16=all(m["directory_bytes"]*pages <= limit*m["rows"]
                                for m in observed + online),
         online_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in online),
-        total_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
+        published_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
         ordinary_matches_full=not audit["ordinary"]["differences"],
         strict_matches_full=not audit["strict"]["differences"],
         terms_match_prior=not audit["terms"]["differences"],
@@ -509,6 +513,9 @@ def finish(root, engines, result, save):
     result["comparison"] = comparison(out)
     result["checks"]["no_measured_regression"] = all(
         value["outcome"] != "regressed" for value in result["comparison"].values())
+    from peaks19 import audit_peaks
+    result["peaks"] = audit_peaks(out)
+    result["checks"].update(result["peaks"]["checks"])
     result["merge_eligible"] = all(result["checks"].values())
     print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
     save()

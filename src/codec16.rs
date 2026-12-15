@@ -18,13 +18,27 @@ impl Bits {
         self.data[self.n / 8] |= u8::from(one) << (7 - self.n % 8);
         self.n += 1;
     }
+    #[inline]
     fn put(&mut self, value: u32, width: u32) {
-        for s in (0..width).rev() { self.bit(value >> s & 1 != 0); }
+        if width == 0 { return; }
+        // Discard the high bits (Elias-Fano passes the entire ID), then
+        // line up the field with the unfilled part of the current byte.
+        let used = self.n % 8;
+        let mut word = (u64::from(value) << (64-width)) >> used;
+        self.n += width as usize;
+        if used != 0 {
+            *self.data.last_mut().unwrap() |= (word >> 56) as u8;
+            word <<= 8;
+        }
+        while self.data.len() < self.n.div_ceil(8) {
+            self.data.push((word >> 56) as u8);
+            word <<= 8;
+        }
     }
     fn gamma(&mut self, x: u32) {
         let n = x.ilog2();
-        self.put(0, n);
-        self.put(x, n + 1);
+        if n < 16 { self.put(x, 2*n+1); }
+        else { self.put(0, n); self.put(x, n+1); }
     }
     fn bounded(&mut self, x: u32, range: u32) {
         let k = range.ilog2();
@@ -33,9 +47,19 @@ impl Bits {
         else { self.put(x + short, k + 1); }
     }
     fn append(&mut self, src: &Self) {
-        for i in 0..src.n {
-            self.bit(src.data[i / 8] >> (7 - i % 8) & 1 != 0);
+        if src.n == 0 { return; }
+        let used = self.n % 8;
+        self.n += src.n;
+        if used == 0 {
+            self.data.extend_from_slice(&src.data);
+            return;
         }
+        let mut carry = self.data.pop().unwrap();
+        for &byte in &src.data {
+            self.data.push(carry | (byte >> used));
+            carry = byte << (8-used);
+        }
+        if self.data.len() < self.n.div_ceil(8) { self.data.push(carry); }
     }
 }
 
@@ -51,6 +75,14 @@ impl Read<'_> {
         Ok(u32::from((*b >> (7 - (self.pos - 1) % 8)) & 1))
     }
     fn get(&mut self, width: u32) -> Result<u32> {
+        if width == 0 { return Ok(0); }
+        // All fields are at most 32 bits. Near the end retain the checked
+        // bit-by-bit path so a truncated column cannot borrow padding.
+        if let Some(window) = self.data[self.pos/8..].first_chunk::<8>() {
+            let word = u64::from_be_bytes(*window) << (self.pos % 8);
+            self.pos += width as usize;
+            return Ok((word >> (64-width)) as u32);
+        }
         let mut v = 0;
         for _ in 0..width { v = (v << 1) | self.bit()?; }
         Ok(v)
@@ -206,30 +238,48 @@ fn complement(ids: &[u32], m: u32) -> Vec<u32> {
     missing
 }
 
+fn gamma_width(x: u32) -> usize {
+    2*x.ilog2() as usize + 1
+}
+
 fn membership(rows: &[Row], m: u32) -> (u32, Bits) {
+    if rows.len() == m as usize { return (0, Bits::default()); }
     let ids = rows.iter().map(|r| r.0).collect::<Vec<_>>();
     let mut best = Bits::default();
     medians(&ids, 0, m, &mut best);
     if best.n == 0 { return (0, best); }
-    let mut tag = 0;
     // The frequency plane always follows positive IDs, regardless of which
     // side of the partition is stored in this ordinal plane.
     let sparse = if ids.len()*2 > m as usize { complement(&ids, m) } else { ids };
-    let mut trial = Bits::default();
-    for mode in 1..=3 {
-        trial.data.clear();
-        trial.n = 0;
-        match mode {
-            1 if small_set(m, sparse.len()) => rank_set(&sparse, m, &mut trial),
-            1 => continue,
-            2 => ef(&sparse, m, &mut trial),
-            _ => runs(&sparse, &mut trial),
-        }
-        if trial.n < best.n {
-            std::mem::swap(&mut best, &mut trial);
-            tag = mode;
+    // Price the remaining modes in bits, with the original mode number as
+    // tie-breaker. EF emits one terminator per ID and last >> low zeros.
+    let k = sparse.len();
+    let mut price = (best.n, 0);
+    if small_set(m, k) {
+        let width = 128 - (choose(m, k) - 1).leading_zeros();
+        price = price.min((width as usize, 1));
+    }
+    let low = (m / k as u32).ilog2();
+    let ef_width = k*(low as usize+1) + (sparse[k-1] >> low) as usize;
+    price = price.min((ef_width, 2));
+    let mut run_width = 0;
+    let mut next = 0;
+    for group in sparse.chunk_by(|a,b| *b == *a+1) {
+        run_width += gamma_width(group[0]-next+1) + gamma_width(group.len() as u32);
+        if run_width >= price.0 { break; }
+        next = *group.last().unwrap()+1;
+    }
+    let (width,tag) = price.min((run_width,3));
+    if tag != 0 {
+        best.data.clear();
+        best.n = 0;
+        match tag {
+            1 => rank_set(&sparse, m, &mut best),
+            2 => ef(&sparse, m, &mut best),
+            _ => runs(&sparse, &mut best),
         }
     }
+    debug_assert_eq!(best.n,width);
     (tag, best)
 }
 
@@ -286,7 +336,7 @@ fn suffix_context(prefix: u32, depth: u32) -> usize {
     else { 96 + depth as usize }
 }
 
-fn arithmetic(rows: &[Row], bits: &mut Bits) {
+fn arithmetic(rows: &[Row], bits: &mut Bits, budget: usize) -> bool {
     let mut interval = Interval::new();
     let mut pending = 0;
     for &(_,weight) in rows {
@@ -312,6 +362,9 @@ fn arithmetic(rows: &[Row], bits: &mut Bits) {
             emit(suffix_context(prefix, i), next != 0);
             prefix = 2*prefix + next;
         }
+        // Every deferred bit is eventually emitted, plus exactly 32
+        // endpoint bits. A tie already loses to either gamma encoding.
+        if bits.n + pending + 32 >= budget { return false; }
     }
     // Send the low endpoint exactly. The decoder's 32-bit lookahead will
     // finish at this endpoint without reading beyond the encoded stream.
@@ -319,6 +372,7 @@ fn arithmetic(rows: &[Row], bits: &mut Bits) {
     bits.bit(first);
     for _ in 0..pending { bits.bit(!first); }
     bits.put(interval.lo as u32, 31);
+    true
 }
 
 fn restore_arithmetic(rows: &mut [Row], r: &mut Read<'_>) -> Result<()> {
@@ -353,28 +407,38 @@ fn frequencies(rows: &[Row]) -> (u32, Bits) {
         best.gamma(swap(rows[0].1));
         return (0, best);
     }
-    for &(_,w) in rows { best.gamma(swap(w)); }
-    let mut tag = 1;
-    let mut trial = Bits::default();
+    let mut plain = 0;
+    let mut sparse = 0;
     let mut start = 0;
     for (i,&(_,w)) in rows.iter().enumerate() {
-        if w == 5 { continue; }
-        trial.gamma((i-start+1) as u32);
-        trial.gamma(swap(w)-1);
+        let value = swap(w);
+        plain += gamma_width(value);
+        if value == 1 { continue; }
+        sparse += gamma_width((i-start+1) as u32) + gamma_width(value-1);
         start = i+1;
     }
-    if start < rows.len() { trial.gamma((rows.len()-start+1) as u32); }
-    if trial.n < best.n {
-        std::mem::swap(&mut best, &mut trial);
-        tag = 2;
+    if start < rows.len() { sparse += gamma_width((rows.len()-start+1) as u32); }
+    let width = plain.min(sparse);
+    best.data.reserve(width.div_ceil(8));
+    if rows.len() >= 32 && width > 32 {
+        if arithmetic(rows, &mut best, width) { return (3, best); }
+        best.data.clear();
+        best.n = 0;
     }
-    if rows.len() >= 32 && best.n > 32 {
-        trial.data.clear();
-        trial.n = 0;
-        arithmetic(rows, &mut trial);
-        if trial.n < best.n { return (3, trial); }
+    if plain <= sparse {
+        for &(_,w) in rows { best.gamma(swap(w)); }
+        return (1, best);
     }
-    (tag, best)
+    start = 0;
+    for (i,&(_,w)) in rows.iter().enumerate() {
+        if w == 5 { continue; }
+        best.gamma((i-start+1) as u32);
+        best.gamma(swap(w)-1);
+        start = i+1;
+    }
+    if start < rows.len() { best.gamma((rows.len()-start+1) as u32); }
+    debug_assert_eq!(best.n,width);
+    (2, best)
 }
 
 pub(crate) fn encode(rows: &[(u32,u32)], universe: u32) -> Result<Vec<u8>> {
@@ -385,6 +449,7 @@ pub(crate) fn encode(rows: &[(u32,u32)], universe: u32) -> Result<Vec<u8>> {
     let (a, ids) = membership(rows, universe);
     let (b, weights) = frequencies(rows);
     let mut out = Bits::default();
+    out.data.reserve((5 + gamma_width(rows.len() as u32) + ids.n + weights.n).div_ceil(8));
     out.bit(true);
     out.gamma(rows.len() as u32);
     out.put(a, 2);
@@ -454,8 +519,96 @@ mod tests {
         (*state >> 32) as u32
     }
 
+    // Exhaustively materialize every candidate as in the original encoder.
+    // Compare the entire frame, including mode ties and trailing padding.
+    fn eager(rows:&[Row], m:u32) -> Vec<u8> {
+        if rows.is_empty() {return vec![0];}
+        let ids = rows.iter().map(|r|r.0).collect::<Vec<_>>();
+        let mut planes = vec![(0, Bits::default())];
+        medians(&ids,0,m,&mut planes[0].1);
+        let sparse = if ids.len()*2 > m as usize {complement(&ids,m)} else {ids};
+        if !sparse.is_empty() {
+            for mode in 1..=3 {
+                let mut bits = Bits::default();
+                match mode {
+                    1 if small_set(m,sparse.len()) => rank_set(&sparse,m,&mut bits),
+                    1 => continue,
+                    2 => ef(&sparse,m,&mut bits),
+                    _ => runs(&sparse,&mut bits),
+                }
+                planes.push((mode,bits));
+            }
+        }
+        let (a,ids) = planes.into_iter().min_by_key(|(_,p)|p.n).unwrap();
+        let mut weights = Vec::new();
+        if rows.iter().all(|r|r.1==rows[0].1) {
+            let mut same = Bits::default();
+            same.gamma(swap(rows[0].1));
+            weights.push((0,same));
+        } else {
+            let mut plain = Bits::default();
+            let mut gaps = Bits::default();
+            let mut start = 0;
+            for (i,&(_,w)) in rows.iter().enumerate() {
+                plain.gamma(swap(w));
+                if w==5 {continue;}
+                gaps.gamma((i-start+1) as u32);
+                gaps.gamma(swap(w)-1);
+                start = i+1;
+            }
+            if start<rows.len() {gaps.gamma((rows.len()-start+1) as u32);}
+            weights.push((1,plain));
+            weights.push((2,gaps));
+            if rows.len()>=32 {
+                let mut bits = Bits::default();
+                assert!(arithmetic(rows,&mut bits,usize::MAX));
+                weights.push((3,bits));
+            }
+        }
+        let (b,freq) = weights.into_iter().min_by_key(|(_,p)|p.n).unwrap();
+        let mut out = Bits::default();
+        out.bit(true);
+        out.gamma(rows.len() as u32);
+        out.put(a,2);
+        out.put(b,2);
+        for plane in [ids,freq] {
+            for i in 0..plane.n {
+                out.bit(plane.data[i/8] >> (7-i%8) & 1 != 0);
+            }
+        }
+        out.data
+    }
+
+    #[test]
+    fn byte_writer_matches_individual_bits_at_every_alignment() -> Result<()> {
+        let mut seed = 1701;
+        for used in 0..8 {
+            for width in 0..=32 {
+                let mut reference = Bits::default();
+                let mut actual = Bits::default();
+                let mut suffix = Bits::default();
+                for _ in 0..used {reference.bit(true);actual.bit(true);}
+                let value = next(&mut seed);
+                for i in (0..width).rev() {reference.bit(value >> i & 1 != 0);}
+                actual.put(value,width);
+                for _ in 0..79 {
+                    let bit = next(&mut seed) & 1 != 0;
+                    reference.bit(bit);
+                    suffix.bit(bit);
+                }
+                actual.append(&suffix);
+                assert_eq!(actual.n,reference.n);
+                assert_eq!(actual.data,reference.data);
+                let mut r = Read{data:&actual.data,pos:used};
+                assert_eq!(r.get(width)?,value & ((1u64<<width)-1) as u32);
+            }
+        }
+        Ok(())
+    }
+
     fn check(rows: &[Row], m: u32) -> Result<()> {
         let data = encode(rows, m)?;
+        assert_eq!(data,eager(rows,m));
         assert_eq!(decode(&data, m)?, rows);
         assert!(decode(&data[..data.len()-1], m).is_err());
         let mut trailing = data;
@@ -533,7 +686,7 @@ mod tests {
                 check(&rows,n)?;
                 if rows.len() >= 32 {
                     let mut bits = Bits::default();
-                    arithmetic(&rows, &mut bits);
+                    assert!(arithmetic(&rows, &mut bits, usize::MAX));
                     let mut reader = Read { data: &bits.data, pos: 0 };
                     let mut got = vec![(0,0);rows.len()];
                     restore_arithmetic(&mut got, &mut reader)?;
