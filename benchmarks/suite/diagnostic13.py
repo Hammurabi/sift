@@ -2,7 +2,7 @@
 
 From the repository root run bash benchmarks/suite/lucene.sh, then
 python3 -I benchmarks/suite/diagnostic13.py. The regular writer is a separate
-control. All diagnostic indexes disable compound files for flush and merge,
+control. The diagnostic writers disable compound files for flush and merge,
 then merge into a single segment. This is a storage test, not a timing test.
 """
 import hashlib

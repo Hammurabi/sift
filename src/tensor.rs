@@ -566,3 +566,29 @@ pub fn run(dir:&Path,command:&Command)->Result<Value> {
         Command::Audit{queries,score_bits}=>Snapshot::open(dir)?.audit(queries,*score_bits),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lexical_prefixes_and_budget_ties() -> Result<()> {
+        let terms = vec!["a".to_string(),"ب".to_string(),"ت".to_string(),"雪".to_string()];
+        let data = lexicon(&terms)?;
+        let mut src = Cursor(&data);
+        assert_eq!(read_vocab(&inflate(&mut src)?, terms.len())?,terms);
+        src.end()?;
+        let mut postings=vec![vec![(0,1.0),(1,3.0)],vec![(0,3.0),(1,2.0)]];
+        assert_eq!(allocate(&mut postings,2,1),[1,0]);
+        assert_eq!(allocate(&mut postings,2,3),[1,2]);
+        assert_eq!(allocate(&mut postings,1,0),[1,1]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_lengths_rejected_before_decode() {
+        assert!(Cursor(&[0x80;5]).num(100).is_err());
+        assert!(Cursor(&[7,1,2,3]).frame().is_err());
+        assert!(read_vocab(&[1,1,65],1).is_err());
+        assert!(Snapshot::parse(&[0;32]).is_err());
+    }
+}

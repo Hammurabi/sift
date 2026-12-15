@@ -27,6 +27,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: cargo build --locked --release --bin sift
+      - run: cargo build --locked --release --bin sift --timings
       - run: python3 -I tests/tensor13.py target/release/sift
       - run: python3 -I benchmarks/web13.py target/release/sift
