@@ -119,15 +119,48 @@ impl Lookup {
             .ok_or_else(|| anyhow::anyhow!("unknown residual cluster"))?;
         for (i,t) in tables.iter().enumerate() {
             value += t[code[i] as usize];
-            if i==15 && (value+tail+self.upper)*scale + 1e-10 < floor {
+            // Quantized norms can push the raw dot product below -1. It
+            // still ties a floor of -1 after clamping, so retain its ID.
+            if i==15 && floor > -1. && (value+tail+self.upper)*scale + 1e-10 < floor {
                 return Ok(None);
             }
         }
-        if (value+self.upper)*scale + 1e-10 < floor { return Ok(None); }
+        if floor > -1. && (value+self.upper)*scale + 1e-10 < floor { return Ok(None); }
         for (t, &word) in self.terms.iter().zip(&code[33..47]) {
             value += t[word as usize];
         }
         let score = (value*scale).clamp(-1.,1.);
         Ok((score>=floor).then_some(score))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn residual_cutoff_preserves_clamped_negative_ties() -> Result<()> {
+        // A reconstruction of norm 1.005 rounds to a stored norm of 1.
+        // Exercise both the halfway bound and the full sign bound.
+        for width in [128, DIM] {
+            let mut query = [0.; DIM];
+            query[..width].fill((width as f64).sqrt().recip());
+            let model = Model {
+                magnitude: query.iter().map(|x| x * 1.005).collect(),
+                centers: vec![vec![0.; DIM]],
+                offsets: vec![vec![0.; DIM]],
+                books: (0..PARTS).map(|i| {
+                    vec![vec![0.; (i+1)*DIM/PARTS - i*DIM/PARTS]; 256]
+                }).collect(),
+            };
+            model.validate()?;
+            let code = model.encode(&query.map(|x| -x))?;
+            assert_eq!(code[47], 128);
+            let (lookup, tables) = Lookup::build(&query, &model)?;
+            let tail = tables[16..].iter().map(|t| t[255]).sum();
+            assert_eq!(lookup.score_above(&tables, &code, -1., tail)?, Some(-1.));
+            assert_eq!(lookup.score_above(&tables, &code, -0.99, tail)?, None);
+        }
+        Ok(())
     }
 }

@@ -62,6 +62,37 @@ fn full_lexical_budget_preserves_scores_and_negative_and_phrase_queries() {
 }
 
 #[test]
+fn impact_does_not_verify_words_cut_at_display_or_sample_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // All titles match. Only one body contains the complete word. The first
+    // two boundaries fall just after "solar" inside a longer token.
+    let docs = [
+        ("display", format!("{}solarization", "-".repeat(123))),
+        ("sample", format!("{} solarization", "-".repeat(32_762))),
+        ("whole", format!("{} solar then", "-".repeat(32_762))),
+    ];
+    let data = docs.into_iter().map(|(name, body)| json!({
+        "url": format!("https://example.org/{name}"), "title":"solar", "text":body
+    }).to_string()).collect::<Vec<_>>().join("\n");
+    fs::write(root.join("pages"), data).unwrap();
+    run(root, "index", &["--impact", "--display-budget-bytes", "64", "import", "pages"],
+        &[("SIFT_IMPACT_POSTINGS_BYTES", "0")]);
+    for packed in [false, true] {
+        if packed { run(root, "index", &["pack"], &[]); }
+        let all = run(root, "index", &["search", "\"solar\"", "--lexical", "--evidence"], &[]);
+        assert_eq!(rows(&all).len(), 3);
+        for hit in all["results"].as_array().unwrap() {
+            assert_eq!(hit["evidence"]["exact_phrase_verified"],
+                       hit["url"] == "https://example.org/whole", "{hit}");
+        }
+        let strict = run(root, "index", &["search", "\"solar\"", "--lexical", "--evidence-only"], &[]);
+        assert_eq!(rows(&strict).len(), 1);
+        assert_eq!(strict["results"][0]["url"], "https://example.org/whole");
+    }
+}
+
+#[test]
 fn impact_selects_real_terms_and_invalidates_signatures_on_retraining() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

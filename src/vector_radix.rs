@@ -457,6 +457,33 @@ mod tests {
     }
 
     #[test]
+    fn standalone_deletions_bound_the_pending_journal() -> Result<()> {
+        use crate::store::{Document, Store};
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path(), None)?;
+        init(&store.db, Some("packed"))?;
+        for i in 0..2 {
+            let url = format!("https://example.org/{i}");
+            store.put(Document {
+                url: url.clone(), text: format!("Document {i}"),
+                embedding: Some(vec![1.;128]), ..Document::default()
+            })?;
+            seal(&store.db)?;
+            // An insert and delete before publication leave a NULL prior
+            // with no live code. Fill the journal to just below the limit.
+            store.db.execute(
+                "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<?)
+                 INSERT INTO vector_delta(id) SELECT i+100 FROM ids", [BATCH-1])?;
+            assert_eq!(status(&store.db)?["pending"], BATCH-1);
+            let removed = if i == 0 { store.remove(&url)? } else { store.block(&url)? };
+            assert!(removed);
+            assert_eq!(status(&store.db)?["pending"], 0);
+            check(&store.db)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn full_depth_overflow_and_key_movement() -> Result<()> {
         let db = fixture(5700,true)?;
         populate(&db,5700,16,true)?;

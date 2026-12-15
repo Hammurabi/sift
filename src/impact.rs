@@ -77,7 +77,8 @@ pub(super) fn complete() -> bool {
 }
 
 pub(super) fn signature(h: &mut blake3::Hasher) {
-    h.update(b"impact-v1");
+    // Reimport must replace passages written with a clipped final token.
+    h.update(b"impact-v2");
     if let Some(settings) = SETTINGS.get() { h.update(&settings.digest); }
 }
 
@@ -109,14 +110,18 @@ fn prior(term: &str, settings: &Settings) -> u32 {
 fn evidence<'a>(d: &'a Document, settings: &Settings, limit: usize) -> &'a str {
     let text = &d.text;
     if text.len() <= limit { return text; }
-    let sample = super::super::prefix(text, 32_768);
+    // Peek one UTF-8 scalar beyond the sample. Otherwise a longer token at
+    // the boundary can be mistaken for a complete word in a verified quote.
+    const SAMPLE: usize = 32_768;
+    let sample = super::super::prefix(text, SAMPLE + 4);
     let mut best = (0u32, 0usize, 0usize);
     let mut start = 0;
     let mut seen = [0u64; 4];
     let mut score = if !d.title.is_empty() && text.starts_with(&d.title) { 96 } else { 0 };
     for (at, raw) in words(sample) {
-        if raw.len() > limit { continue; }
         let end = at + raw.len();
+        if end > SAMPLE { break; }
+        if raw.len() > limit { continue; }
         if end - start > limit {
             start = at;
             score = 0;
@@ -132,7 +137,9 @@ fn evidence<'a>(d: &'a Document, settings: &Settings, limit: usize) -> &'a str {
         }
         if score >= best.0 { best = (score, start, end); }
     }
-    if best.2 == 0 { super::super::prefix(sample, limit) }
+    // An empty excerpt is safer than turning part of an overlong token
+    // into apparent evidence. Its title and postings remain searchable.
+    if best.2 == 0 { super::super::whole_words(text, limit).unwrap_or_default() }
     else { &sample[best.1..best.2] }
 }
 

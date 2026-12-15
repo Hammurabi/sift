@@ -636,6 +636,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         withdrawal(&tx, &url, Marker::Record)?;
         let n = purge(&tx, &url)?;
+        crate::vector::maintain(&tx)?;
         tx.commit()?;
         Ok(n)
     }
@@ -648,6 +649,7 @@ impl Store {
         tx.execute("INSERT OR IGNORE INTO blocked(url) VALUES(?)", [&url])?;
         tx.execute("DELETE FROM skim_queue WHERE url=?", [&url])?;
         let removed = purge(&tx, &url)?;
+        crate::vector::maintain(&tx)?;
         tx.commit()?;
         Ok(removed)
     }
