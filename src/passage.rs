@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 pub(crate) const LEN: usize = 300;
 const TERMS: usize = 8;
 
-fn fold(c: char) -> Option<char> {
+pub(crate) fn fold(c: char) -> Option<char> {
     if c.is_ascii() {
         return Some(c.to_ascii_lowercase());
     }

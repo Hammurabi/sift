@@ -156,6 +156,7 @@ pub struct Segment {
     uncertain: BTreeSet<String>,
     evidence: Option<Box<Dictionary>>,
     simple_display: Vec<bool>,
+    aligned_display: Vec<bool>,
     memory: usize,
 }
 
@@ -240,7 +241,8 @@ impl Segment {
         segment.memory+=evidence.bytes()+size_of::<Dictionary>();
         segment.evidence=Some(Box::new(evidence));
         segment.simple_display=segment.index.docs.iter().map(|d|simple_display(&d.display)).collect();
-        segment.memory+=segment.simple_display.capacity();
+        segment.aligned_display=segment.index.docs.iter().map(|d|aligned_display(&d.display)).collect();
+        segment.memory+=segment.simple_display.capacity()+segment.aligned_display.capacity();
         segment.draft=true;
         segment.exact_words=exact_words;
         segment.mixed=mixed;
@@ -305,7 +307,7 @@ impl Segment {
         memory += columns.bytes();
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
         Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
-            draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new(),evidence:None,simple_display:Vec::new() })
+            draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new(),evidence:None,simple_display:Vec::new(),aligned_display:Vec::new() })
     }
 
     pub(crate) fn with_gaps(mut self, data:&str) -> Result<Self> {
@@ -1024,7 +1026,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // Independent of the disk-block cache so eviction never loses a
     // verified column or charges the same read again in the scoring pass.
     let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
-    let mut checks=48usize;
+    let mut checks=if draft {512usize} else {48};
     let mut remaining=crate::memory::scoring_bytes().clamp(256<<10,16<<20);
     // Keep borrowed warm slices through the DF pass. Avoid a second binary
     // search per run and operand while bounding the temporary pointer array.
@@ -1231,7 +1233,15 @@ fn simple_display(text:&str)->bool {
         && !c.to_lowercase().next().is_some_and(|x|x.is_ascii())))
 }
 
+// Unicode anchors can use byte offsets directly on a display whose
+// non-ASCII scalars are fixed points of the passage fold. A single
+// ignored or case-changing scalar sends the whole match to the KMP path.
+fn aligned_display(text:&str)->bool {
+    text.is_ascii() || text.chars().all(|c|c.is_ascii() || crate::passage::fold(c)==Some(c))
+}
+
 struct Anchors {
+    unicode:bool,
     patterns:[String;2],
     count:usize,
 }
@@ -1243,12 +1253,14 @@ impl Anchors {
         let mut count=0;
         for term in terms {
             let term=term.trim();
-            if !term.is_ascii() || !(2..=64).contains(&term.len()) {return None;}
-            if count!=0 && term.eq_ignore_ascii_case(&patterns[0]) {continue;}
-            patterns[count]=term.to_ascii_lowercase();
+            if !(2..=64).contains(&term.len()) {return None;}
+            let key=term.chars().filter_map(crate::passage::fold).collect::<String>();
+            if key.is_empty() {return None;}
+            if count!=0 && key==patterns[0] {continue;}
+            patterns[count]=key;
             count+=1;
         }
-        Some(Self{patterns,count})
+        Some(Self{unicode:patterns.iter().any(|k|!k.is_ascii()),patterns,count})
     }
 
     // Merge the end offsets of the two literal streams. The same three
@@ -1280,10 +1292,11 @@ impl Anchors {
                 starts[i][if !left {2} else if right {0} else {1}]=Some(start);
                 if self.count==1 && left && right {
                     best=start;
-                    width=key.len();
+                    width=key.chars().count();
                     break;
                 }
-                next[i]=lower[start+1..].find(key).map_or(usize::MAX,|at|at+end+1);
+                let step=key.chars().next().unwrap().len_utf8();
+                next[i]=lower[start+step..].find(key).map_or(usize::MAX,|at|at+end+step);
             }
             if self.count==1 && starts[0][0].is_some() {break;}
             let (mut start,mut weight,mut covered)=(end,0,0);
@@ -1368,8 +1381,9 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
             }
         };
         let (proof,snippet) = match (&locator,segments[p.segment as usize]) {
-            (Some(fast),Slice::Hot(seg,_,true)) if d.quotes.is_empty() &&
-                seg.simple_display.get(p.doc as usize)==Some(&true)=>(None,fast.snippet(&d.display)),
+            (Some(fast),Slice::Hot(seg,_,true)) if !d.display.is_empty() &&
+                (if fast.unicode {&seg.aligned_display} else {&seg.simple_display})
+                    .get(p.doc as usize)==Some(&true)=>(None,fast.snippet(&d.display)),
             _=>super::excerpt(d,&plan,&anchors,inspect,q.evidence_only,false),
         };
         if q.evidence_only {
@@ -1676,6 +1690,24 @@ mod tests {
             assert_eq!(observed,expected);
         }
         Ok(())
+    }
+
+    #[test]
+    fn unicode_byte_locator_respects_scalar_offsets() {
+        assert!(!aligned_display("École"));
+        assert!(!aligned_display("العَرب"));
+        assert!(!aligned_display("ς"));
+        for pad in ["punctuation. ","électricité, ","تجربة ","今日新闻"] {
+            let gap=pad.repeat(125);
+            let text=format!("{gap} العربية جامعة {gap} información 新新新闻 {gap} énergie معلومات {gap}");
+            assert!(aligned_display(&text));
+            for keys in [vec!["جامعة"],vec!["énergie","INFORMACIÓN"],vec!["جامعة","معلومات"],
+                         vec!["新新"],vec!["新闻","énergie"],vec!["信息"],vec!["énergie","ÉNERGIE"]] {
+                let terms=keys.iter().map(|k|k.to_string()).collect::<Vec<_>>();
+                let fast=Anchors::build(&terms).unwrap();
+                assert_eq!(fast.snippet(&text),crate::passage::excerpt(&text,&terms));
+            }
+        }
     }
 
     #[test]

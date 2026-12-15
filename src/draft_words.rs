@@ -255,7 +255,7 @@ fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32]))
 // A word or adjacent pair whose occurrences are all visible can be
 // answered from the document frame. Spend the supplement where an exposed
 // lexical feature has support outside that frame. No query log is needed.
-fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
+fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize])->Columns {
     let n=vocab.len()+1;
     let mut labels=vec!["";n];
     let mut info=vec![0usize;n];
@@ -280,7 +280,14 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
         if f%3==0 {
             let tokens=&tape.tokens[at..end];
             let visible=tape.visible[f/3];
-            for &k in &tokens[visible..] {presence[k as usize]|=2;}
+            for &k in &tokens[shown[f/3]..] {presence[k as usize]|=2;}
+            // All opening passages can seed literal pairs. Retain the
+            // standalone rows only if an occurrence crosses the cut.
+            for pair in tokens[..tokens.len().min(64)].windows(2) {
+                if info[pair[0] as usize]>=5 && info[pair[1] as usize]>=5 && pairs.len()<450_000 {
+                    pairs.entry([pair[0],pair[1]]).or_default();
+                }
+            }
             windows(tokens,visible,&chosen[f/3],|slice|{
                 let mut last=0;
                 for &word in slice {
@@ -300,7 +307,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
                         }
                         fragments.insert(word,parts);
                     }
-                    if info[k]>=5 && info[last]>=5 && pairs.len()<350_000 {
+                    if info[k]>=5 && info[last]>=5 && pairs.len()<450_000 {
                         pairs.entry([last as u32,word]).or_default();
                         if let Some((prefixes,_))=fragments.get(&word) {
                             for &v in prefixes {pairs.entry([last as u32,v]).or_default();}
@@ -327,7 +334,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
     at=0;
     for (f,&end) in tape.ends.iter().enumerate() {
         let (doc,w)=((f/3) as u32,WEIGHTS[f%3]);
-        let exposed=if f%3==0 {at+tape.visible[f/3]} else {end};
+        let exposed=if f%3==0 {at+shown[f/3]} else {end};
         let mut last=0u32;
         for (i,&word) in tape.tokens[at..end].iter().enumerate() {
             if let Some(rows)=singles.get_mut(&word) {append(rows,doc,w);}
@@ -353,6 +360,14 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
     out
 }
 
+// Compare byte costs, leaving room for scripts that need more
+// UTF-8 bytes per character. The evidence selector adds disjoint ranges.
+pub(crate) fn display_limit(text:&str,topical:bool)->usize {
+    let sample=&text.as_bytes()[..text.len().min(384)];
+    if sample.iter().filter(|c|!c.is_ascii()).count()*3>sample.len() {return text.len();}
+    if topical {704} else {288}
+}
+
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
@@ -365,7 +380,18 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
     } else {alphabet(words)};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
     let chosen=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
-    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen)).unwrap_or_default();
+    let mut shown=Vec::new();
+    for (i,row) in chosen.iter().enumerate() {
+        let (_,lead)=crate::atlas16::retained(&docs[i]);
+        let cap=display_limit(lead,!row.is_empty());
+        let covered=if lead.len()<=cap {tape.visible[i]} else {
+            let mut end=cap;
+            while !lead.is_char_boundary(end) {end-=1;}
+            tokenize::stream_words(&lead[..end])?.len().saturating_sub(1).min(tape.visible[i])
+        };
+        shown.push(covered);
+    }
+    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen,&shown)).unwrap_or_default();
     let salient=chosen.iter().map(|a|!a.is_empty()).collect();
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");

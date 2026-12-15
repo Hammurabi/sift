@@ -32,6 +32,8 @@ def exercise(binary, root):
                        capture("north", "Oldest capture, ignored", 2023)])
     wet = ("--balanced", "--snapshot-swap", "--staged", "import", "-", "--format", "wet")
     ram = ("--ram-bootstrap", *wet)
+    # Import flags are all on the same side of the subcommand. Clap
+    # checks dependencies in the scope where each option is supplied.
     # The entire failed import must disappear even after complete batches.
     batch = b"".join(capture(str(i), f"Private report {i}") for i in range(1600))
     call("ram", *ram, data=batch + b"malformed\r\n", fail=True)

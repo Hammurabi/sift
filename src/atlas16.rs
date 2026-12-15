@@ -553,7 +553,7 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         if ranked {transport(&mut rows,&inverse);}
         postings+=rows.len();
         let mut choices=vec![""];
-        if rows.len()>=4 {
+        if !ranked && rows.len()>=4 {
             for &(i,_) in rows.iter().take(12) {
                 if let Some(k)=nearest[i as usize] {
                     if !choices.contains(&k) && prior[k].len()<=rows.len()*3 {
@@ -571,7 +571,7 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
             let direct=crate::codec16::encode(&rows,n)?;
             delta+=(1+direct.len()).saturating_sub(data.len());
         }
-        if h<2 && rows.len()>=4 && !key.starts_with([':', '^']) {
+        if !ranked && h<2 && rows.len()>=4 && !key.starts_with([':', '^']) {
             for &(i,_) in rows.iter().take(24) {nearest[i as usize]=Some(key);}
         }
         *modes.entry(data[0]).or_default()+=1;

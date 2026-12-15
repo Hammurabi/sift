@@ -144,6 +144,59 @@ pub(crate) fn encode_shards(
     Ok(output)
 }
 
+// Allocate independent witnesses to the strongest score rows. An exact
+// phrase needs one contiguous source interval. Adjacent words in two
+// unrelated intervals must never become a synthetic phrase.
+fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> {
+    let n=lens.len();
+    let mut needs=vec![Vec::new();n];
+    let norm=|i:u32|tokens/n as u64+3*u64::from(lens[i as usize]);
+    for (name,list) in columns {
+        let term=name.strip_prefix('^').unwrap_or(name);
+        let phrase=name.starts_with('^');
+        if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
+        let depth=if phrase {64} else {36};
+        let mut top=list.to_vec();
+        if list.len()>depth {
+            top.select_nth_unstable_by(depth,|&(a,x),&(b,y)|
+                (u64::from(y)*norm(a)).cmp(&(u64::from(x)*norm(b))).then(a.cmp(&b)));
+            top.truncate(depth);
+        }
+        for (i,_) in top {needs[i as usize].push(term);}
+    }
+    needs
+}
+
+fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) {
+    if text.len()<=cap {return (text,Vec::new());}
+    let mut end=cap;
+    while !text.is_char_boundary(end) {end-=1;}
+    let prefix=text[..end].trim_end_matches(boundary);
+    let mut spans=Vec::new();
+    let lower=text.to_ascii_lowercase();
+    for &term in needs {
+        // Preserve the case-sensitive phrase evidence as well as a
+        // folded spelling when they occur at different positions.
+        for source in [lower.as_str(),text] {
+            if let Some((at,_))=source.match_indices(term).find(|(i,_)|
+                !text[..*i].chars().next_back().is_some_and(boundary) &&
+                !text[*i+term.len()..].chars().next().is_some_and(boundary)) {
+                let stop=at+term.len();
+                if stop>prefix.len() {spans.push((at,stop));}
+            }
+        }
+    }
+    spans.sort_unstable();
+    let mut joined=Vec::<(usize,usize)>::new();
+    for (a,b) in spans {
+        if let Some(previous)=joined.last_mut().filter(|x|a<=x.1+12) {
+            previous.1=previous.1.max(b);
+        } else {joined.push((a,b));}
+    }
+    if joined.len()>128 {return (text,Vec::new());}
+    (prefix,joined.into_iter().map(|(a,b)|(a,text[a..b].to_owned())).collect())
+}
+
 fn prepare(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<(Vec<Doc>,Columns,bool)> {
@@ -152,18 +205,17 @@ fn prepare(
     let (lens, columns, salient) = crate::draft_words::columns(docs)?;
     ensure!(lens.len()==docs.len(), "missing draft norms");
     let tokens = lens.iter().map(|&len| u64::from(len)).sum::<u64>();
+    let needs=if salient.is_empty() {Vec::new()} else {witnesses(&columns,&lens,tokens)};
     let mut pages = Vec::with_capacity(docs.len());
     let mut bytes = 0usize;
     for (i,d) in docs.iter().enumerate() {
-        let (mut tier, mut text) = retained(d);
-        // Keep the full eligible prefix on topical pages. Other pages
-        // still supply their leading passage and selected full scores.
-        if salient.get(i)==Some(&false) && text.len()>640 {
-            let mut end=640;
-            while !text.is_char_boundary(end) {end-=1;}
-            text=text[..end].trim_end_matches(boundary);
-            tier="passage";
-        }
+        let (mut tier, lead) = retained(d);
+        let (text,quotes)=if let Some(strong)=salient.get(i) {
+            let cap=crate::draft_words::display_limit(lead,*strong);
+            cut(lead,cap,&needs[i])
+        } else {(lead,Vec::new())};
+        if text.len()<lead.len() {tier="passage";}
+        bytes+=quotes.iter().map(|(_,q)|q.len()+12).sum::<usize>();
         bytes += d.url.len() + d.title.len() + d.lang.len() + text.len() + 96;
         ensure!(bytes <= MAX_RAW, "split large draft document plane");
         ensure!(digest(&d.text)==digests[i], "draft body identity mismatch");
@@ -172,7 +224,7 @@ fn prepare(
             .all(|v| (0.0..=1.0).contains(&v)), "invalid draft rank signal");
         pages.push(Doc {
             len:lens[i], url:d.url.clone(), title:d.title.clone(), lang:d.lang.clone(),
-            tier:tier.to_owned(), display:text.to_owned(), quotes:Vec::new(),
+            tier:tier.to_owned(), display:text.to_owned(), quotes,
             timestamp:d.timestamp, digest:digests[i], quality:d.quality, seo, pagerank,
         });
     }
@@ -195,14 +247,18 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     }
     ensure!(columns.len()<=MAX_KEYS &&
         columns.values().map(Vec::len).sum::<usize>()<=MAX_ROWS, "split Atlas draft columns");
-    let order = layout(&docs, &columns, true);
+    let mut order=(0..docs.len()).collect::<Vec<_>>();
+    order.sort_by_cached_key(|&i|{
+        let d=&docs[i];
+        (d.lang.as_str(),d.url.split('/').nth(2).unwrap_or_default(),d.display.as_str(),i)
+    });
     ensure!(order.len()==docs.len() && order.iter().all(|&i| i<docs.len()),
             "invalid draft placement");
     // Physical placement and the posting permutation solve different
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
-    let pages=doc_frame_at(&docs,&order,if large {19} else {5})?;
-    let (scores,_)=pack_ordered(&docs,&columns,if large {13} else {5},large)?;
+    let pages=doc_frame_at(&docs,&order,if large {16} else {5})?;
+    let (scores,_)=pack_ordered(&docs,&columns,if large {9} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());
@@ -294,6 +350,18 @@ pub(crate) fn merge_drafts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn short_display_preserves_independent_source_intervals() {
+        let body="text ahead of the lead. Shore Station with many other words then شمال محطة.";
+        let (prefix,quotes)=cut(body,14,&["shore station","شمال","shore","station","tion"]);
+        assert_eq!(prefix,"text ahead of ");
+        assert_eq!(quotes.len(),2);
+        for (at,q) in &quotes {assert_eq!(q,&body[*at..*at+q.len()]);}
+        assert_eq!(quotes[0].1,"Shore Station");
+        assert_eq!(quotes[1].1,"شمال");
+    }
 
     fn page(id: i64, word: &str) -> store::Document {
         store::Document {

@@ -183,7 +183,7 @@ def rankings(get, queries, source, strict=False, snippets=None, details=None):
             require(doc and doc[0] == hit["url"], "unknown document or URL mismatch")
             urls.append(hit["url"])
             if snippets is not None:
-                snippets.append(hit["snippet"])
+                snippets.append((hit["snippet"], i, hit.get("tier")))
             if strict:
                 proof = hit["evidence"]
                 require(proof["spans_cover_query"] and proof["match_field"] == "body"
@@ -219,6 +219,7 @@ def audit_rankings(root, engines, questions, count):
     details = {group: {} for group in SAMPLED}
     groups = {"ordinary": questions, "strict": questions}
     reference_text = []
+    intersections = {}
     for name, (binary, flags) in engines.items():
         with serve(binary, root/name, flags) as get:
             if flags:
@@ -231,8 +232,10 @@ def audit_rankings(root, engines, questions, count):
                                         snippets=snippets if name == "full" and group == "ordinary" else None)
                 results.setdefault(group, {})[name] = rows, profile
                 if name == "full" and group == "ordinary":
-                    groups.update(sampled_queries(snippets))
-                    reference_text = [s.lower() for s in snippets]
+                    groups.update(sampled_queries(s for s, _, _ in snippets))
+                    reference_text = [(s.lower(), j, tier) for s, j, tier in snippets]
+            intersections[name] = [search(get, q.strip('"')).get('candidates')
+                                   for q in groups['phrases']]
     audit = {}
     for group, rows in results.items():
         ref = "full" if group in PASSAGES else "prior"
@@ -257,8 +260,10 @@ def audit_rankings(root, engines, questions, count):
                 base, got = rows[ref][0][i], observed[i]
                 info = {name: data[i] for name, data in details[group].items()}
                 literal = query.strip('"')
-                origins = [(s, s.index(literal)) for s in reference_text if literal in s]
-                probes.append(dict(index=i, snippet_count=len(origins),
+                origins = [(s, s.index(literal)) for s, _, _ in reference_text if literal in s]
+                locations = [(j, tier) for s, j, tier in reference_text if literal in s]
+                probes.append(dict(index=i, snippet_count=len(origins), origins=locations,
+                    conjunction={k: v[i] for k, v in intersections.items()} if group == 'phrases' else None,
                     snippet_at_edge=any(pos<=2 or len(s)-pos-len(literal)<=2 for s,pos in origins),
                     whole_in_snippet=any(re.search(r"(?<!\w)"+re.escape(literal)+r"(?!\w)",s) for s,_ in origins),
                     non_ascii=not literal.isascii(),
