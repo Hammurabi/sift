@@ -28,6 +28,12 @@ pub enum Command {
     /// Build once from a JSONL file or a directory with a complete SIFT store.
     Build {
         source: PathBuf,
+        /// Skip this many rows in an existing store, in stable ID order.
+        #[arg(long,default_value_t=0)]
+        source_offset: u32,
+        /// Limit the number of source store rows. Zero takes all remaining.
+        #[arg(long,default_value_t=0)]
+        source_count: u32,
         /// Low position bits 0..6. Use 255 for codec competition.
         #[arg(long,default_value_t=0)]
         bits: u8,
@@ -152,15 +158,16 @@ impl Input {
         self.rows.push(Document{url:d.url,title:d.title,text:d.text,..Default::default()});
         Ok(())
     }
-    fn read(source:&Path)->Result<Self> {
+    fn read(source:&Path,offset:u32,count:u32)->Result<Self> {
         let mut data=Self::default();
         if source.is_dir() {
             let store=Store::reader(source)?;
             let tx=store.db.unchecked_transaction()?;
             let mut reader=columns::Reader::default();
-            let sql=store::urls::expand(&tx,"SELECT d.id,d.url,d.body,d.title,d.digest FROM docs d ORDER BY d.id")?;
+            let sql=store::urls::expand(&tx,"SELECT d.id,d.url,d.body,d.title,d.digest FROM docs d ORDER BY d.id LIMIT ?1 OFFSET ?2")?;
             let mut stmt=tx.prepare(&sql)?;
-            let mut rows=stmt.query([])?;
+            let limit=if count==0 {-1i64} else {i64::from(count)};
+            let mut rows=stmt.query([limit,i64::from(offset)])?;
             while let Some(row)=rows.next()? {
                 let url:String=row.get(1)?;
                 let (title,text)=reader.decode(&tx,row.get(0)?,row.get_ref(2)?.as_blob()?,
@@ -175,6 +182,7 @@ impl Input {
                 data.push(Document {url,title,text,..Default::default()})?;
             }
         } else {
+            ensure!(offset==0 && count==0,"source ranges require a SIFT store");
             let mut file=BufReader::new(File::open(source)?);
             let mut buf=Vec::new();
             loop {
@@ -241,14 +249,14 @@ fn grouped(rows:&[Vec<u8>], order:&[usize])->Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn build(dir:&Path, source:&Path,bits:u8, keep:usize,budget:usize,pair_bytes:usize,steps:usize,lucene:bool)->Result<Value> {
+fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget:usize,pair_bytes:usize,steps:usize,lucene:bool)->Result<Value> {
     ensure!(bits<=6 || bits==255,"bits must be 0..6 or 255");
     ensure!((1..=5000).contains(&keep) && budget<=MAX_WORDS && steps<=32_768,
             "keep must be 1..5000, hot entries <=20M, steps <=32768");
     ensure!(!dir.join("sift.sqlite3").exists() && !dir.join(NAME).exists(),
             "choose a separate new tensor directory");
     ensure!(pair_bytes<=2_621_440,"pair filter budget exceeds 2.5 MiB");
-    let input=Input::read(source)?;
+    let input=Input::read(source,offset,count)?;
     let n=input.rows.len();
     let mut dict=HashMap::<String,u32>::new();
     let mut rows=Vec::with_capacity(n);
@@ -604,8 +612,8 @@ impl Snapshot {
 
 pub fn run(dir:&Path,command:&Command)->Result<Value> {
     match command {
-        Command::Build{source,bits,keep,hot_entries,pair_bytes,steps,lucene_idf}=>
-            build(dir,source,*bits,*keep,*hot_entries,*pair_bytes,*steps,*lucene_idf),
+        Command::Build{source,source_offset,source_count,bits,keep,hot_entries,pair_bytes,steps,lucene_idf}=>
+            build(dir,source,*source_offset,*source_count,*bits,*keep,*hot_entries,*pair_bytes,*steps,*lucene_idf),
         Command::Read{id}=>Snapshot::open(dir)?.row(*id,true),
         Command::Check=>Snapshot::open(dir)?.check(),
         Command::Search{query,limit,phrase,hot_only,score_bits,text}=>

@@ -183,16 +183,26 @@ def trial(root, binary):
     guard=subprocess.run([binary,"--dir",snap,"tensor","build",stores["full"]],
                          env=ENV,capture_output=True,timeout=240)
     assert guard.returncode and b"incomplete source text" in guard.stderr
-    result=subprocess.run([binary,"--dir",snap,"tensor","build",stores["verbatim"],"--steps","8000",
-                           "--bits","255"],env=ENV,capture_output=True,timeout=480)
-    if result.returncode:
-        if b"split this" not in result.stderr:
-            raise RuntimeError(result.stderr[:1000])
-        tensor={"status":"snapshot input cap exceeded"}
-    else:
-        tensor=json.loads(result.stdout)
-        check=json.loads(subprocess.check_output([binary,"--dir",snap,"tensor","check"],env=ENV,timeout=360))
-        assert check["integrity"]=="ok"
+    # Bound peak RAM and include the duplicated dictionaries in the file
+    # total. Each partition has its own term statistics. No global ranking
+    # or mixed-shard timing is inferred from this storage-only comparison.
+    parts=[]
+    size=4096
+    for start in range(0,EXPECTED["indexed"],size):
+        path=root/("tensor-"+str(start))
+        data=json.loads(subprocess.check_output([binary,"--dir",path,"tensor","build",
+              stores["verbatim"],"--source-offset",str(start),"--source-count",str(size),
+              "--steps","1800","--bits","255"],env=ENV,timeout=600))
+        assert data["verified_bodies"]==min(size,EXPECTED["indexed"]-start)
+        assert data["bytes"]==(path/"tensor.sft").stat().st_size
+        check=json.loads(subprocess.check_output([binary,"--dir",path,"tensor","check"],env=ENV,timeout=600))
+        assert check["integrity"]=="ok" and check["snapshot"]==data["snapshot"]
+        parts.append(data)
+        print("PART13",start,data["bytes"],data["verified_bodies"],flush=True)
+    total=sum(p["bytes"] for p in parts)
+    tensor=dict(parts=parts,bytes=total,bytes_per_document=total/EXPECTED["indexed"],
+                verified_bodies=sum(p["verified_bodies"] for p in parts),
+                resident_score_bytes=sum(p["snapshot"]["resident_score_bytes"] for p in parts))
     return dict(tensor=tensor,archive=archive, fanout_seconds=seconds, ingest=EXPECTED, docs_sha256=DOCS_SHA256,
                 binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                 queries=QUERIES, probes=EXTRA, depths=DEPTHS, runs=runs)

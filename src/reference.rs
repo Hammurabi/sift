@@ -202,7 +202,25 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Resul
             complete &= unique.insert(word);
             if let Some((n,bytes))=fetch(word)? {
                 ensure!(n==max,"inconsistent reference corpus");
-                t=model.term(&bytes)?;
+                if bytes.starts_with(b"RCP1") {
+                    ensure!(bytes.len()>=32,"truncated membership reference");
+                    if neg.contains(&model.terms.len()) {
+                        let block=u32::from_le_bytes(bytes[4..8].try_into()?);
+                        let at=u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
+                        let size=u32::from_le_bytes(bytes[12..16].try_into()?) as usize;
+                        let (u,data)=fetch(&format!("@{block}"))?.context("missing membership page")?;
+                        ensure!(u==max && at<=data.len() && size<=data.len()-at,"bad membership page");
+                        let part=&data[at..at+size];
+                        let mut h=blake3::Hasher::new();
+                        h.update(&bytes[..16]).update(word.as_bytes()).update(part);
+                        ensure!(&h.finalize().as_bytes()[..16]==&bytes[16..32],"wrong membership binding");
+                        t=model.term(&[part,&bytes[32..]].concat())?;
+                    } else {
+                        t=model.term(&bytes[32..])?;
+                    }
+                } else {
+                    t=model.term(&bytes)?;
+                }
             }
         }
         complete &= t.df.is_some();

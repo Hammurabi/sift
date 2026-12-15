@@ -88,10 +88,15 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
             insert.execute(params!["",universe as i64,gen,blob])?;
             Some(model)
         } else {None};
+        // A WITHOUT ROWID leaf can spill a single long bitmap onto its own
+        // overflow page. Append masks to shared extents, with independent
+        // verification and term binding, so a partially full page is shared.
+        let mut masks=Vec::new();
+        let mut block=0u32;
         for (term,df) in &words {
             let atom=Atom{terms:vec![term.clone()],field:None,prefix:false};
             let probe=membership_bytes>spent+32;
-            let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],if probe {n} else {keep})?;
+            let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],if probe {*df as usize} else {keep})?;
             let list=hits.iter().take(keep).map(|&(id,v)|((id-1) as u32,v)).collect::<Vec<_>>();
             let mut blob=match &model {
                 Some(m)=>m.encode_term(*df,&list)?,
@@ -99,17 +104,35 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
             };
             if probe {
                 ensure!(hits.len() as u64==*df,"incomplete membership column");
-                let mut extra=crate::reference::membership(universe,&hits)?;
-                if spent+extra.len()<=membership_bytes {
-                    spent+=extra.len();
+                let extra=crate::reference::membership(universe,&hits)?;
+                let charged=32+extra.len();
+                if spent+charged<=membership_bytes {
+                    if !masks.is_empty() && masks.len()+extra.len()>65536 {
+                        insert.execute(params![format!("@{block}"),universe as i64,gen,&masks])?;
+                        masks.clear();
+                        block+=1;
+                    }
+                    let mut link=b"RCP1".to_vec();
+                    for x in [block,masks.len() as u32,extra.len() as u32] {
+                        link.extend_from_slice(&x.to_le_bytes());
+                    }
+                    let mut h=blake3::Hasher::new();
+                    h.update(&link).update(term.as_bytes()).update(&extra);
+                    link.extend_from_slice(&h.finalize().as_bytes()[..16]);
+                    link.extend(blob);
+                    blob=link;
+                    masks.extend_from_slice(&extra);
+                    spent+=charged;
+                    payload+=extra.len();
                     verified_terms+=1;
-                    extra.extend(blob);
-                    blob=extra;
                 }
             }
             entries+=list.len();
             payload+=blob.len();
             insert.execute(params![term,universe as i64,gen,blob])?;
+        }
+        if !masks.is_empty() {
+            insert.execute(params![format!("@{block}"),universe as i64,gen,masks])?;
         }
     }
     let used=store::used(&tx)?;

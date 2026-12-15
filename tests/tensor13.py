@@ -93,6 +93,10 @@ def test(root,exe):
     call('mirror','tensor','build',root/'full','--bits','3')
     assert call('mirror','tensor','check')['snapshot']['documents']==150
     call('full','tensor','build',source,fail=True)
+    part=call('part','tensor','build',root/'full','--source-offset','16','--source-count','9')
+    assert part['verified_bodies']==9 and call('part','tensor','read','0')['text']==texts[16]
+    call('partial','tensor','build',source,'--source-offset','1',fail=True)
+    call('partial','tensor','build',root/'full','--source-offset','150',fail=True)
     call('compact','--impact','import',source,extra={'SIFT_IMPACT_EXACT':'1'}|extra)
     call('compact','pack',extra=extra)
     assert call('compact','check')['integrity']=='ok'
