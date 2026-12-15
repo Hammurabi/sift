@@ -4,7 +4,7 @@ The native binary is self-contained. See [LAN access and the optional Linux cont
 
 ## A store belongs to one directory
 
-Every command takes `--dir PATH`. SIFT creates the directory when opening a writer. Choose a private, writable directory on a local disk. The database is `sift.sqlite3`. SQLite creates its journal, shared memory and WAL beside that file. Pages, term positions, binary vector codes, suppression rules, crawl queue and timers are in the database. The foreground process runs all background workers. No external server or account is required.
+Every command takes `--dir PATH`. SIFT creates the directory when opening a writer. Choose a private, writable directory on a local disk. The database is `sift.sqlite3`. SQLite creates its journal, shared memory and WAL beside that file. Pages, term positions, binary vector codes, suppression rules, crawl queue and timers are in the database. The foreground process coordinates all background workers. Continuous Balanced starts a separate compiler for a changed range and keeps its derived files under `atlas-live` next to the database. No external server or account is required.
 
 Use separate directories for collections with different owners, trust levels, model spaces or retention rules. Keep private corpora outside the source tree. Avoid network filesystems for a WAL database. Run one crawler per directory. The HTTP service can keep serving while another process imports or removes documents. Requests already executing may finish against the prior snapshot.
 
@@ -15,7 +15,11 @@ sift --dir ./sift-data maintain
 sift --dir ./sift-data check
 ```
 
-The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB. Explicit changes persist. Stop writers before resizing. A reduction that cannot fit the existing main file fails.
+The default is 1 decimal TB. The minimum is 16 MiB. The maximum depends on the SQLite page size. A new 3 TB store uses ordinary 4 KiB pages. See [Balanced storage and memory](continuous.md#storage-and-memory) for details. Explicit changes persist. Stop writers before resizing. A reduction that cannot fit the existing main file fails.
+
+### Scheduled Atlas search
+
+Use `--balanced` on a new collection to enable compressed source capture, incremental Atlas generation and the resident search reader. The automatic service starts a pass at launch, then every `--snapshot-interval` (default `1h`). Set `--snapshot-timeout` for the worker deadline per modified range (default `2m`). A one-shot `atlas refresh` uses the same publication lock. [Example and recovery](continuous.md)
 
 ### Snapshot and restore
 
@@ -25,7 +29,7 @@ sift --dir /mnt/backups/web-2026-12-15 stats
 sift --dir /mnt/backups/web-2026-12-15 check
 ```
 
-Use a new destination under an existing private directory, preferably on a separate device. The online backup copies one committed SQLite snapshot, including committed WAL data, queue state, removal rules and the last recorded write history. The copy has no running collector. SIFT runs SQLite's `quick_check` and publishes `sift.sqlite3` only after flushing and closing the output. Existing destinations are refused. An interrupted attempt may leave a `snapshot.partial` file. Discard that incomplete directory after inspecting it and retry with a new path.
+Use a new destination under an existing private directory, preferably on a separate device. The online backup copies one committed SQLite snapshot, including committed WAL data, queue state, removal rules and the last recorded write history. The copy has no running collector. For a Balanced store it includes the compressed sources and clears derived Atlas publication records. Run `atlas refresh` on the copy or start the service to regenerate those files. SIFT runs SQLite's `quick_check` and publishes `sift.sqlite3` only after flushing and closing the output. Existing destinations are refused. An interrupted attempt may leave a `snapshot.partial` file. Discard that incomplete directory after inspecting it and retry with a new path.
 
 Allow space for a full copy, including free database pages, outside the source budget. Schedule snapshots during quiet periods. Writers can continue while a snapshot holds an old generation, which can prevent WAL reuse. The copy checks source pressure between batches and aborts above the usual 90% threshold. On a very busy store, stop the collector before retrying. Copying only the main file of a live store can omit committed data.
 
@@ -47,7 +51,7 @@ Existing 0.6 through 0.11 directories support read-only search before migration.
 
 ### What the limit covers
 
-The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares the incoming record with a shortlist of low-utility records. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
+The main SQLite file is capped at 70% of the operating budget by page count. It contains the mutable index, frontier, auxiliary tables and any compressed source journal. With Balanced, the publisher can use up to 20% for Atlas files and compiler workspace, subject to current free budget. Keep space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares the incoming record with a shortlist of low-utility records. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
 
 At high occupancy, an incoming record can displace up to eight less useful pages if the estimated gain justifies the combined cost. A failed admission leaves existing records intact. Automatic collection skips low-utility candidates and continues. The manual importer can stop on a full signal. When the database and sidecars exceed 90% of the budget, automatic collection pauses and tries to checkpoint the WAL. A failed transaction can roll back its entire batch. Existing batches stay committed. Long-lived readers can delay checkpoints. `maintain` does bounded consolidation and a passive checkpoint under normal conditions. It leaves free pages available for reuse. Under pressure it requests a truncating checkpoint. Inspect actual bytes, the free disk and SSD writes after sustained updates. **For an absolute physical limit use a dedicated volume or filesystem quota.** SQLite's main database limit does not cap every transient WAL write. Do not promise a fixed number of pages.
 
@@ -81,6 +85,8 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 serve
 ```
 
 Set `--ram-mb N` on each launch. One unit is 1 MiB. The alias `--ram-mib` has the same meaning. The default is 1,024 and the accepted range is 32 through 1,048,576. The budget belongs to one process. Opening two processes with 4,096 each gives each one its own plan.
+
+With `--balanced`, the mutable components below share half of the usual pool. The HTTP cache keeps its separate cap. SIFT allows 40% of the RAM target for Atlas readers and plans 10% for a temporary compiler, clamped to 32–512 MiB. Check `atlas_reader.over_limit` on `/api/stats` for a fallback to mutable search. [Balanced memory behavior](continuous.md#storage-and-memory)
 
 | Use | Share of target | How the engine divides it |
 | --- | ---: | --- |

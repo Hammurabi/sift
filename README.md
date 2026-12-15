@@ -4,14 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.16.0--dev-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.17a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release16.md">What changed in 0.16</a> ·
+  <a href="#continuous-balanced-search">Continuous Balanced search</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -23,6 +23,23 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
+## Continuous Balanced search
+
+**SIFT 0.17a** brings the Atlas Balanced reader into the existing crawler and search service. With a fresh collection, one command starts collection, local HTTP search and scheduled snapshot updates.
+
+~~~sh
+sift --dir ./web --balanced --max-storage 3TB --snapshot-interval 1h --snapshot-timeout 2m
+~~~
+
+Open [127.0.0.1:8787](http://127.0.0.1:8787/) while the collection grows. The service uses the mutable index during startup and if a snapshot cannot answer safely. It rebuilds changed ranges in a separate process and shares the verified reader across HTTP workers. You can shorten the interval to `30s` or run `sift --dir ./web atlas refresh` manually. The timeout applies to each worker. An interval schedules a pass and does not guarantee completion by its next tick.
+
+On 20,955 Common Crawl pages, the resident reader cut warm p95 latency by **61.9%** and served **2.99×** as many searches per second as the previous Live Balanced reader. It matched **1,045/1,045** top-ten URLs from the full positional index. Keeping the source and fallback index raised total storage from 1,084 to 5,809 bytes per page. [Measurements and limitations](#search-performance)
+
+The size of a standalone Atlas file excludes the mutable index and compressed source records needed for continuous updates. Start in a **new directory** if your older collection has already discarded original text. [Operation, limits and measurement](docs/continuous.md)
+
+<details>
+<summary>Previous results for standalone Atlas files in 0.16</summary>
+
 [**0.16 Atlas**](docs/release16.md) · [Build a snapshot](docs/release16.md#build-and-search) · [Results and memory](docs/release16.md#storage-and-memory) · [Raw measurements](docs/measurements-0.16.json) · [0.15](docs/release15.md) · [0.14](docs/release14.md) · [0.13](docs/release13.md)
 
 **One file reproduced all 106 web rankings in both ordinary and evidence-only search.** On 20,955 Common Crawl pages, Atlas Passages used **1,020.25 bytes per page**, down 41.3% from 0.15 Layered. After removing the source databases, the reader matched all 1,045 ordinary and 967 strict URLs in the same order as the full positional index. Atlas Balanced reached **827.84 bytes per page** with the same ordinary rankings and 936 strict matches. [Compare six profiles](#atlas-on-whole-web-pages)
@@ -30,6 +47,8 @@
 On **5,183 SciFact papers**, the word-only snapshot with rare numbers occupied **257.37 bytes per paper** and reproduced all 600 top-100 rankings for 300 clean claims and 300 typo variants. Clean nDCG@10 was **0.6724** for both readers. [Judged retrieval](docs/release16.md#judged-retrieval-on-scifact)
 
 Atlas is an optional read-only CLI for selected vocabulary and evidence. It opens the compressed file into memory. For crawling, updates, the HTTP API or unrestricted positional search, use the regular index. [Query limits](docs/release16.md#query-guarantees-and-limits) · [Geometric placement](docs/placement16.md) · [64-byte vector study](docs/dimensions16.md) · [Shared text fragments](docs/grammar16.md)
+
+</details>
 
 <details>
 <summary>Previous results for the 0.15 streaming compiler</summary>
@@ -101,7 +120,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13, 0.14, 0.15 or 0.16 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a newer writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 
@@ -111,7 +130,7 @@ The remaining examples assume `sift` is on your `PATH`.
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
 | Full lexical search with shorter excerpts | `--impact` with `SIFT_IMPACT_POSTINGS_BYTES=0` | All indexed positions. Some matching words can fall outside the saved quote. |
 | Select terms by estimated ranking value | `--impact` | A phrase window plus selected occurrences. Some words and phrases may disappear. |
-| Mixed collections | `--balanced` | Full term frequencies on fitting bodies. Longer pages keep a passage and selected groups of occurrences. |
+| Continuous Atlas search | `--balanced` | Retains a compressed source for incremental snapshots. The mutable index can answer while snapshots build. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
 
 ```powershell
@@ -131,7 +150,7 @@ sift --dir ./papers search storage --lexical --evidence-only
 
 On PowerShell, set `$env:SIFT_IMPACT_POSTINGS_BYTES = '0'` before the import and use `Remove-Item Env:SIFT_IMPACT_POSTINGS_BYTES` afterward. The zero setting keeps every posting. Leaving the variable unset lets [Impact](docs/impact12.md) drop occurrences to save space.
 
-**Balanced** starts with an 896-byte target. On one whole Common Crawl object in 0.11 it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
+**Balanced** uses an 896-byte soft target for the fallback writer. Compressed source records and snapshots require additional space. On one whole Common Crawl object in 0.11 it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
 
 Pass the flags to each writer. The optional [champion supplement](docs/release13.md#build-a-compact-store-with-reference-scores) requires `SIFT_CHAMPIONS=1` in the reader. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
@@ -216,11 +235,11 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 --wal-mib-per-hour 512
 | `--ram-mb` | 1,024 MiB | Shares a process budget across SQLite, dictionaries, segment maps, score caches, packing and import batches. |
 | `--query-cache-mib` | 8 MiB | Caches HTTP responses across workers, capped at 5% of the RAM target. Set zero for no response cache. |
 | `--wal-mib-per-hour` | 0 | Monitors automatic collection. A positive value delays new work when SQLite writes run ahead of budget. |
-| `--max-storage` | 1 TB | Sets the persistent operating budget, up to 2 TB. Reserves room for the journal and consolidation. |
+| `--max-storage` | 1 TB | Sets a persistent operating budget, including Atlas files. Large new stores choose SQLite pages that fit the requested budget. See [limits](docs/continuous.md#storage-and-memory). |
 | `--ssd-write-budget-gb-day` | Off | Sets a daily target and reserves half for work outside the WAL counter. |
 | `--display-budget-bytes` | Off | Chooses an automatic display tier using the encoded title and body size. |
 
-The RAM target applies to managed allocations. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
+The RAM target applies to managed allocations. With `--balanced`, if the decoded snapshot exceeds 40% of that target, queries use the mutable index. Check `atlas_reader.over_limit` on `/api/stats`. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
 
 Large local imports and WET batches can now bypass disk staging automatically. Use `--staged` to force staging or `import pages.jsonl --direct-pack` to force direct packing. When write pacing is on, SIFT reserves a separate allowance for automatic segment merges. Manual packing can exceed that allowance.
 
@@ -240,6 +259,30 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ## Search performance
 
+### Continuous Balanced on 20,955 web pages
+
+One logical CPU, one client, warm lexical retrieval with snippets and no HTTP result cache. The table shows medians across four alternating runs of the 106-query workload. The original ten queries were also evaluated separately. URL overlap measures agreement with the full positional index. The test has no human relevance judgments.
+
+| Metric | Live Balanced 0.16 | Atlas Balanced 0.17a |
+| --- | ---: | ---: |
+| Warm p50 | 152.64 µs | 49.62 µs |
+| Warm p95 | 298.22 µs | 113.54 µs |
+| Warm p99 | 427.62 µs | 154.89 µs |
+| Queries per second | 5,757 | 17,221 |
+| Shared top-ten URLs on 10 original queries | 46/100 | 100/100 |
+| Shared top-ten URLs on 106 queries | 404/1,045 | 1,045/1,045 |
+| Identical ordered lists on 106 queries | 0/106 | 106/106 |
+| Peak reader RSS | 53.13 MiB | 233.11 MiB |
+| Total directory bytes per page | 1,084.25 | 5,809.00 |
+| Atlas files alone, bytes per page | — | 1,254.63 |
+
+The first snapshot took **93.61 s**. An unchanged manual refresh took **8.36 ms**. Replacing the last URL took **3.33 s** to republish and kept **7 of 8** files unchanged. This edit affected the small final range. Other edits can touch larger ranges or more than one range.
+
+[How to reproduce these results](docs/continuous.md#reproducing-the-benchmark) · [Raw measurements](docs/measurements-0.17a.json) · [Search during updates](docs/continuous.md#search-during-updates) · [Comparison run](https://github.com/Hammurabi/sift/actions/runs/49538891897)
+
+<details>
+<summary>Historical standalone Atlas measurements in 0.16</summary>
+
 ### Atlas on whole web pages
 
 ![Storage, ordinary rankings and strict URL overlap on the same 20,955 pages](docs/coverage16.svg)
@@ -249,6 +292,8 @@ The chart compares complete Atlas files with live SQLite storage. **Shared** cou
 Passages opened in 2.24 seconds, peaked at 287.89 MiB of RAM and measured 3.82 ms p95 once open, including evidence checks. Balanced opened in 1.76 seconds and measured 2.24 ms p95. These are batch measurements on one logical CPU. The historical multi-engine trials below use a different workload.
 
 [Full results](docs/release16.md#web-results) · [Reproduce](docs/release16.md#reproduction-and-checks) · [Verify the chart](benchmarks/report16.py) · [Earlier whole-page results](docs/release15.md#web-retrieval)
+
+</details>
 
 ### Nine engines on 100,000 web passages
 

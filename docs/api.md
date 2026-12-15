@@ -95,7 +95,9 @@ The two live document counts sum to `documents`. For capacity use `database_used
 
 ## Monitor automatic collection
 
-Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.
+Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. On [continuous Balanced stores](continuous.md), `atlas.pending_ranges` counts queued ID ranges and `atlas.publication` advances as they publish. Compare it with `atlas_reader.publication` on HTTP stats to check whether the reader has loaded the latest files. `atlas_reader.over_limit` means the view exceeds its memory allowance and SIFT is using the mutable index. The estimate in `atlas_reader.resident_bytes_estimate` excludes temporary decode buffers and other process allocations.
+
+The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.
 
 The top-level `site_seeds.registered` counts distinct seed identities recorded for this directory, including previously handed-off URLs. `site_seeds.waiting` counts seed URLs still waiting for a queue slot. A count of zero waiting does not imply that every URL has been fetched. Inspect `queue` and the live counters to check crawl progress.
 
@@ -145,6 +147,8 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score`, `seo`, `pagerank` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. The SEO and PageRank signals are normalized to the range 0 through 1. Zero authority can mean that the graph has no links for that page. In Explore mode, the display order can differ from relevance order. See [Ranking and exploration](ranking.md). A reranked prefix uses the reranker's score scale. Scores are not probabilities.
 
 The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
+
+With continuous Balanced, `/api/search` sets `engine` to `atlas-balanced` for results from a resident snapshot. That path bypasses the response cache and reports `cached: false`. A `partial: true` response indicates that a query operand was missing in some segments and could not be proven absent. Freshly accepted pages may still be awaiting publication. Other searches can use the mutable index while refreshes run. The two paths can produce different ordering, coverage and snippets.
 
 ### Site categories
 
