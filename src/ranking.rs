@@ -117,6 +117,12 @@ fn outgoing(d: &Document, source: &Url) -> Option<Vec<u8>> {
 
 /// Called by the document writer before it commits.
 pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
+    if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        record(&tx, id, d)?;
+        tx.commit()?;
+        return Ok(());
+    }
     let source = Url::parse(&d.url)?;
     let (signals, seo) = on_page(d, &source);
     let key = fingerprint(source.as_str());
@@ -467,23 +473,20 @@ fn refresh_with_cap(db: &mut Connection, iterations: u32, cap: usize, halt: &Ato
     -> Result<Value> {
     ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
     running(halt)?;
-    let total: i64 = db.query_row(
+    let tx = db.transaction()?;
+    let total: i64 = tx.query_row(
         "SELECT n_full+n_passage+n_compact FROM live_counts WHERE id=1", [], |r| r.get(0),
     )?;
     let total = usize::try_from(total)?;
-    let partial = total > cap && db.prepare_cached(
+    let partial = total > cap && tx.prepare_cached(
         "SELECT 1 FROM ranks INDEXED BY rank_sources WHERE links IS NOT NULL LIMIT 1 OFFSET ?"
     )?.exists([cap as i64])?;
     let before = if partial {
-        Some(db.query_row("SELECT before_id FROM rank_cursor WHERE id=1", [],
+        Some(tx.query_row("SELECT before_id FROM rank_cursor WHERE id=1", [],
             |r| r.get::<_,i64>(0)).optional()?.unwrap_or(i64::MAX))
     } else { None };
-    let graph = {
-        let tx = db.transaction()?;
-        let graph = Graph::load_window(&tx, total, cap, before, halt)?;
-        tx.commit()?;
-        graph
-    };
+    let graph = Graph::load_window(&tx, total, cap, before, halt)?;
+    tx.commit()?;
     let n = total.max(graph.nodes.len());
     let (mass, mut report) = if partial {
         solve_residual(&graph, n, iterations, halt)?

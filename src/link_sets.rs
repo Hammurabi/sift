@@ -49,21 +49,29 @@ pub(super) fn decode<'a>(db: &Connection, encoded: &'a [u8]) -> Result<Cow<'a, [
 pub(super) fn check(db: &Connection) -> Result<()> {
     let mut scan = db.prepare("SELECT links FROM ranks INDEXED BY rank_sources WHERE links IS NOT NULL")?;
     let mut rows = scan.query([])?;
+    // The tag is a 128-bit BLAKE3 fingerprint. Compare multiplicities
+    // with a wrapping multiset checksum, without a GROUP BY temp tree.
     let mut references = 0i64;
+    let mut sum = 0u128;
     while let Some(row) = rows.next()? {
         let encoded = row.get_ref(0)?.as_blob()?;
         let edges = decode(db, encoded)?;
-        if matches!(edges, Cow::Owned(_)) { references += 1; }
+        if matches!(edges, Cow::Owned(_)) {
+            references += 1;
+            sum = sum.wrapping_add(u128::from_le_bytes(encoded[..16].try_into()?));
+        }
         ensure!(edges.len()%EDGE == 0 && edges.chunks_exact(EDGE).all(|e| matches!(e[16],1|4)),
                 "invalid graph edge");
     }
-    let count: i64 = db.query_row("SELECT coalesce(sum(refs),0) FROM link_sets", [], |r| r.get(0))?;
-    ensure!(count == references && !db.prepare(
-        "WITH expected AS (
-          SELECT substr(links,1,16) tag, count(*) n FROM ranks INDEXED BY rank_sources
-          WHERE links IS NOT NULL AND length(links)=17 AND substr(links,17,1)=x'00'
-          GROUP BY substr(links,1,16))
-         SELECT 1 FROM link_sets LEFT JOIN expected USING(tag) WHERE refs IS NOT n LIMIT 1"
-    )?.exists([])?, "link reference mismatch");
+    let mut sets = db.prepare("SELECT tag,refs FROM link_sets")?;
+    let mut expected = sets.query([])?;
+    while let Some(row) = expected.next()? {
+        let key = u128::from_le_bytes(row.get_ref(0)?.as_blob()?.try_into()?);
+        let count: i64 = row.get(1)?;
+        ensure!(count > 0 && count <= references, "invalid link set count");
+        sum = sum.wrapping_sub(key.wrapping_mul(count as u128));
+        references -= count;
+    }
+    ensure!(references == 0 && sum == 0, "link reference mismatch");
     Ok(())
 }

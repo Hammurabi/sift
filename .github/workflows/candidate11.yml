@@ -20,7 +20,7 @@ jobs:
             target
           key: build11-v1-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Tests 2
+      - name: Tests 3
         run: |
           set -euo pipefail
           cargo test --locked --release --all-targets --no-fail-fast

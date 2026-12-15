@@ -1492,9 +1492,12 @@ mod tests {
         s.put(page("old", 0.0))?;
         let tx = s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let pool = used(&tx)? * 100 / 94;
-        let mut invalid = page("new", 1.0);
-        invalid.embedding = Some(vec![1.0; 16]);
-        assert!(write_doc(&tx, invalid, pool).is_err());
+        // Vector dimensions now fail before any eviction. Inject a real
+        // post-eviction failure at the next document insert instead.
+        tx.execute_batch("CREATE TEMP TRIGGER fail_replacement BEFORE INSERT ON docs
+                          BEGIN SELECT RAISE(ABORT,'simulated write failure'); END;")?;
+        let error = write_doc(&tx, page("new", 1.0), pool).unwrap_err();
+        assert!(error.to_string().contains("simulated write failure"));
         assert!(tx.query_row("SELECT evicted FROM counters WHERE id=1", [], |r| r.get::<_, i64>(0))? > 0);
         tx.rollback()?;
         assert_eq!(s.stats()?["evictions"], 0);
