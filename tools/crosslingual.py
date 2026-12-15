@@ -155,12 +155,16 @@ def build(binary, path, env, docs, lang, vectors):
     return stats["database_used_bytes"]
 
 
-def query(binary, path, env, q, vector, target):
+def query(binary, path, env, q, vector, target, fallbacks, channel):
     args = ["--lexical"] if vector is None else ["--vector", json.dumps(vector.tolist())]
     reply = cli(binary, path, env, "search", q, "--limit", "100", *args)
-    if reply["warnings"] or (vector is not None and not reply["semantic"]):
-        raise ValueError("silent lexical fallback")
-    if env.get("SIFT_FUSION") == "adaptive" and "fusion" not in reply:
+    if reply["warnings"]:
+        raise ValueError(f"unexpected warnings: {reply['warnings']}")
+    # SIFT excludes nonpositive neighbors. Keep every query in the denominator,
+    # even if the engine returned an empty list or only lexical matches.
+    if vector is not None and not reply["semantic"]:
+        fallbacks.setdefault(channel, []).append(target)
+    elif env.get("SIFT_FUSION") == "adaptive" and "fusion" not in reply:
         raise ValueError("adaptive fusion did not execute")
     urls = [hit["url"] for hit in reply["results"]]
     url = f"https://bench.example/p{target}"
@@ -210,12 +214,14 @@ def evaluate(args, root):
             sizes[path.name] = build(args.binary, path, env|flags, bodies, destination, vectors)
         for source in ("ar","en"):
             direction = source+"-"+destination
-            rows = []
+            rows, fallbacks = [], {}
             for i,(q,x) in enumerate(zip(questions[source], queries[source], strict=True)):
                 ids = (-vectors @ x).argsort(kind="stable").tolist()
                 row = dict(id=test[i], cosine=ids.index(i)+1)
                 def ask(name, text, vec, **extra):
-                    return query(args.binary, root/(destination+name), env|models[name]|extra, text, vec, i)
+                    channel = name if name != "sql" else ("adaptive" if extra else ("hybrid" if text else "vector"))
+                    return query(args.binary, root/(destination+name), env|models[name]|extra, text, vec, i,
+                                 fallbacks, channel)
                 row["lexical"] = ask("sql", q, None)
                 row["lexical_or"] = ask("sql", " OR ".join(q.split()[:24]), None)
                 row["vector"] = ask("sql", "", x)
@@ -228,10 +234,10 @@ def evaluate(args, root):
                     row["residual"] = ask("residual", q, x, SIFT_FUSION="adaptive")
                 rows.append(row)
             summary = {k:metrics([r[k] for r in rows]) for k in rows[0] if k!="id"}
-            print("CROSS12", json.dumps(dict(direction=direction, metrics=summary)), flush=True)
+            print("CROSS12", json.dumps(dict(direction=direction, metrics=summary, no_semantic=fallbacks)), flush=True)
             print("RANKS12", json.dumps([direction,[list(row.values()) for row in rows],
                                          list(rows[0])],separators=(",",":")), flush=True)
-            runs[direction] = dict(metrics=summary, ranks=rows)
+            runs[direction] = dict(metrics=summary, ranks=rows, no_semantic=fallbacks)
     info = dict(xquad=XQUAD, sha256=hashes, encoder=encoder_info, live_bytes=sizes,
                 documents_per_index=len(test), split=split, version=subprocess.check_output(
                     [args.binary,"--version"],text=True,env=env).strip(),
