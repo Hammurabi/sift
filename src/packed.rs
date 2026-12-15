@@ -55,6 +55,13 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
         out["reused_tokens"]=json!(reused);
         out["packed_payload_bytes"]=json!(bytes+filters+shared);
     }
+    let (tape_bytes,frames,references)=sharing::forward::stats(db)?;
+    if references>0 {
+        out["forward_bytes"]=json!(tape_bytes);
+        out["forward_frames"]=json!(frames);
+        out["forward_references"]=json!(references);
+        out["packed_payload_bytes"]=json!(out["packed_payload_bytes"].as_i64().unwrap_or(0)+tape_bytes);
+    }
     Ok(out)
 }
 
@@ -1002,6 +1009,7 @@ pub(crate) fn vocabulary(db:&Connection, prefix:&str, cap:usize) -> Result<Vec<(
 }
 
 pub(crate) fn check(db:&Connection)->Result<()> {
+    sharing::forward::check(db)?;
     let (pending,stale):(i64,i64)=db.query_row("SELECT pending,stale FROM packed_state WHERE id=1",
         [],|r|Ok((r.get(0)?,r.get(1)?)))?;
     ensure!(db.query_row("SELECT ?1=(SELECT count(*) FROM fts_docsize)

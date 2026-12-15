@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
+#[path = "urls.rs"]
+pub(crate) mod urls;
+
 const DB: &str = "sift.sqlite3";
 const DEFAULT_BUDGET: u64 = 1_000_000_000_000;
 const MIN_BUDGET: u64 = 16 * 1024 * 1024;
@@ -264,6 +267,14 @@ fn finish_direct(db: &Connection) -> Result<()> {
 
 impl Store {
     pub fn open(dir: &Path, budget: Option<u64>) -> Result<Self> {
+        Self::open_mode(dir, budget, false)
+    }
+
+    pub fn open_compact(dir: &Path, budget: Option<u64>) -> Result<Self> {
+        Self::open_mode(dir, budget, true)
+    }
+
+    fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
         if let Some(n) = budget {
             ensure!(
@@ -291,10 +302,14 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let fresh = !tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1")?.exists([])?;
+        ensure!(!compact || fresh || urls::enabled(&tx)?,
+                "--compact-urls requires a new directory or a compact URL store");
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
         if version < 6 { tx.execute_batch("PRAGMA user_version=6;")?; }
         tx.execute_batch(SCHEMA)?;
+        if compact && fresh { urls::init(&tx)?; }
         // FTS5 contentless deletes leave tombstones until their segment is
         // merged. Start recycling earlier than the 6% live-pool reserve.
         if !tx.prepare("SELECT 1 FROM fts_config WHERE k='deletemerge'")?.exists([])? {
@@ -389,6 +404,7 @@ impl Store {
         ).context("run init once to upgrade an older store")?;
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
+            "compact_urls":urls::enabled(&self.db)?,
             "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
@@ -509,7 +525,7 @@ impl Store {
                 && !self
                     .db
                     .prepare_cached("SELECT 1 FROM docs WHERE url=? AND timestamp>?")?
-                    .exists(params![d.url, d.timestamp])?
+                    .exists(params![urls::key(&self.db, &d.url, false)?, d.timestamp])?
             {
                 d.embedding =
                     crate::vector::embed(&format!("{}\n{}", d.title, prefix(&d.text, 8192)))?;
@@ -608,7 +624,6 @@ impl Store {
             .execute("INSERT INTO fts(fts) VALUES('integrity-check')", [])?;
         for sql in [
             "SELECT 1 FROM pragma_foreign_key_check LIMIT 1",
-            "SELECT 1 FROM docs JOIN blocked USING(url) LIMIT 1",
             "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM live_counts WHERE id=1
                 AND n_full=(SELECT count(*) FROM docs WHERE tier='full')
                 AND n_passage=(SELECT count(*) FROM docs WHERE tier='passage')
@@ -622,10 +637,15 @@ impl Store {
             ensure!(!self.db.prepare(sql)?.exists([])?,"integrity failure: {sql}");
         }
         let tx=self.db.unchecked_transaction()?;
+        urls::check(&tx)?;
+        ensure!(!tx.prepare(&urls::expand(&tx,
+            "SELECT 1 FROM docs d JOIN blocked b ON d.url=b.url LIMIT 1")?)?.exists([])?,
+            "blocked document indexed");
         crate::packed::check(&tx)?;
         {
             let mut display = crate::columns::Reader::default();
-            let mut stmt=tx.prepare("SELECT body,title,url,id FROM docs WHERE length(body)>0")?;
+            let mut stmt=tx.prepare(&urls::expand(&tx,
+                "SELECT body,title,d.url,id FROM docs d WHERE length(body)>0")?)?;
             let mut rows=stmt.query([])?;
             while let Some(row)=rows.next()? {
                 display.decode(&tx, row.get(3)?, row.get_ref(0)?.as_blob()?,row.get_ref(1)?.as_str()?,
@@ -714,6 +734,8 @@ fn withdrawal(db: &Connection, url: &str, action: Marker) -> Result<bool> {
 }
 
 fn purge(db: &Connection, url: &str) -> Result<bool> {
+    let key = urls::key(db, url, false)?;
+    let url = key.as_ref();
     crate::columns::forget(db, url)?;
     db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE url=?)")?
         .execute([url])?;
@@ -725,6 +747,12 @@ fn purge(db: &Connection, url: &str) -> Result<bool> {
 fn signature(d: &Document) -> [u8; 16] {
     let mut h = blake3::Hasher::new();
     h.update(&d.quality.to_bits().to_le_bytes());
+    if matches!(d.tier.as_str(), "" | "auto") {
+        if let Some(bytes) = crate::memory::display_budget() {
+            h.update(b"display-v1");
+            h.update(&bytes.to_le_bytes());
+        }
+    }
     let fields = [&d.title, &d.lang, &d.tier, &d.description, &d.text];
     for s in fields.into_iter().chain(d.links.iter()) {
         h.update(&(s.len() as u64).to_le_bytes());
@@ -810,6 +838,60 @@ fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
     write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default())
 }
 
+// A direct title can be longer than a derived title, so measure both
+// columns. Use the same encoded bytes for admission and writing. Shared
+// frames can reduce the eventual cost further, after the batch closes.
+type Display<'a> = (&'a str, &'a str, &'a str, Vec<u8>);
+
+fn choose_display(d: &Document, novelty: f64, target: Option<u32>) -> Result<Display<'_>> {
+    let encode = |tier: &'static str| -> Result<Display<'_>> {
+        let kept = match tier {
+            "full" => d.text.as_str(),
+            "passage" => prefix(&d.text, 1536),
+            _ if d.description.is_empty() => prefix(&d.text, 240),
+            _ => prefix(&d.description, 240),
+        };
+        let (title, frame) = crate::columns::encode(kept, &d.title, &d.url)?;
+        Ok((tier, kept, title, frame))
+    };
+    match d.tier.as_str() {
+        "full" => return encode("full"),
+        "passage" => return encode("passage"),
+        "compact" => return encode("compact"),
+        _ => {}
+    }
+    let Some(bytes) = target else {
+        return encode(if d.text.len() <= 1024 || d.quality >= 0.8 { "full" }
+            else if d.quality >= 0.45 { "passage" } else { "compact" });
+    };
+    let allowance = (f64::from(bytes) * (0.5 + d.quality) * novelty) as usize;
+    let cost = |x: &Display<'_>| x.2.len() + x.3.len();
+    let mut best = encode("full")?;
+    if cost(&best) <= allowance { return Ok(best); }
+    if d.text.len() > 1536 {
+        let passage = encode("passage")?;
+        if cost(&passage) <= allowance { return Ok(passage); }
+        if cost(&passage) < cost(&best) { best = passage; }
+    }
+    let compact = encode("compact")?;
+    Ok(if cost(&compact) < cost(&best) { compact } else { best })
+}
+
+#[test]
+fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()> {
+    let mut d = Document { text: "solar ".repeat(800), ..Default::default() };
+    assert_eq!(choose_display(&d, 1.0, None)?.0, "passage");
+    assert_eq!(choose_display(&d, 1.0, Some(256))?.0, "full");
+    d.text = (0..2000).map(|i| format!("record{i} ")).collect::<String>();
+    let small = choose_display(&d, 1.0, Some(64))?;
+    assert_eq!(small.0, "compact");
+    assert!(small.1.len() <= 240);
+    assert_eq!(choose_display(&d, 1.0, Some(30_000))?.0, "full");
+    d.tier = "passage".into();
+    assert_eq!(choose_display(&d, 1.0, Some(64))?.1.len(), 1536);
+    Ok(())
+}
+
 fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                   display: &mut crate::columns::Batch) -> Result<Outcome> {
     if blocked(db, &d.url)? {
@@ -817,7 +899,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     }
     let old: Option<(i64, i64, i64)> = db
         .prepare_cached("SELECT id,timestamp,size FROM docs WHERE url=?")?
-        .query_row([&d.url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row([urls::key(db, &d.url, false)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     if old.is_some_and(|(_, t, _)| t > d.timestamp) {
         return Ok(Outcome::Duplicate);
@@ -851,24 +933,8 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             return Ok(Outcome::Duplicate);
         }
     }
-    let tier = match d.tier.as_str() {
-        "auto" | "" if d.text.len() <= 1024 || d.quality >= 0.8 => "full",
-        "auto" | "" if d.quality >= 0.45 => "passage",
-        "auto" | "" => "compact",
-        other => other,
-    };
-    let kept = match tier {
-        "full" => d.text.as_str(),
-        "passage" => prefix(&d.text, 1536),
-        _ => {
-            if d.description.is_empty() {
-                prefix(&d.text, 240)
-            } else {
-                prefix(&d.description, 240)
-            }
-        }
-    };
-    let (stored_title, packed) = crate::columns::encode(kept,&d.title,&d.url)?;
+    let (tier, kept, stored_title, packed) =
+        choose_display(&d, novelty, crate::memory::display_budget())?;
     let parsed = Url::parse(&d.url)?;
     let host = parsed.host_str().context("invalid host")?;
     let size = packed.len()
@@ -906,7 +972,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             // unchanged display group. Do not touch indexed columns just
             // because a link target or vector changed.
             if text != kept {
-                crate::columns::forget(db, &d.url)?;
+                crate::columns::forget(db, &urls::key(db, &d.url, false)?)?;
                 db.prepare_cached("UPDATE docs SET title=?,body=? WHERE id=?")?
                     .execute(params![stored_title, &packed, id])?;
             }
@@ -952,7 +1018,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     db.prepare_cached(
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )?.execute(params![d.url,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
+    )?.execute(params![urls::key(db, &d.url, true)?,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
         digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..]])?;
     let id = db.last_insert_rowid();
     display.add(db, id, stored_title, kept, packed)?;
@@ -982,6 +1048,45 @@ mod tests {
             quality,
             ..Document::default()
         }
+    }
+
+    #[test]
+    fn compact_urls_round_trip_on_both_index_paths() -> Result<()> {
+        use crate::query::{search, Search};
+        let dir = tempfile::tempdir()?;
+        let mut a = page("Books/One.pdf?value=/x", 0.7);
+        let mut b = page("Books/two", 0.8);
+        b.links = vec![a.url.clone()];
+        let mut s = Store::open_compact(dir.path(), None)?;
+        assert_eq!(s.put_direct_batch(vec![a.clone()])?, vec![Outcome::Indexed]);
+        s.put(b.clone())?;
+        assert_eq!(s.stats()?["compact_urls"], true);
+        assert!(s.db.prepare("SELECT 1 FROM docs WHERE url='@1/One.pdf?value=/x'")?.exists([])?);
+        assert_eq!(crate::ranking::inspect(&s.db, &b.url)?["resolved"][0]["url"], a.url);
+        s.check()?;
+        drop(s);
+        let r = Store::reader(dir.path())?;
+        let q = Search { q: "term site:sample.example filetype:pdf".into(),
+            lexical: true, ..Search::default() };
+        assert_eq!(search(&r.db, &q)?["results"][0]["url"], a.url);
+        drop(r);
+        let mut s = Store::open(dir.path(), None)?;
+        a.lang = "en".into();
+        assert_eq!(s.put(a.clone())?, Outcome::Updated);
+        a.text = "Revised storage notes".into();
+        assert_eq!(s.put(a.clone())?, Outcome::Updated);
+        assert_eq!(s.stats()?["documents"], 2);
+        assert!(s.remove(&a.url)?);
+        assert_eq!(s.put(a)?, Outcome::Blocked);
+        assert!(s.db.prepare("SELECT 1 FROM url_prefixes")?.exists([])?);
+        assert!(s.remove(&b.url)?);
+        assert!(!s.db.prepare("SELECT 1 FROM url_prefixes")?.exists([])?);
+        s.check()?;
+        let plain = tempfile::tempdir()?;
+        Store::open(plain.path(), None)?.put(b)?;
+        assert!(Store::open_compact(plain.path(), None).is_err());
+        assert_eq!(Store::reader(plain.path())?.stats()?["compact_urls"], false);
+        Ok(())
     }
 
     #[test]

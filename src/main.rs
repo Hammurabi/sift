@@ -24,6 +24,9 @@ struct Cli {
     /// Persist the operating budget. Default 1 TB, maximum 2 TB (decimal).
     #[arg(long, visible_alias = "max-storage", global = true, value_parser=runtime::storage_bytes)]
     budget_bytes: Option<u64>,
+    /// Soft compressed title + body target for newly ingested auto-tier pages.
+    #[arg(long, global=true, value_name="N", value_parser=clap::value_parser!(u32).range(64..=2_097_152))]
+    display_budget_bytes: Option<u32>,
     /// Process RAM target in MiB for caches and staging (not an OS memory limit).
     #[arg(long, global=true, visible_alias="ram-mib", value_name="MB", default_value_t=1024,
           value_parser=clap::value_parser!(u32).range(32..=1_048_576))]
@@ -37,7 +40,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Create a store or set its persistent budget.
-    Init,
+    Init {
+        /// Store repetitive URL prefixes once. For new stores only.
+        #[arg(long)]
+        compact_urls: bool,
+    },
     /// Load JSON Lines or Common Crawl WET from a local file.
     Import(ingest::Import),
     /// Stream a bounded sample of November 2026 from data.commoncrawl.org.
@@ -187,6 +194,9 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
 
 fn run() -> Result<Value> {
     let args = Cli::parse();
+    if let Some(target) = args.display_budget_bytes {
+        sift::memory::set_display_budget(target);
+    }
     let (readers,writers) = match &args.action {
         None => (args.auto.search_workers, 4 + if args.auto.no_seed { 0 } else { args.auto.seed_workers.min(16) }),
         Some(Action::Serve {workers,..}) => (*workers, 0),
@@ -207,7 +217,7 @@ fn run() -> Result<Value> {
     }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
-    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack) || args.budget_bytes.is_some() {
+    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
         Some(runtime::acquire(&dir)?)
     } else {
         None
@@ -216,14 +226,16 @@ fn run() -> Result<Value> {
         &action,
         Action::Search { .. } | Action::Suggest { .. } | Action::Bench { .. } | Action::Stats
     );
-    let mut store = if read && args.budget_bytes.is_none() {
+    let mut store = if matches!(&action, Action::Init {compact_urls:true}) {
+        Store::open_compact(&dir, args.budget_bytes)?
+    } else if read && args.budget_bytes.is_none() {
         Store::reader(&dir).context("open a SIFT store created with init or import")?
     } else {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
         Action::Stop => unreachable!("handled before opening a store"),
-        Action::Init | Action::Stats => {
+        Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;
             info["site_seeds"]=sift::seeds::stats(&store.db)?;
             Ok(info)

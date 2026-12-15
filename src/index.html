@@ -67,7 +67,17 @@ input::placeholder{color:var(--muted);opacity:.9}
 .search .action{height:46px;min-width:58px;border-radius:12px}
 .clear{flex:none;width:32px;height:32px;border-radius:50%;color:var(--muted)}
 kbd{font:13px var(--mono);color:var(--muted);background:var(--bg);border:1px solid var(--rule);padding:4px 7px;border-radius:5px}
-.tools,.modes,.hints,.filter-actions{display:flex;align-items:center}
+.tools,.modes,.hints,.site-types{display:flex;gap:7px;flex-wrap:wrap;padding:0;min-width:0;border:0;margin:0 0 17px}
+.site-types legend{color:var(--body);font-size:13px;margin:0 0 8px;padding:0}
+.site-types button{font-size:13px;background:var(--soft);border:1px solid transparent;border-radius:20px;padding:7px 12px}
+.site-types button:hover{border-color:var(--outline)}
+.site-types button[aria-pressed=true]{background:var(--wash);border-color:var(--link);color:var(--link)}
+.filter-switch{display:flex;gap:10px;align-items:center;font-size:14px;color:var(--body);margin-top:14px}
+.filter-switch input[type=checkbox]{width:16px;height:16px;outline-offset:3px;accent-color:var(--link)}
+.filter-switch input:focus-visible{outline:2px solid var(--link)}
+#filters.active{color:var(--link);background:var(--wash)}
+.proof{margin:8px 0;border-inline-start:2px solid var(--outline);padding-inline-start:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.filter-actions{display:flex;align-items:center}
 .tools{gap:12px;margin:16px 3px 0}
 .modes{padding:3px;gap:2px;background:var(--soft);border-radius:12px}
 .modes button,#filters{font-size:13px;font-weight:500;gap:6px;height:32px;padding:0 12px;border-radius:9px;color:var(--muted)}
@@ -525,6 +535,17 @@ function renderStats(data) {
     const dl=section('Maintenance');
     metric(dl,'Last PageRank update',stamp(rt.last_rank));
     metric(dl,'Last optimization',stamp(rt.last_maintain));
+    if(rt.write_pacing) {
+      const w=rt.write_pacing;
+      metric(dl,'WAL payload',size(w.wal_page_bytes));
+      metric(dl,'Write pacing',!w.available?'Counter unavailable':w.paused?'Paused':w.wal_mib_per_hour?count(w.wal_mib_per_hour)+' MiB/h':'Monitoring');
+      if(w.device)metric(dl,'Device writes since start',w.device.available?size(w.device.host_bytes_since_start):'Unavailable');
+    }
+  }
+  if(data.site_seeds?.registered) {
+    const dl=section('Website seeds');
+    metric(dl,'Registered',count(data.site_seeds.registered));
+    metric(dl,'Waiting for space',count(data.site_seeds.waiting));
   }
   $('statsData').replaceChildren(blocks);
   $('statsTime').textContent=rt?.updated_at?'Updated '+stamp(rt.updated_at):'';
@@ -618,6 +639,7 @@ const tips=[
   ['exclude','Exclude','-term'],
   [null,'Title','intitle:search'],
   [null,'Language','lang:en'],
+  [null,'Website type','category:news,science'],
   [null,'Either term','(index OR crawl)'],
   [null,'URL contains','inurl:docs'],
   [null,'URL extension','filetype:pdf'],
@@ -652,7 +674,7 @@ $('guide').onclick=guide;
 // Leave quoted text, negated filters and unrelated operators untouched.
 function refinements(query) {
   const values={};
-  const rest=query.replace(/"[^"]*"|(?:^|\s)(site|lang|after|before):([^\s"()]+)/gi,
+  const rest=query.replace(/"[^"]*"|(?:^|\s)(site|lang|after|before|category):([^\s"()]+)/gi,
     (part,key,value)=>{
       if(!key) return part;
       values[key.toLowerCase()]=value;
@@ -663,6 +685,7 @@ function refinements(query) {
 function withFilters({rest,values}) {
   return [rest,...Object.entries(values).filter(([,v])=>v).map(([k,v])=>k+':'+v)].filter(Boolean).join(' ');
 }
+const siteTypes=['news','research','publication','science','tech','education','government','health','business','sports','culture'];
 function filterDialog() {
   const state=refinements(input.value);
   const form=element('form');
@@ -679,14 +702,41 @@ function filterDialog() {
     label.append(field);
     grid.append(label);
   }
+  const types=element('fieldset','site-types');
+  types.append(element('legend',null,'Website type · match any selection'));
+  const selected=new Set((state.values.category||'').toLowerCase().split(',').filter(Boolean));
+  const typeButtons=[];
+  for (const type of [...new Set([...siteTypes,...selected])]) {
+    const chip=button('',null,type[0].toUpperCase()+type.slice(1),()=>{
+      if(selected.has(type))selected.delete(type);else selected.add(type);
+      chip.setAttribute('aria-pressed',String(selected.has(type)));
+    });
+    chip.setAttribute('aria-pressed',String(selected.has(type)));
+    types.append(chip);typeButtons.push(chip);
+  }
+  const switches=element('div');
+  const check=(label,initial)=>{
+    const row=element('label','filter-switch');
+    const control=element('input');
+    control.type='checkbox';control.checked=initial;
+    row.append(control,element('span',null,label));switches.append(row);return control;
+  };
+  const variants=check('Include Arabic spelling variants',arabic);
+  const proof=check('Show supporting passages',evidence);
+  const strict=check('Require matches in retained body text',strictEvidence);
+  strict.onchange=()=>{if(strict.checked)proof.checked=true;};
+  proof.onchange=()=>{if(!proof.checked)strict.checked=false;};
   const actions=element('div','filter-actions');
   const apply=element('button','action','Apply filters');
   apply.type='submit';
   actions.append(button('quiet',null,'Clear filters',()=>{
     for(const field of Object.values(fields)) {field.value='';field.setCustomValidity('')}
+    selected.clear();
+    for(const chip of typeButtons)chip.setAttribute('aria-pressed','false');
+    variants.checked=proof.checked=strict.checked=false;
     fields.site.focus();
   }),apply);
-  form.append(grid,element('p',null,'Dates use the capture or index time in UTC. Domains include subdomains.'),actions);
+  form.append(types,grid,switches,element('p',null,'Types are inferred from the site and URL. Dates use capture time in UTC. Passage checks require search terms.'),actions);
   form.onsubmit=e=>{
     e.preventDefault();
     const getValue=key=>fields[key].value.trim();
@@ -698,6 +748,10 @@ function filterDialog() {
       fields.before.setCustomValidity('Choose a later date for the upper limit.');
     if(!form.reportValidity()) return;
     for(const key of Object.keys(fields)) state.values[key]=getValue(key);
+    state.values.category=[...selected].join(',');
+    arabic=variants.checked;
+    strictEvidence=strict.checked;
+    evidence=proof.checked||strictEvidence;
     sheet.close();
     navigate(withFilters(state));
   };
@@ -828,6 +882,19 @@ function details(hit) {
     element('p',null,'Scores range from 0 to 1. SEO reflects on-page signals. PageRank weighs links from other pages in this index.'));
   if(!hit.pagerank) panel.append(element('p',null,'A missing or zero PageRank means this page has no rank yet. The local link graph may be missing or incomplete.'));
   if(!hit.seo) panel.append(element('p',null,'Older records may have no SEO score.'));
+  if(hit.source_group!=null) metric(dl,'Similar text group',String(hit.source_group));
+  if(hit.evidence) {
+    const e=hit.evidence;
+    metric(dl,'Match location',e.match_field);
+    metric(dl,'Body supports query',e.spans_cover_query?'Yes':'Unverified');
+    if(e.exact_phrase_verified)metric(dl,'Exact phrase','Verified in retained text');
+    for(const span of e.spans||[]) {
+      const quote=element('p','proof',span.text);
+      quote.dir='auto';
+      panel.append(quote,element('small','small','Bytes '+span.start_byte+'–'+span.end_byte+' of retained text'));
+    }
+    panel.append(element('p','proof','Body digest · '+e.body_digest));
+  }
   modal('Source details',panel);
 }
 function result(hit,n,terms) {
@@ -868,7 +935,8 @@ function result(hit,n,terms) {
   }
   const foot=element('div','foot');
   if(hit.lang && hit.lang!=='und') foot.append(element('span',null,hit.lang.toUpperCase()));
-  const detail=button('details','info','Source details',()=>details(hit));
+  if(hit.source_group!=null)foot.append(element('span',null,'Similar text · '+hit.source_group));
+  const detail=button('details','info',hit.evidence?.spans_cover_query?'Supporting passages':'Source details',()=>details(hit));
   detail.setAttribute('aria-haspopup','dialog');
   foot.append(detail);
   if(url) {
@@ -883,7 +951,12 @@ function result(hit,n,terms) {
   return article;
 }
 const limit=10;
-let activeQuery='', activeRequest, exploring=false;
+let activeQuery='', activeRequest, exploring=false, arabic=false, evidence=false, strictEvidence=false;
+function enrich(params) {
+  if(arabic) params.set('arabic','true');
+  if(evidence) params.set('evidence','true');
+  if(strictEvidence) params.set('evidence_only','true');
+}
 function setMode(on) {
   if(exploring===on) return;
   const draft=input.value;
@@ -897,6 +970,7 @@ function navigate(query,offset=0,mode=exploring) {
   const params=new URLSearchParams();
   if(q) params.set('q',q);
   if(mode) params.set('explore','true');
+  enrich(params);
   if(offset) params.set('offset',String(offset));
   const target=params.toString()?'/?'+params:'/';
   if(location.pathname+location.search!==target) history.pushState(null,'',target);
@@ -913,12 +987,16 @@ async function run() {
   activeRequest?.abort();
   const params=new URLSearchParams(location.search);
   exploring=params.get('explore')==='true';
+  arabic=params.get('arabic')==='true';
+  strictEvidence=params.get('evidence_only')==='true';
+  evidence=strictEvidence||params.get('evidence')==='true';
   $('explore').setAttribute('aria-pressed',String(exploring));
   $('relevance').setAttribute('aria-pressed',String(!exploring));
   $('modeText').hidden=!exploring;
   $('hints').hidden=exploring;
   document.querySelector('.brand').href=exploring?'/?explore=true':'/';
   const q=activeQuery=(params.get('q')||'').trim();
+  $('filters').classList.toggle('active',arabic||evidence||Object.keys(refinements(q).values).length>0);
   const offset=Math.max(0,Math.min(1000,parseInt(params.get('offset'),10)||0));
   $('modeText').textContent=offset>=30?'Explore varies the first 30 matches. Later results follow relevance.':'Show different angles with less repetition across sources.';
   input.value=q;
@@ -937,6 +1015,7 @@ async function run() {
   try {
     const search=new URLSearchParams({q,limit,offset});
     if(exploring) search.set('explore','true');
+    enrich(search);
     const data=await get('search?'+search,request.signal);
     if(request.signal.aborted) return;
     const elapsed=Number.isFinite(data.elapsed_ms)?+data.elapsed_ms.toFixed(2):Math.round(performance.now()-start);
@@ -962,7 +1041,7 @@ async function run() {
     const terms=new Set(q.replace(/(^|\s)-?\w+:\S+|(^|\s)-\S+|\b(?:OR|AND|NOT)\b/g,' ').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)||[]);
     rows.forEach((hit,i)=>hits.append(result(hit,offset+i+1,terms)));
     $('copyAll').hidden=false;
-    $('copyAll').onclick=()=>copy(JSON.stringify({query:q,explore:exploring,sources:rows.map(({id,url,title,snippet,timestamp,lang,tier,seo,pagerank},i)=>({citation:offset+i+1,id,url,title,snippet,timestamp,lang,tier,seo,pagerank}))},null,2),'Sources copied as JSON');
+    $('copyAll').onclick=()=>copy(JSON.stringify({query:q,explore:exploring,sources:rows.map(({id,url,title,snippet,timestamp,lang,tier,seo,pagerank,evidence,source_group},i)=>({citation:offset+i+1,id,url,title,snippet,timestamp,lang,tier,seo,pagerank,evidence,source_group}))},null,2),'Sources copied as JSON');
     if(offset || data.has_more) {
       pager.hidden=false;
       const prev=button('page','back','Previous',()=>navigate(q,Math.max(0,offset-limit)));

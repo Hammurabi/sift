@@ -127,8 +127,8 @@ pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
 // original on-page features and outgoing links. Keyset paging bounds memory.
 fn legacy(db: &Connection) -> Result<()> {
     let mut read = db.prepare(
-        "SELECT d.id,d.url FROM docs d LEFT JOIN ranks r ON r.id=d.id
-         WHERE d.id>? AND r.id IS NULL ORDER BY d.id LIMIT 256",
+        &crate::store::urls::expand(db, "SELECT d.id,d.url FROM docs d LEFT JOIN ranks r ON r.id=d.id
+         WHERE d.id>? AND r.id IS NULL ORDER BY d.id LIMIT 256")?,
     )?;
     let mut add = db.prepare(
         "INSERT INTO ranks(id,identity,seo,pagerank,signals) VALUES(?,?,0,0,0)",
@@ -591,14 +591,14 @@ pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
     let (id, seo, pagerank, bits, links): (i64, f64, f64, i64, Option<Vec<u8>>) = db.query_row(
         "SELECT d.id,COALESCE(r.seo,0),COALESCE(r.pagerank,0),COALESCE(r.signals,0),r.links
            FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.url=?",
-        [&url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        [crate::store::urls::key(db, &url, false)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     ).optional()?.context("URL is not indexed")?;
     let mut factors = json!({});
     for (i, (name, weight)) in FACTORS.iter().enumerate() {
         factors[*name] = json!({"present":bits & (1 << i) != 0,"weight":weight});
     }
     let mut follow = db.prepare(
-        "SELECT d.url FROM ranks r JOIN docs d ON d.id=r.id WHERE r.identity=?",
+        &crate::store::urls::expand(db, "SELECT d.url FROM ranks r JOIN docs d ON d.id=r.id WHERE r.identity=?")?,
     )?;
     let mut resolved = Vec::new();
     let links = links.unwrap_or_default();

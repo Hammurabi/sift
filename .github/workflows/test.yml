@@ -1,7 +1,7 @@
 name: SIFT
 on:
   push:
-    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/test.yml']
+    paths: ['src/**', 'seeds/**', 'Cargo.toml', 'Cargo.lock', 'tests/**', 'examples/**', 'tools/**', '.github/workflows/test.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -50,6 +50,8 @@ jobs:
         run: python -I tests/cache.py ${{ matrix.binary }}
       - name: Exercise the always-on service across restarts
         run: python -I tests/runtime.py ${{ matrix.binary }}
+      - name: Verify seed continuity, filters and evidence
+        run: python -I tests/sites.py ${{ matrix.binary }}
       - name: Measure the public fixture
         run: python -I tools/benchmark.py ${{ matrix.binary }}
       - name: Measure pinned CPU and persistent HTTP throughput

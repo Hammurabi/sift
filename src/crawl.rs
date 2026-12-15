@@ -32,7 +32,7 @@ mod predict;
 use crate::store::{canonical_url, now, Document, Outcome, Store};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{blocking::{Client, Response}, header, redirect::Policy};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use scraper::{ElementRef, Html, Selector};
 use std::{
     collections::{HashMap, HashSet},
@@ -812,10 +812,12 @@ fn rotate_schedule(db: &Connection, source: &str, depth: u16, max_queue: usize,
     let mut eligible = db.prepare_cached(
         "SELECT NOT EXISTS (SELECT 1 FROM blocked WHERE url=?1)
             AND NOT EXISTS (SELECT 1 FROM skim_queue WHERE url=?1)
-            AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?1)"
+            AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?2)"
     )?;
     for (u, score) in choices.iter().take(32) {
-        if *score < 25 || !eligible.query_row([u.as_str()], |r| r.get::<_, bool>(0))? {
+        if *score < 25 || !eligible.query_row(
+            params![u.as_str(), crate::store::urls::key(db, u.as_str(), false)?],
+            |r| r.get::<_, bool>(0))? {
             continue;
         }
         if db.execute("DELETE FROM skim_queue WHERE url=?1", [source])? == 0 {
@@ -861,9 +863,10 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
     )?;
     let mut rows = query.query(params![due, depth, rowid, now(), budget as i64])?;
     let mut details = db.prepare_cached(
-        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,d.digest,q.refresh_step,q.last_good,q.feed_stamp
-         FROM skim_queue q LEFT JOIN docs d ON d.url=q.url WHERE q.rowid=?"
+        "SELECT q.url,q.hops,q.failures,q.etag,q.modified,q.refresh_step,q.last_good,q.feed_stamp
+         FROM skim_queue q WHERE q.rowid=?"
     )?;
+    let mut lookup = db.prepare_cached("SELECT digest FROM docs WHERE url=?")?;
     let t = millis();
     let mut origins = HashSet::new();
     let mut out = Vec::new();
@@ -875,19 +878,23 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
         if row.get::<_, Option<i64>>(4)?.is_some_and(|until| until > t) { continue; }
         let origin = row.get_ref(3)?.as_str()?;
         if busy.contains(origin) || !origins.insert(origin.to_owned()) { continue; }
-        let job = details.query_row([key.2], |r| {
+        let job = {
+            let mut detail = details.query([key.2])?;
+            let r = detail.next()?.context("missing queued URL")?;
             // After eviction the old HTTP validators no longer describe an
             // indexed body. Force a fresh GET, even if the server has a copy.
-            let digest: Option<Vec<u8>> = r.get(5)?;
+            let url: String = r.get(0)?;
+            let digest: Option<Vec<u8>> = lookup.query_row(
+                [crate::store::urls::key(db, &url, false)?], |r| r.get(0)).optional()?;
             let exists = digest.is_some();
-            Ok(Job {
-                origin: origin.to_owned(), url: r.get(0)?, depth: row.get(1)?,
+            Job {
+                origin: origin.to_owned(), url, depth: row.get(1)?,
                 hops: r.get(1)?, failures: r.get(2)?,
                 etag: if exists { r.get(3)? } else { None },
                 modified: if exists { r.get(4)? } else { None },
-                digest, refresh_step: r.get(6)?, last_good: r.get(7)?, feed_stamp: r.get(8)?,
-            })
-        })?;
+                digest, refresh_step: r.get(5)?, last_good: r.get(6)?, feed_stamp: r.get(7)?,
+            }
+        };
         out.push(job);
         if out.len() == n { break; }
     }
@@ -1373,9 +1380,10 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                     if continuous && j.failures >= 3 && j.digest.is_none()
                         && store.db.execute(
                             "DELETE FROM skim_queue WHERE url=?1
-                             AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?1)
+                             AND NOT EXISTS (SELECT 1 FROM docs WHERE url=?3)
                              AND (SELECT n_queue FROM live_counts WHERE id=1)>=?2",
-                            params![j.url, (cfg.max_queue - cfg.max_queue / 10) as i64],
+                            params![j.url, (cfg.max_queue - cfg.max_queue / 10) as i64,
+                                    crate::store::urls::key(&store.db, &j.url, false)?],
                         )? > 0
                     {
                         retired += 1;
@@ -1433,7 +1441,8 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                                 if let Some(old) = &j.digest {
                                     changed = Some(store.db.query_row(
                                         "SELECT EXISTS(SELECT 1 FROM docs WHERE url=?2 AND digest<>?1)",
-                                        params![old, j.url], |r| r.get::<_, bool>(0),
+                                        params![old, crate::store::urls::key(&store.db, &j.url, false)?],
+                                        |r| r.get::<_, bool>(0),
                                     )?);
                                 }
                             }

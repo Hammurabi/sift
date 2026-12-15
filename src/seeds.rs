@@ -5,7 +5,7 @@ use crate::{crawl, store::canonical_url};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
-use std::{fs::File, io::{BufRead,BufReader,Read}, path::PathBuf};
+use std::{fs::File, io::{BufRead,BufReader}, path::PathBuf};
 use url::Url;
 
 pub const STARTER: &str = include_str!("../seeds/starter.txt");

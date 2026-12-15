@@ -6,6 +6,17 @@ use serde_json::{json, Value};
 
 const MIB: usize = 1 << 20;
 static PLAN: OnceLock<Plan> = OnceLock::new();
+static DISPLAY_BYTES: OnceLock<u32> = OnceLock::new();
+
+/// Install the optional auto-tier policy once, before opening writers.
+pub fn set_display_budget(bytes: u32) {
+    DISPLAY_BYTES.get_or_init(|| bytes.clamp(64, 2_097_152));
+}
+
+pub(crate) fn display_budget() -> Option<u32> {
+    DISPLAY_BYTES.get().copied()
+}
+
 struct Plan {
     mib: u32,
     readers: usize,
@@ -59,7 +70,7 @@ pub(crate) fn report() -> Value {
         "readers":p.readers, "connection_slots":p.connections,
         "sqlite_kib_per_connection":page_kib(), "mmap_bytes_per_connection":mmap_bytes(),
         "http_cache_mib":p.http,"import_batch_docs":batch_docs(),"staging_bytes_per_packer":tape_bytes(),
-        "max_rank_sources_in_memory":rank_sources(),
+        "max_rank_sources_in_memory":rank_sources(), "display_budget_bytes":display_budget(),
         "per_reader_bytes": {"bounds":bounds_bytes(),"routing":routing_bytes(),
             "document_maps":map_bytes(),"dictionary":dictionary_bytes(),
             "placements":placement_bytes(),"scoring":scoring_bytes()}

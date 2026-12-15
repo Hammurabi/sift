@@ -25,7 +25,7 @@ The server checks the socket peer, the exact HTTP Host including the published p
 
 | Field | Meaning |
 | --- | --- |
-| `format` | `positional-v3` on schema 5, `positional-v2` on schema 4, `positional-v1` on a read-only 0.6 directory |
+| `format` | `positional-v3` on schema 5 or 6, `positional-v2` on schema 4, `positional-v1` on a read-only 0.6 directory |
 | `packed_documents` | Live document IDs in sealed segments |
 | `pending_documents` | Searchable documents in the writable FTS5 tail |
 | `stale_documents` | Retired slots awaiting reclamation |
@@ -41,6 +41,8 @@ The two live document counts sum to `documents`. For capacity use `database_used
 ## Monitor automatic collection
 
 Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.
+
+The top-level `site_seeds.registered` counts distinct seed identities recorded for this directory, including previously handed-off URLs. `site_seeds.waiting` counts seed URLs still waiting for a queue slot. A count of zero waiting does not imply that every URL has been fetched. Inspect `queue` and the live counters to check crawl progress.
 
 | Field in `runtime` | Meaning |
 | --- | --- |
@@ -74,6 +76,10 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 | --- | --- |
 | `q` | UTF-8 query, up to 2,048 bytes. Supply terms, a filter or a vector. A filter alone browses by capture time. |
 | `site` | Hostname, including its subdomains. Omit the URL scheme and path. |
+| `category` | A [site type](#site-categories) or comma-separated alternatives, such as `research,publication`. |
+| `arabic` | Expand eligible terms with [Arabic spelling variants](#arabic-query-expansion) and selected aliases. Defaults to false. |
+| `evidence` | Include [source spans and verification metadata](#citation-evidence). Defaults to false. |
+| `evidence_only` | Require support in retained body spans before pagination. Implies `evidence` and requires query terms. Defaults to false. |
 | `lang` | Exact stored tag such as `ar`, `en` or `eng`. There is no automatic conversion between tag sets. |
 | `limit` | 1 through 100. Zero or omitted selects 10. |
 | `offset` | 0 through 1,000. Pages are independent snapshots. |
@@ -84,6 +90,60 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score`, `seo`, `pagerank` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. The SEO and PageRank signals are normalized to the range 0 through 1. Zero authority can mean that the graph has no links for that page. In Explore mode, the display order can differ from relevance order. See [Ranking and exploration](ranking.md). A reranked prefix uses the reranker's score scale. Scores are not probabilities.
 
 The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
+
+### Site categories
+
+Use `category` to narrow a collection by the likely type of site or section. These examples use the [bundled pages](../examples/pages.jsonl).
+
+```sh
+sift --dir ./sift-data search cache --category research
+curl -sS 'http://127.0.0.1:8787/api/search?q=cache&category=research,publication'
+```
+
+Supported categories are `news`, `research`, `publication`, `science`, `tech`, `education`, `government`, `health`, `business`, `sports` and `culture`. A site can have several labels. Commas mean any listed type. Separate filters all have to match, so `category:research category:science` requires both. Use `-category:news` to exclude news. A category alone browses by capture time. Unknown names and empty list members return an error.
+
+The [classifier](../src/categories.rs) uses the domains grouped in the bundled [starter list](../seeds/starter.txt), a small set of extra domain rules, education and government suffixes, and hints from the first host label or path segment. It disregards query strings and article prose. You can use these filters without crawling the starter list. Adding custom seeds does not assign them a category. Uncategorized sites can be missed, and category membership makes no guarantee about a publisher or an article's reliability.
+
+### Arabic query expansion
+
+```sh
+sift --dir ./sift-data search iraq --arabic --lang ar
+curl -sS http://127.0.0.1:8787/api/search \
+  -H 'Content-Type: application/json' \
+  -d '{"q":"الطَّاقة","lang":"ar","arabic":true,"lexical":true}'
+```
+
+The first query can match `العراق` in the title of the Arabic example. The second can match the unvocalized `الطاقة`. Expansion preserves the original term and adds alternatives for common Alef and Hamza spellings, vowel marks, selected prefixes and suffixes, and Latin, Arabic-Indic and Persian numerals. A small [alias list](../src/tokenize.rs) includes `Baghdad` / `بغداد` and Iraqi forms such as `وين` / `أين`.
+
+This is query-side expansion. It can run on existing stores and leaves the stored text unchanged. It may broaden the meaning of a query and does not cover every spelling or dialect. Quoted text, prefixes ending in `*`, URL fields and exclusions keep normal lexical behavior. Expansion adds at most nine alternatives per eligible literal, within a 64-atom query limit. `lang` remains a separate exact filter.
+
+### Citation evidence
+
+```sh
+sift --dir ./sift-data search '"Solar energy"' --evidence-only --lexical
+curl -sS http://127.0.0.1:8787/api/search \
+  -H 'Content-Type: application/json' \
+  -d '{"q":"\"Solar energy\"","site":"energy.example","evidence_only":true,"lexical":true}'
+```
+
+On the example collection, this returns a body span from the page titled *Solar energy storage*. With `evidence=true`, each result includes an `evidence` object.
+
+| Evidence field | Interpretation |
+| --- | --- |
+| `match_field` | First field that supports the positive expression. Values are `body`, `title`, `url`, `summary` or `unverified`. A positional hit may occur outside retained text. |
+| `excerpt_contains_match` | The main excerpt alone supports the positive expression in retained body text. |
+| `spans_cover_query` | Up to three separate body spans together support the positive expression. Every individual phrase must fit in a single span. |
+| `exact_phrase_verified` | At least one positive, unrestricted quoted literal was requested, and all such literals were found verbatim in the body spans that support the query. |
+| `body_digest` | Hex BLAKE3 fingerprint of the indexed body. SIFT hashes each whitespace-delimited word followed by a zero byte. The digest does not authenticate the page or recover its original HTML. |
+| `spans` | The primary passage and optional additional passages. Each carries `text`, `start_byte` inclusive and `end_byte` exclusive in the stored UTF-8 display text. UI ellipses are excluded. |
+
+Verification is deliberately conservative. Unquoted words permit ASCII case differences. Quotes require the original case, punctuation and spaces. For example, a token search for `"solar grid"` can match `solar, grid`, but the phrase check fails. A clipped terminal word can be withheld. Exclusions still apply to the indexed document. A brief passage cannot demonstrate that a term was absent throughout the document.
+
+`evidence_only=true` retains only results with `spans_cover_query=true`. Compact records may contain a publisher description, so strict mode excludes them. Title-only and URL-only matches can also disappear. The filter works inside the retrieval window and may require inspecting many candidates. `candidates` still counts retrieved candidates before this filter. Use `has_more` to page through the verified subset. Quote each span separately, retain its URL and timestamp, and check that the text supports your claim.
+
+### Overlapping sources
+
+With `explore=true`, hits sharing substantial ordered word sequences can carry the same positive integer `source_group`. The identifier applies only to the current Explore window of up to 30 results. Ungrouped hits omit the field. A shared label suggests possible repeated reporting. An absent label does not establish independence. The grouping cannot establish who published first.
 
 ## HTTP result cache
 
@@ -96,7 +156,9 @@ curl -sS -H 'Cache-Control: no-store' 'http://127.0.0.1:8787/api/search?q=solar'
 
 The default request is 8 MiB across all HTTP workers. The engine clips this to 5% of `--ram-mb`, rounded down to whole MiB. Use `--query-cache-mib 0` to disable it. Each worker holds its own bounded set of up to 256 responses and hashes the parsed search options, including language, site, mode, offset and limit. The next request may reach another worker and miss. The lookup key is a BLAKE3 digest. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
 
-Workers compare SQLite's data version on the same connection before each eligible lookup. After a database commit, the next lookup on that worker discards its entries. This includes commits to the crawl queue or heartbeat. An entry expires for reuse after ten seconds even on an idle index. Expired entries can occupy memory until checked or evicted. The cache never writes to disk. Frequent writes or unique searches can yield few hits.
+Workers check a visibility token before each eligible lookup. On schema 6, a transaction that inserts, updates or removes documents, changes ranking or vector data, or publishes or retires a packed segment updates `sift_mutation.visible`. The worker discards its entries on the next lookup after observing a change. Queue-only commits and service heartbeats leave the token unchanged. Stores without this table fall back to SQLite's `PRAGMA main.data_version` on the same connection, so any external commit can invalidate the cache.
+
+Category, Arabic expansion and evidence settings all participate in the cache key. An entry expires for reuse after ten seconds even on an idle index. Expired entries can occupy memory until checked or evicted. The cache never writes to disk. Frequent document changes or unique searches can yield few hits.
 
 Searches requesting more than 30 results and requests with explicit vectors bypass the cache. Configuring an embedding or rerank endpoint also bypasses it unless the request explicitly sets `lexical=true`. Large responses above the 128 KiB entry budget and failed queries are never stored. CLI searches and the in-process benchmark always run through retrieval.
 
@@ -122,33 +184,42 @@ The top-level `memory` object shows the current process plan. `runtime.memory` s
 | `batter* -site:shop.example` | Token prefix, exclude a domain |
 | `site:example.org after:2026-11-01 before:2026-12-01` | November captures in UTC, including November 1 |
 | `lang:ar tier:full` | Browse a particular language and storage tier |
+| `storage category:science,tech -category:news` | Find science or technology sources and exclude news |
 | `filetype:html` | Match the URL extension before query parameters |
 
 Use uppercase `AND`, `OR` and `NOT` for Boolean operators. Put metadata filters outside parentheses. Shell users should quote queries containing punctuation. A leading minus at the start of a CLI query needs the end-of-options delimiter, for example `sift --dir ./data search -- '-site:example.org solar'`.
 
 ## Connect a language model
 
-The [tool definition](search-tool.json) exposes just a query and result count. Register it with your agent framework and map the resulting arguments to the local API. This minimal Python adapter uses only the standard library.
+The [tool definition](search-tool.json) accepts a query and result count with optional site categories, Arabic expansion, citation evidence and exploration. Register it with your agent framework and map the arguments to the local API. This Python adapter uses only the standard library.
 
 ```python
 import http.client
 import json
 
-def sift_search(q: str, limit: int = 5):
+def sift_search(q: str, limit: int = 5, *, category="", arabic=False,
+                evidence=False, evidence_only=False, explore=False):
     if not isinstance(q, str) or not q.strip() or len(q.encode()) > 2048:
         raise ValueError("invalid query")
     if type(limit) is not int or not 1 <= limit <= 10:
         raise ValueError("choose 1 to 10 hits")
+    if not isinstance(category, str) or len(category.encode()) > 200:
+        raise ValueError("invalid category")
+    if not all(type(x) is bool for x in (arabic, evidence, evidence_only, explore)):
+        raise ValueError("expected Boolean options")
     conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
     try:
-        body = json.dumps({"q": q, "limit": limit, "lexical": True})
+        body = json.dumps(dict(q=q, limit=limit, lexical=True, category=category,
+                               arabic=arabic, evidence=evidence,
+                               evidence_only=evidence_only, explore=explore))
         conn.request("POST", "/api/search", body, {"Content-Type": "application/json"})
         response = conn.getresponse()
         data = json.load(response)
         if response.status != 200:
             raise RuntimeError(data.get("error", "SIFT failed"))
-        keys = ("url", "title", "timestamp", "snippet", "tier")
-        return [{k: hit[k] for k in keys} for hit in data["results"]]
+        keys = ("url", "title", "timestamp", "snippet", "tier",
+                "evidence", "source_group")
+        return [{k: hit[k] for k in keys if k in hit} for hit in data["results"]]
     finally:
         conn.close()
 ```

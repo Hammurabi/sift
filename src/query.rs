@@ -659,11 +659,11 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String],
     // Fetch the content digest only on request. It is the stored hash of
     // the whitespace-normalized body, never a digest of raw downloaded HTML.
     let sql = if inspection.is_some() {
-        "SELECT url,title,lang,tier,body,description,lower(hex(digest)) FROM docs WHERE id=?"
+        "SELECT d.url,title,lang,tier,body,description,lower(hex(digest)) FROM docs d WHERE id=?"
     } else {
-        "SELECT url,title,lang,tier,body,description FROM docs WHERE id=?"
+        "SELECT d.url,title,lang,tier,body,description FROM docs d WHERE id=?"
     };
-    let mut stmt = db.prepare_cached(sql)?;
+    let mut stmt = db.prepare_cached(&crate::store::urls::expand(db, sql)?)?;
     let mut output = Vec::with_capacity(ranked.len().min(evidence_limit.unwrap_or(usize::MAX)));
     for item in ranked {
         let mut rows = stmt.query([item.id])?;
@@ -782,7 +782,10 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         !options.lexical || options.vector.is_none(),
         "lexical mode excludes query vectors"
     );
-    let plan = Plan::parse(options)?;
+    let mut plan = Plan::parse(options)?;
+    if plan.filters.contains("d.url") {
+        plan.filters = crate::store::urls::expand(db, &plan.filters)?.into_owned();
+    }
     if plan.filters.contains("sift_categories(") { categories::install(db)?; }
     ensure!(!options.evidence_only || plan.expression.is_some(),
             "evidence_only requires search terms");
@@ -1376,6 +1379,22 @@ mod tests {
         verify(&s.db)?;
         s.pack()?;
         verify(&s.db)
+    }
+
+    #[test]
+    fn evidence_never_calls_a_clipped_token_an_exact_quote() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let body = format!("{} solarization then solar", "x".repeat(1530));
+        s.put(Document { url: "https://example.org/one".into(), text: body,
+            title: "guide".into(), tier:"passage".into(), ..Default::default() })?;
+        let mut opts = lexical("\"solar\"");
+        opts.evidence = true;
+        let result = search(&s.db,&opts)?;
+        assert_eq!(result["results"][0]["evidence"]["exact_phrase_verified"],false);
+        opts.evidence_only = true;
+        assert_eq!(search(&s.db,&opts)?["results"],json!([]));
+        Ok(())
     }
 
     #[test]

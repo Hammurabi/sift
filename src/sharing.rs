@@ -9,6 +9,8 @@ use std::{cell::{OnceCell,RefCell},rc::Rc};
 
 #[path = "ordering.rs"]
 mod ordering;
+#[path = "forward.rs"]
+pub(crate) mod forward;
 
 const DOCS: usize = 65_536;
 const TOKENS: usize = 4 * 1024 * 1024;
@@ -320,7 +322,9 @@ impl<'a> Builder<'a> {
             }
             drop(edits);
             drop(groups);
-            stored=self.choose_order(&corpus,&tape,map,stored,buffered)?;
+            if !self.forward(&corpus,&tape,&mut buffered)? {
+                stored=self.choose_order(&corpus,&tape,map,stored,buffered)?;
+            }
         }
         self.index.finish()?;
         Ok((self.routes,stored))
@@ -340,11 +344,12 @@ pub(crate) struct Reader {
     seg:i64,
     docs:usize,
     chunks:OnceCell<Rc<Vec<Chunk>>>,
+    forward:OnceCell<forward::Index>,
 }
 
 impl Reader {
     pub(crate) fn new(seg:i64,docs:usize)->Self {
-        Self {seg,docs,chunks:OnceCell::new()}
+        Self {seg,docs,chunks:OnceCell::new(),forward:OnceCell::new()}
     }
 
     fn chunk(&self,db:&Connection,doc:u32)->Result<&Chunk> {
@@ -388,6 +393,7 @@ impl Reader {
     }
 
     pub(crate) fn positions(&self,db:&Connection,data:&[u8])->Result<Vec<Posting>> {
+        if forward::marked(data) {return self.forward_positions(db,data);}
         let mut rows=posting::decode(data,DOCS)?;
         if rows.last().is_none_or(|p|(p.doc as usize)<self.docs) {return Ok(rows);}
         let virtuals=rows.split_off(rows.partition_point(|p|(p.doc as usize)<self.docs));
@@ -447,7 +453,7 @@ impl Reader {
     }
 
     pub(crate) fn frequencies(&self,db:&Connection,data:&[u8],field:Option<u32>)->Result<Vec<(u32,u32)>> {
-        let mut rows=posting::frequencies(data,DOCS,field)?;
+        let mut rows=posting::frequencies(forward::frequencies(data)?,DOCS,field)?;
         if rows.last().is_none_or(|p|(p.0 as usize)<self.docs) {return Ok(rows);}
         let virtuals=rows.split_off(rows.partition_point(|p|(p.0 as usize)<self.docs));
         let mut slots: Option<Vec<u32>> = None;

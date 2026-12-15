@@ -132,7 +132,104 @@ fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
 #[derive(Default)]
 struct Work { skipped:usize, scored:usize }
 
+// Keep one timing pair per skew, anchor size, arity and cutoff bucket.
+// No query text or document data survives. Sample both plans twice, then
+// time one in 16 calls and retry the other plan once per 64 calls.
+#[derive(Clone, Copy, Default)]
+struct Timing { calls:u64, cost:[f64;2] }
+
+impl Timing {
+    fn choose(&mut self)->(bool,bool) {
+        let i=self.calls;
+        self.calls=self.calls.wrapping_add(1);
+        if i<4 {return (i%2==0,true);}
+        let rare=self.cost[1]<self.cost[0];
+        (rare^(i%64==0),i%16==0)
+    }
+    fn record(&mut self, rare:bool, nanos_per_post:f64) {
+        let avg=&mut self.cost[rare as usize];
+        *avg=if *avg==0.0 {nanos_per_post} else {0.75 * *avg+0.25*nanos_per_post};
+    }
+}
+
+thread_local! {
+    static AND_TIMINGS: RefCell<[Timing;24]> =
+        const { RefCell::new([Timing{calls:0,cost:[0.0;2]};24]) };
+}
+
+// Return the first ordinal >= target. Double the probed range until the
+// gap is bracketed, then binary search just the last interval.
+fn seek(rows:&[(u32,u32)], target:u32)->usize {
+    if rows.is_empty() || rows[0].0>=target {return 0;}
+    let mut hi=1;
+    while hi<rows.len() && rows[hi].0<target {hi=hi*2+1;}
+    let lo=hi/2+1;
+    lo+rows[lo..hi.min(rows.len())].partition_point(|&(d,_)| d<target)
+}
+
+fn intersect(m:&Map, lists:&[List], idf:&[f64], avg:f64,
+             offer:&mut impl FnMut(Ranked)->Result<f64>, cutoff:&mut f64,
+             work:&mut Work)->Result<()> {
+    let mut order=std::array::from_fn::<_,WORDS,_>(|i|i);
+    let order=&mut order[..lists.len()];
+    order.sort_unstable_by_key(|&i|lists[i].len());
+    let first=order[0];
+    let mut pos=[0usize;WORDS];
+    'next: while let Some(&(doc,_))=lists[first].get(pos[first]) {
+        for &i in &order[1..] {
+            pos[i]+=seek(&lists[i][pos[i]..],doc);
+            let Some(&(found,_))=lists[i].get(pos[i]) else {return Ok(())};
+            if found>doc {
+                pos[first]+=seek(&lists[first][pos[first]..],found);
+                continue 'next;
+            }
+        }
+        let d=doc as usize;
+        ensure!(d<m.ids.len(),"posting outside AND intersection");
+        let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
+        // Keep the original term order for bit-identical floating point sums.
+        let mut value=0.0;
+        for (i,list) in lists.iter().enumerate() {
+            value+=idf[i]*saturation(list[pos[i]].1,penalty);
+        }
+        work.scored+=1;
+        if value>=*cutoff {*cutoff=offer(Ranked(m.ids[d],value))?;}
+        pos[first]+=1;
+    }
+    Ok(())
+}
+
 fn score(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
+         offer:&mut impl FnMut(Ranked)->Result<f64>, cutoff:&mut f64,
+         work:&mut Work)->Result<()> {
+    if !union && lists.len()>=2 {
+        let mut short=usize::MAX;
+        let mut long=0;
+        for rows in lists {short=short.min(rows.len());long=long.max(rows.len());}
+        if short==0 {return Ok(());}
+        if long>=WIDTH && long>=4*short {
+            let skew=usize::from(long>=16*short)+usize::from(long>=64*short);
+            let bucket=8*skew+4*usize::from(short>=32)+2*usize::from(lists.len()>3)
+                +usize::from(*cutoff>0.0);
+            let (rare,sample)=AND_TIMINGS.with(|t| t.borrow_mut()[bucket].choose());
+            let start=sample.then(Instant::now);
+            if rare {
+                intersect(m,lists,idf,avg,offer,cutoff,work)?;
+            } else {
+                score_blocks(m,lists,idf,avg,false,offer,cutoff,work)?;
+            }
+            if let Some(start)=start {
+                let nanos=start.elapsed().as_nanos().max(1) as f64;
+                let total=lists.iter().map(Vec::len).sum::<usize>();
+                AND_TIMINGS.with(|t|t.borrow_mut()[bucket].record(rare,nanos/total as f64));
+            }
+            return Ok(());
+        }
+    }
+    score_blocks(m,lists,idf,avg,union,offer,cutoff,work)
+}
+
+fn score_blocks(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
          offer:&mut impl FnMut(Ranked)->Result<f64>, cutoff:&mut f64,
          work:&mut Work)->Result<()> {
     let mut cursors=[0usize;WORDS];
@@ -337,6 +434,74 @@ pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, un
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adaptive_and_keeps_exploring() {
+        for faster in [true,false] {
+            let mut timing=Timing::default();
+            let mut kept=0;
+            let mut sampled=0;
+            for _ in 0..128 {
+                let (rare,measure)=timing.choose();
+                if rare==faster {kept+=1;}
+                if measure {
+                    timing.record(rare,if rare==faster {1.0} else {10.0});
+                    sampled+=1;
+                }
+            }
+            assert_eq!((kept,sampled),(125,11));
+        }
+    }
+
+    #[test]
+    fn randomized_and_matches_block_reference()->Result<()> {
+        let mut seed=0x3579_2468u32;
+        let mut rand=|| {
+            seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed>>8
+        };
+        for trial in 0..96 {
+            let size=257+rand()%1536;
+            let count=if trial%8==0 {WORDS} else {2+rand() as usize%4};
+            let rare=rand() as usize%count;
+            let step=5+rand()%90;
+            let ties=trial%3==0;
+            let m=Map{ids:(1..=i64::from(size)).rev().collect(),
+                lengths:(0..size).map(|_|if ties {100} else {30+rand()%500}).collect()};
+            let mut lists=vec![List::new();count];
+            for (i,list) in lists.iter_mut().enumerate() {
+                for d in 0..size {
+                    let take=if i==rare {rand()%step==0} else {rand()%5!=0};
+                    if take || (trial%2==0 && d%127==0) {
+                        list.push((d,if ties {5} else {1+rand()%80}));
+                    }
+                }
+            }
+            let idf:Vec<_>=(0..count).map(|_|(1+rand()%100) as f64/13.0).collect();
+            let ranked=|plan:u8|->Result<Vec<(i64,f64)>> {
+                let mut top=BinaryHeap::new();
+                let mut work=Work::default();
+                let mut cutoff=0.0;
+                let mut offer=|r:Ranked| {
+                    if r.0%5!=0 {
+                        top.push(r);
+                        if top.len()>4 {top.pop();}
+                    }
+                    Ok(if plan!=0 && top.len()==4 {top.peek().unwrap().1} else {0.0})
+                };
+                match plan {
+                    0=>score_blocks(&m,&lists,&idf,181.,false,&mut offer,&mut cutoff,&mut work)?,
+                    1=>intersect(&m,&lists,&idf,181.,&mut offer,&mut cutoff,&mut work)?,
+                    _=>score(&m,&lists,&idf,181.,false,&mut offer,&mut cutoff,&mut work)?,
+                }
+                Ok(top.into_sorted_vec().into_iter().map(|r|(r.0,r.1)).collect())
+            };
+            let reference=ranked(0)?;
+            assert_eq!(ranked(1)?,reference,"galloping trial {trial}");
+            assert_eq!(ranked(2)?,reference,"adaptive trial {trial}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn hull_skips_before_decoding_and_respects_ties_and_filters()->Result<()> {
         let m=Map{ids:(1..=4096).collect(),lengths:(0..4096).map(|i|2100+i%31).collect()};

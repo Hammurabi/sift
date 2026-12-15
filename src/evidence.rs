@@ -92,7 +92,13 @@ pub(super) fn inspect(plan: &Plan, anchors: &[String], title: &str, url: &str,
     let included = plan.expression.as_ref().map_or(0, positive);
     let covered = |bits| plan.expression.as_ref().is_some_and(|expr| proves(expr,bits));
     let main = excerpt_range(text, anchors);
-    let primary = matches(plan, included, 0, text, main.clone());
+    // The 1,536-byte passage cutoff can retreat three bytes to keep
+    // UTF-8 valid. Never mistake a clipped final token for a whole word.
+    let verified = if tier == "passage" && text.len() >= 1533 {
+        text.trim_end_matches(word)
+    } else { text };
+    let main_end = main.end.min(verified.len());
+    let primary = matches(plan, included, 0, text, main.start.min(main_end)..main_end);
     let mut body = primary;
     let mut spans = vec![main];
     let mut phrase = 0u64;
@@ -105,8 +111,8 @@ pub(super) fn inspect(plan: &Plan, anchors: &[String], title: &str, url: &str,
         if literal.quoted { phrase |= bit; }
         if spans.len() == 3 || attempts >= 8 || body & bit != 0 { continue; }
         attempts += 1;
-        if let Some(offset) = find(text, 0..text.len(), literal) {
-            let mut additional = centered(text, offset, literal.text.len());
+        if let Some(offset) = find(text, 0..verified.len(), literal) {
+            let mut additional = centered(verified, offset, literal.text.len());
             // Keep a nearby match even when just the padding overlaps.
             for previous in &spans {
                 if previous.end <= offset { additional.start = additional.start.max(previous.end); }

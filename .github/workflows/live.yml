@@ -29,5 +29,5 @@ jobs:
           cargo clean --locked --release --manifest-path stable/Cargo.toml --package sift
           cargo build --locked --release --manifest-path candidate/Cargo.toml
           install -m 755 "$CARGO_TARGET_DIR/release/sift" "$RUNNER_TEMP/sift-candidate"
-      - name: Compare mixed search, direct pack and link updates
+      - name: Compare 0.8 and 0.9 mixed search, direct pack and link updates
         run: python3 -I candidate/benchmarks/live.py "$RUNNER_TEMP/sift-08" "$RUNNER_TEMP/sift-candidate"

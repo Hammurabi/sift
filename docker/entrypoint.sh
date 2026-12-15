@@ -5,10 +5,11 @@ set -eu
 if [ "$#" -gt 0 ]; then
     exec sift --dir /data "$@"
 fi
-for flag in "${SIFT_SERVE_ONLY:-false}" "${SIFT_NO_SEED:-false}" "${SIFT_NO_CRAWL:-false}"; do
+for flag in "${SIFT_SERVE_ONLY:-false}" "${SIFT_NO_SEED:-false}" "${SIFT_NO_CRAWL:-false}" \
+    "${SIFT_STARTER_SITES:-false}" "${SIFT_NO_STARTER_SITES:-false}" "${SIFT_DIRECT_PACK:-false}"; do
     case "$flag" in
         true|false) ;;
-        *) echo "Use true or false for SIFT_SERVE_ONLY, SIFT_NO_SEED and SIFT_NO_CRAWL" >&2; exit 2 ;;
+        *) echo "Use true or false for SIFT_SERVE_ONLY, SIFT_NO_SEED, SIFT_NO_CRAWL, SIFT_STARTER_SITES, SIFT_NO_STARTER_SITES and SIFT_DIRECT_PACK" >&2; exit 2 ;;
     esac
 done
 set -- --dir /data --lan --allow-host "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}" \
@@ -31,8 +32,18 @@ set -- "$@" --bind 0.0.0.0:8787 \
 
 if [ "${SIFT_NO_SEED:-false}" = true ]; then set -- "$@" --no-seed; fi
 if [ "${SIFT_NO_CRAWL:-false}" = true ]; then set -- "$@" --no-crawl; fi
+if [ "${SIFT_STARTER_SITES:-false}" = true ]; then set -- "$@" --starter-sites; fi
+if [ "${SIFT_NO_STARTER_SITES:-false}" = true ]; then set -- "$@" --no-starter-sites; fi
+if [ "${SIFT_DIRECT_PACK:-false}" = true ]; then set -- "$@" --direct-pack; fi
+if [ -n "${SIFT_SEED_LIST:-}" ]; then set -- "$@" --seed-list "$SIFT_SEED_LIST"; fi
 if [ -n "${SIFT_MAX_STORAGE:-}" ]; then set -- "$@" --max-storage "$SIFT_MAX_STORAGE"; fi
 if [ -n "${SIFT_START_URL:-}" ]; then set -- "$@" --start-url "$SIFT_START_URL"; fi
+if [ -n "${SIFT_DISPLAY_BUDGET_BYTES:-}" ]; then set -- "$@" --display-budget-bytes "$SIFT_DISPLAY_BUDGET_BYTES"; fi
+if [ -n "${SIFT_SSD_TBW:-}" ]; then set -- "$@" --ssd-tbw "$SIFT_SSD_TBW"; fi
+if [ -n "${SIFT_SSD_TARGET_YEARS:-}" ]; then set -- "$@" --ssd-target-years "$SIFT_SSD_TARGET_YEARS"; fi
+if [ -n "${SIFT_SSD_WRITTEN_TB:-}" ]; then set -- "$@" --ssd-written-tb "$SIFT_SSD_WRITTEN_TB"; fi
+if [ -n "${SIFT_SSD_WRITE_BUDGET_GB_DAY:-}" ]; then set -- "$@" --ssd-write-budget-gb-day "$SIFT_SSD_WRITE_BUDGET_GB_DAY"; fi
+if [ -n "${SIFT_SSD_DEVICE:-}" ]; then set -- "$@" --ssd-device "$SIFT_SSD_DEVICE"; fi
 
 if [ -n "${SIFT_RENDER_SOCKET:-}" ]; then
     set -- "$@" --render-socket "$SIFT_RENDER_SOCKET" --render-workers "${SIFT_RENDER_WORKERS:-1}"
