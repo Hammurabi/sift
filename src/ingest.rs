@@ -80,6 +80,10 @@ pub struct Import {
     /// Build segments from memory in each batch, bypassing disk FTS staging.
     #[arg(long)]
     pub direct_pack: bool,
+    /// Stream WET into append-only snapshot windows of at most this many new pages.
+    /// The first accepted URL and body win. Replay retained input after interruption.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32768))]
+    pub publish_pages: Option<u32>,
 }
 
 #[derive(Args, Debug)]
@@ -525,6 +529,7 @@ fn same_source(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 /// Single-generation WET import. Nothing is reported as accepted until the
 /// complete snapshot and its URL ledger have been published together.
 pub fn ram_bootstrap(store: &mut Store, opts: &Import) -> Result<Value> {
+    ensure!(opts.publish_pages.is_none(), "choose --publish-pages or --ram-bootstrap");
     ensure!(opts.format == "wet" && !opts.discard_wet && !opts.direct_pack,
             "RAM bootstrap requires --format wet and a retained source without --direct-pack");
     ensure!(std::env::var_os("SIFT_EMBED_URL").is_none(),
@@ -532,7 +537,36 @@ pub fn ram_bootstrap(store: &mut Store, opts: &Import) -> Result<Value> {
     crate::draft19::ram_bootstrap::publish(store, |stage| import(stage, opts))
 }
 
+/// A bounded producer batch feeds a separate vocabulary window. An error
+/// leaves earlier windows committed. Rereading the source is idempotent
+/// because both URL and normalized digest are checked against the live ledger.
+fn rolling_wet(store: &mut Store, opts: &Import, pages: u32) -> Result<Value> {
+    ensure!(STAGED.load(std::sync::atomic::Ordering::Relaxed) && opts.format == "wet"
+            && !opts.discard_wet && !opts.direct_pack && store.tape.is_none() && std::env::var_os("SIFT_EMBED_URL").is_none(),
+        "--publish-pages requires lexical --staged import, --format wet and a retained source");
+    ensure!(opts.limit > 0, "--limit must be positive");
+    let mut windows = crate::draft19::ram_bootstrap::Windows::new(store, pages as usize)?;
+    let mut emit = |batch| windows.push(batch);
+    let mut out = Sink::producer(&mut emit);
+    out.tier = opts.tier.as_deref();
+    out.limit = opts.limit;
+    out.stats.sources.push(opts.path.display().to_string());
+    if opts.path == std::path::Path::new("-") {
+        pipe(io::stdin().lock(), true, &mut out).context("import stdin")?;
+    } else {
+        let file = File::open(&opts.path).with_context(|| format!("open {}", opts.path.display()))?;
+        let gzip = opts.path.to_string_lossy().to_ascii_lowercase().ends_with(".gz");
+        process(file, gzip, true, &mut out)
+            .with_context(|| format!("import {}", opts.path.display()))?;
+    }
+    let stats = out.finish()?;
+    windows.finish(stats)
+}
+
 pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
+    if let Some(pages) = opts.publish_pages {
+        return rolling_wet(store, opts, pages);
+    }
     let mut out = Sink::new(store, opts.tier.as_deref(), opts.limit)?;
     out.stats.direct_pack = opts.direct_pack;
     let name = opts.path.to_string_lossy().to_ascii_lowercase();
@@ -843,6 +877,7 @@ mod tests {
             limit: 100,
             discard_wet: false,
             direct_pack: false,
+            publish_pages: None,
         }
     }
 

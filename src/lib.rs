@@ -42,6 +42,7 @@ mod entropy;
 mod admission;
 mod columns;
 pub mod memory;
+pub mod volume;
 mod wear;
 mod geometry;
 mod tensor_order;

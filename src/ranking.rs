@@ -73,7 +73,7 @@ const FACTORS: [(&str, u8); 7] = [
     ("varied_terms", 20),
 ];
 
-fn on_page(d: &Document, url: &Url) -> (i64, f64) {
+pub(crate) fn on_page(d: &Document, url: &Url) -> (i64, f64) {
     let title = d.title.trim();
     let mut words = 0;
     let mut vocabulary = BTreeSet::new();

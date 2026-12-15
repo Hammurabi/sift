@@ -93,7 +93,9 @@ fn atlas_charge(dir:&Path,active:u64,staged:u64)->Result<u64> {
 pub(crate) fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
     let sql=sql_peak(db,dir)?;
     let atlas=atlas_charge(dir,atlas_feed::published_bytes(db)?,reserved(db)?)?;
-    Ok(size.saturating_sub(atlas).saturating_sub(sql))
+    let growth=sql.saturating_sub(store::file_bytes(dir)?);
+    let physical=crate::volume::room(dir)?.saturating_sub(growth);
+    Ok(size.saturating_sub(atlas).saturating_sub(sql).min(physical))
 }
 
 // The in-memory bootstrap uses the separately bounded RAM pager and does
@@ -112,6 +114,7 @@ fn bootstrap_room(db:&Connection,dir:&Path,size:u64,bytes:u64)->Result<()> {
     ensure!(budget(db)?==size,"storage budget changed, retry bootstrap");
     let available=if dynamic(db)? {dynamic_room(db,dir,size)?}
         else {workspace(size/2).saturating_sub(store::file_bytes(dir)?)};
+    crate::volume::require(dir,bytes)?;
     ensure!(bytes<=available,"RAM snapshot exceeds draft budget");
     Ok(())
 }
@@ -123,7 +126,9 @@ pub(crate) fn commit_room(db:&Connection,dir:&Path,unretired:u64)->Result<()> {
     let size=budget(db)?;
     let active=atlas_feed::published_bytes(db)?;
     if dynamic(db)? {
-        ensure!(sql_peak(db,dir)?.saturating_add(atlas_charge(dir,active,unretired)?)<=size,
+        let peak=sql_peak(db,dir)?;
+        crate::volume::require(dir,peak.saturating_sub(store::file_bytes(dir)?))?;
+        ensure!(peak.saturating_add(atlas_charge(dir,active,unretired)?)<=size,
             "insufficient space for snapshot, unretired ranges and WAL checkpoint");
     } else {
         ensure!(store::file_bytes(dir)?.max(store::used(db)?).saturating_add(active)<=size/2,
@@ -349,6 +354,8 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         fs::create_dir(&path)?;
         reserve(&mut s,bytes)?;
         let mut out=File::create_new(path.join("atlas.sft"))?;
+        crate::volume::require(dir,bytes)?;
+        crate::volume::allocate(&out,bytes)?;
         out.write_all(&data)?;
         out.sync_all()?;
         sync_dir(&path)?;

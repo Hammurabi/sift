@@ -350,13 +350,13 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
 // Allocate the supplementary dictionary to language in salient passages.
 // For each frequent topic, find the most saturated rows without using
 // queries or judged examples. Scale BM25's length penalty by a constant.
-fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->Vec<Vec<u32>> {
+fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->(Vec<Vec<u32>>,Vec<Vec<u32>>) {
     let n=tape.lengths.len();
     let mut anchors=vec![0u32;vocab.len()+1];
     let mut lists=vec![(0u32,Rows::new())];
     for w in vocab {
         let k=w.code as usize;
-        if head[k]!=0 && w.df as usize >= (n/100).max(16)
+        if head[k]!=0 && w.df as usize >= (n/512).max(16)
             && w.text.chars().nth(2).is_some() && w.text.chars().all(char::is_alphabetic) {
             anchors[k]=lists.len() as u32;
             lists.push((w.code,Rows::new()));
@@ -384,12 +384,17 @@ fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->Vec<Vec<u32>> {
         }
     }
     let mut chosen=vec![vec![];n];
+    let mut secondary=vec![vec![];n];
     for (code,mut rows) in lists {
+        if code==0 {continue;}
         leaders(&mut rows);
-        for (i,_) in rows {chosen[i as usize].push(code);}
+        let target=if vocab[code as usize-1].df as usize >= (n/100).max(16) {
+            &mut chosen
+        } else {&mut secondary};
+        for (i,_) in rows {target[i as usize].push(code);}
     }
-    for row in &mut chosen {row.sort_unstable();}
-    chosen
+    for row in chosen.iter_mut().chain(secondary.iter_mut()) {row.sort_unstable();}
+    (chosen,secondary)
 }
 
 // Include the opening snippet even if a title or URL supplied the score.
@@ -409,7 +414,8 @@ fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32]))
 // A word or adjacent pair whose occurrences are all visible can be
 // answered from the document frame. Spend the supplement where an exposed
 // lexical feature has support outside that frame. No query log is needed.
-fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],shown:&[usize])->Columns {
+fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],
+           secondary:&[Vec<u32>],shown:&[usize])->Columns {
     let n=vocab.len()+1;
     let mut info=vec![0u8;n];
     for w in vocab {
@@ -486,9 +492,44 @@ fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],sh
             });
         }
     }
-    drop(tokens);
-    drop(seen);
     drop(fragments);
+    // Keep medium-frequency topics separate. They may contribute a
+    // missing adjacency, but must never displace a primary witness, word
+    // or pair. A cell is nominated only where a display cut hides it.
+    // The following support pass verifies the entire corpus, including
+    // the opposite side of the display cut and both non-body fields.
+    const EXTRA:u8=16;
+    const NEAR:u8=32;
+    let capacity=(pairs.len()+tape.lengths.len()*6).min(1_100_000);
+    seen.fill(false);
+    let mut next=Vec::<usize>::new();
+    for (doc,topics) in secondary.iter().enumerate() {
+        if topics.is_empty() || shown[doc]>=tape.visible[doc] {continue;}
+        tokens.clear();
+        tokens.extend(codes(&tape.fields[doc*3]).take(tape.visible[doc]));
+        next.clear();
+        for &t in topics {seen[t as usize]=true;}
+        for (i,&word) in tokens.iter().enumerate() {
+            if std::mem::take(&mut seen[word as usize]) {next.push(i);}
+        }
+        for &t in topics {seen[t as usize]=false;}
+        let mut left=0;
+        for i in shown[doc].max(1)..tokens.len() {
+            while left+1<next.len() && next[left+1].abs_diff(i)<next[left].abs_diff(i) {left+=1;}
+            let Some(&center)=next.get(left) else {break;};
+            if center.abs_diff(i)>24 {continue;}
+            let a=tokens[i-1];
+            let b=tokens[i];
+            if info[a as usize]<5 || info[b as usize]<5 {continue;}
+            let near=if center.abs_diff(i)<=6 {NEAR} else {0};
+            if pairs.len()<capacity {
+                pairs.entry([a,b]).or_default().flags |= EXTRA | near;
+            } else if let Some(s)=pairs.get_mut(&[a,b]) {s.flags |= EXTRA | near;}
+        }
+    }
+    drop(tokens);
+    drop(next);
+    drop(seen);
     // Retain one support counter per distinct pair. Materializing all
     // postings here would allocate a separate vector even for each
     // singleton. Replay only the winning pairs after the global cutoff.
@@ -521,12 +562,32 @@ fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],sh
     }
     let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
     let mut choices=Vec::with_capacity(2*limit);
+    let mut bonus=Vec::new();
+    let mut remaining=5*tape.lengths.len();
+    // At most `limit` candidates can already belong to the base set.
+    // Every new key costs at least six, so bound the additional sort.
+    let bonus_limit=limit+remaining/6;
     for (pair @ [a,b],support) in pairs {
         let flag=support.flags;
         if flag&1==0 {continue;}
         let outside=flag&8!=0;
         let local=flag&2!=0;
-        if !outside && !local && flag&4==0 {continue;}
+        if flag&EXTRA!=0 && support.df<16 {
+            // Charge vocabulary references, weighted postings and likely
+            // cross-range duplication. This is a selection estimate only.
+            // Publication charges the complete resulting encoded file.
+            let refs=head[a as usize]!=0 && head[b as usize]!=0;
+            let key=if refs {4} else {pool.text(a).len()+pool.text(b).len()+2};
+            let df=support.df as usize;
+            let cost=key*df.min(5)+df*2;
+            let gain=(1+df.min(4))*if flag&NEAR!=0 {3} else {1};
+            bonus.push((Reverse(gain*1024/cost),pair,cost));
+            if bonus.len()==bonus_limit*2 {
+                bonus.select_nth_unstable(bonus_limit);
+                bonus.truncate(bonus_limit);
+            }
+        }
+        if flag&(2|4)==0 {continue;}
         // Favor rare collocations of independently popular words. A
         // repeated collocation with unseen occurrences gets first claim.
         let product=u64::from(frequency[a as usize])*u64::from(frequency[b as usize]);
@@ -551,6 +612,17 @@ fn bridges(tape:&Tape,vocab:&[Word],pool:&Pool,head:&[u32],chosen:&[Vec<u32>],sh
         .map(|id|(id,Rows::with_capacity(frequency[id as usize] as usize))).collect::<HashMap<_,_>>();
     drop(frequency);
     let mut pairs=choices.into_iter().map(|(_,_,key)|(key,Rows::new())).collect::<HashMap<_,_>>();
+    // A total ordering makes the byte cut independent of hash seeding.
+    bonus.sort_unstable();
+    for (_,key,cost) in bonus {
+        if remaining<6 {break;}
+        if cost<=remaining {
+            if let std::collections::hash_map::Entry::Vacant(slot)=pairs.entry(key) {
+                slot.insert(Rows::new());
+                remaining-=cost;
+            }
+        }
+    }
     for (f,field) in tape.fields.iter().enumerate() {
         let (doc,w)=((f/3) as u32,WEIGHTS[f%3]);
         let mut last=0u32;
@@ -593,13 +665,13 @@ fn project(mut tape:Tape,words:Vec<Word>,pool:&Pool) -> Result<Projection> {
         (words,None)
     } else {(alphabet(&words),Some(words))};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
-    let chosen=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
+    let (chosen,secondary)=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
     // Reserve longer previews for documents that are leaders of
     // multiple topics. Keep a short lead on the remaining pages.
     let salient=chosen.iter().map(|a|a.len()>=3).collect::<Vec<_>>();
     let shown=salient.iter().zip(&tape.shown)
         .map(|(&strong,counts)|counts[usize::from(strong)]).collect::<Vec<_>>();
-    let mut out=all.as_ref().map(|v|bridges(&tape,v,pool,&map,&chosen,&shown)).unwrap_or_default();
+    let mut out=all.as_ref().map(|v|bridges(&tape,v,pool,&map,&chosen,&secondary,&shown)).unwrap_or_default();
 
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
@@ -690,9 +762,36 @@ mod tests {
             vocab.push(&d)?;
         }
         let words=[Word {text:"orbit",code:1,df:80}];
-        let chosen=salient(&vocab.tape,&words,&[0,1]);
+        let (chosen,secondary)=salient(&vocab.tape,&words,&[0,1]);
+        assert!(secondary.iter().all(Vec::is_empty));
         assert!(chosen[..64].iter().all(Vec::is_empty));
         assert!(chosen[64..].iter().all(|v|v.as_slice()==[1]));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_pairs_replay_all_fields_and_preserve_primary_choices() -> Result<()> {
+        let mut v=Vocabulary::default();
+        v.push(&Document {
+            text:"orbit forest forest forest".into(),
+            title:"forest forest".into(),
+            url:"forest forest".into(),
+            ..Document::default()
+        })?;
+        v.push(&Document {text:"forest forest".into(),..Document::default()})?;
+        for _ in 2..40 {v.push(&Document {text:"orbit".into(),..Document::default()})?;}
+        let vocab=[Word {code:1,df:39,text:"orbit"},Word {code:2,df:2,text:"forest"}];
+        let primary=vec![Vec::<u32>::new();40];
+        let mut secondary=primary.clone();
+        let map=[0,1,0];
+        let shown=[1;40];
+        let base=bridges(&v.tape,&vocab,&v.ids,&map,&primary,&secondary,&shown);
+        assert!(!base.contains_key("^forest forest"));
+        secondary[0].push(1);
+        let extended=bridges(&v.tape,&vocab,&v.ids,&map,&primary,&secondary,&shown);
+        assert_eq!(extended["^forest forest"],[(0,37),(1,5)]);
+        assert!(!extended.contains_key("^forest orbit"));
+        for (key,rows) in base {assert_eq!(extended[&key],rows);}
         Ok(())
     }
 

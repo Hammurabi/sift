@@ -1,0 +1,127 @@
+name: SIFT 0.21a frozen replay and independent WET evaluation
+on:
+  push:
+    branches: [sift-0.21a]
+    paths: ['src/**', 'benchmarks/evaluate19.py', 'benchmarks/*20.py', 'Cargo.*', '.github/workflows/evaluate21.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      SIFT_EVALUATE20: 1
+      PREVIOUS: e8a673cd6a8189e37590d804ad401e5e83bb2b98
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+          persist-credentials: false
+      - name: Record host and toolchain
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: restore
+        with:
+          key: web21-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            web20-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            web19-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            web18-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            scale-v2-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            scale-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+            balanced-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Build candidate
+        run: |
+          cargo build --release --locked --bin sift
+          mkdir -p candidate/licenses
+          cp target/release/sift candidate/
+          cp licenses/* candidate/licenses/
+          candidate/sift --version
+      - uses: actions/upload-artifact@v5
+        with:
+          name: web21-binary
+          path: candidate/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Verify the new volume and importer contracts
+        run: |
+          python3 -I tests/fault21.py candidate/sift
+          python3 -I tests/windows21.py candidate/sift
+      - name: Build pinned 0.18a
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          cargo clean --release -p sift
+          cargo build --manifest-path previous/Cargo.toml --release --locked --bin sift
+          cp target/release/sift target/sift-previous
+          cargo clean --manifest-path previous/Cargo.toml --release -p sift
+      - name: Save dependencies and baseline executable
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Check archive integrity and sampling offline
+        run: |
+          python3 -I benchmarks/test_unseen20.py
+          python3 -I benchmarks/test_peaks19.py
+      - name: Compare both 106-query result hashes with Atlas Passages on the pinned WET pages
+        run: |
+          target/sift-previous --version
+          python3 -I benchmarks/evaluate19.py candidate/sift target/sift-previous --phase audit \
+            --workspace "$RUNNER_TEMP/replay19" --output "$RUNNER_TEMP/evaluate20.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: web21-audit
+          path: ${{ runner.temp }}/evaluate20.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Measure warm readers, recrawl, removal, live rebuild peak and generation retirement
+        run: |
+          python3 -I benchmarks/evaluate19.py candidate/sift target/sift-previous --phase finish \
+            --workspace "$RUNNER_TEMP/replay19" --output "$RUNNER_TEMP/evaluate20.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: web21-measurements
+          path: ${{ runner.temp }}/evaluate20.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Evaluate 100,000 disjoint pages against the positional index
+        if: success() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[holdout]'))
+        run: |
+          python3 -I benchmarks/unseen20.py candidate/sift target/sift-previous \
+            --workspace "$RUNNER_TEMP/replay19" --output "$RUNNER_TEMP/unseen20.json"
+      - name: Check both results and record every missed release target
+        if: always() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[holdout]'))
+        run: |
+          python3 -I benchmarks/checks20.py "$RUNNER_TEMP/evaluate20.json" "$RUNNER_TEMP/unseen20.json" "$RUNNER_TEMP/gates20.json"
+      - uses: actions/upload-artifact@v5
+        if: always() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[holdout]'))
+        with:
+          name: web21-independent
+          path: |
+            ${{ runner.temp }}/unseen20.json
+            ${{ runner.temp }}/gates20.json
+          retention-days: 30
+          if-no-files-found: warn

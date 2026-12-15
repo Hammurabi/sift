@@ -49,6 +49,7 @@ pub(crate) struct View {
     generation:i64,
     names:Vec<String>,
     segments:Vec<Arc<Segment>>,
+    grants:Vec<Arc<crate::volume::Grant>>,
     visible:Arc<RwLock<Arc<Visibility>>>,
     bytes:usize,
 }
@@ -62,7 +63,7 @@ impl View {
         let base=s.dir.join(live::ROOT);
         let mut next=Self{generation,..Self::default()};
         let mut prior=previous.names.iter().map(String::as_str)
-            .zip(previous.segments.iter()).collect::<BTreeMap<_,_>>();
+            .zip(previous.segments.iter().zip(previous.grants.iter())).collect::<BTreeMap<_,_>>();
         let mut files=draft19::files(db)?;
         files.sort_unstable_by_key(|(_,ids)|ids.first().copied());
         // A merge can straddle IDs in an untouched file. Compare actual
@@ -80,14 +81,21 @@ impl View {
             let path=Path::new(&name);
             ensure!(path.components().all(|c|matches!(c,Component::Normal(_))),
                 "invalid published draft path");
-            let segment=if let Some(existing)=prior.remove(name.as_str()) {
+            let (segment,grant)=if let Some((existing,grant))=prior.remove(name.as_str()) {
                 ensure!(existing.draft_ids()==ids.as_slice(),"immutable Atlas IDs changed");
-                existing.clone()
+                (existing.clone(),grant.clone())
             } else {
                 let file=base.join(path);
                 ensure!(file.symlink_metadata()?.is_file(),"invalid published Atlas file");
-                Arc::new(Segment::open_draft(&file,ids)?)
+                let mut grant=crate::volume::Grant::default();
+                if crate::volume::reader_limit()!=0 {
+                    grant.resize(file.metadata()?.len().saturating_mul(2))?;
+                }
+                let seg=Arc::new(Segment::open_draft(&file,ids)?);
+                grant.resize((seg.memory_bytes()+name.capacity()+128) as u64)?;
+                (seg,Arc::new(grant))
             };
+            next.grants.push(grant);
             next.bytes+=segment.memory_bytes()+name.capacity()+128;
             next.segments.push(segment);
             next.names.push(name);

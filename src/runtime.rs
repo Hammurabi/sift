@@ -112,6 +112,27 @@ pub struct Config {
     /// Serve the existing store via read-only handles without starting writers.
     #[arg(long)]
     pub emergency_read_only:bool,
+    /// Run only the collector, publisher and maintenance. Pair with a separate read-only service.
+    #[arg(long,conflicts_with="emergency_read_only")]
+    pub collector_only:bool,
+    /// Minimum free bytes on the filesystem, independent of the collection limit.
+    #[arg(long,value_parser=storage_bytes,default_value="8MiB")]
+    pub min_disk_free:u64,
+    /// Preallocate a recovery file on automatic startup. Counts toward --max-storage.
+    #[arg(long,value_parser=storage_bytes,default_value="0")]
+    pub recovery_reserve:u64,
+    /// Pause automatic writes and attempt a checkpoint at this WAL size. Zero disables.
+    #[arg(long,value_parser=storage_bytes,default_value="0")]
+    pub max_wal_bytes:u64,
+    /// Admission limit for decoded rolling segments including reader overlap. Zero disables.
+    #[arg(long,value_parser=storage_bytes,default_value="0")]
+    pub reader_limit:u64,
+    /// Require an existing directory on this separately mounted filesystem (Unix).
+    #[arg(long)]
+    pub required_mount:Option<std::path::PathBuf>,
+    /// Require this token in the existing store's sift.id file.
+    #[arg(long)]
+    pub store_id:Option<String>,
 }
 
 pub fn storage_bytes(s:&str)->std::result::Result<u64,String> {
@@ -359,14 +380,48 @@ pub fn run_scheduled(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeou
     ensure!((1..=16).contains(&cfg.seed_workers),"use 1 to 16 seed workers");
     cfg.access.validate(cfg.bind)?;
     ensure!((1..=32).contains(&cfg.search_workers),"use 1 to 32 HTTP workers");
-    if cfg.emergency_read_only {
-        server::serve_with_access(dir,cfg.bind,cfg.search_workers,cfg.access)?;
-        return Ok(json!({"stopped":true,"read_only":true}));
+    if cfg.emergency_read_only {return emergency(dir,&cfg,false);}
+    let mut serving=false;
+    match run_writer(dir,budget,&cfg,interval,timeout,&mut serving) {
+        Err(err) if !serving && !cfg.collector_only && crate::volume::full(&err)
+                && dir.join(crate::store::DB).is_file() => {
+            eprintln!("SIFT: automatic startup failed for lack of space ({err:#}). Verifying read-only index.");
+            emergency(dir,&cfg,true)
+        }
+        result=>result,
     }
+}
+
+fn emergency(dir:&Path,cfg:&Config,verify:bool)->Result<Value>{
+    if verify {
+        let s=Store::reader(dir)?;
+        let tx=s.db.unchecked_transaction()?;
+        ensure!(tx.query_row("PRAGMA quick_check",[],|row|row.get::<_,String>(0))?=="ok",
+            "read-only startup failed integrity check");
+        crate::atlas_feed::check(&tx)?;
+        crate::live::check(&tx,&s.dir)?;
+    }
+    crate::volume::mark_read_only();
+    server::serve_with_access(dir,cfg.bind,cfg.search_workers,cfg.access)?;
+    Ok(json!({"stopped":true,"read_only":true}))
+}
+
+fn run_writer(dir:&Path,budget:Option<u64>,options:&Config,interval:u64,timeout:u64,serving:&mut bool)->Result<Value> {
+    let cfg=options.clone();
+    let _owner=acquire(dir)?;
+    let result=run_owned(dir,budget,cfg,interval,timeout,serving);
+    if result.as_ref().is_err_and(crate::volume::full) && dir.join(crate::store::DB).is_file() {
+        if let Err(e)=crate::volume::release(dir){eprintln!("Recovery reserve retained: {e:#}");}
+    }
+    result
+}
+
+fn run_owned(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeout:u64,serving:&mut bool)->Result<Value> {
     ensure!(cfg.news_refresh_minutes==0 || (5..=1440).contains(&cfg.news_refresh_minutes),
             "news refresh must be zero or 5 to 1440 minutes");
-    let _owner=acquire(dir)?;
+    crate::volume::require(dir,1)?;
     let s=Store::open(dir,budget)?;
+    crate::volume::provision(&s,cfg.recovery_reserve)?;
     let previous=status(&s.db)?;
     crate::wear::configure(&cfg.endurance,cfg.wal_mib_per_hour,&previous)?;
     let mut watch=watchdog::Watchdog::new(cfg.integrity_interval_secs,cfg.emergency_free_bytes,&previous);
@@ -391,7 +446,7 @@ pub fn run_scheduled(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeou
     }
     crawl_cfg.urls=cfg.start_urls.clone();
     let maintenance=Store::open(&root,None)?;
-    let http=server::listen_with_access(&root,cfg.bind,cfg.search_workers,cfg.access)?;
+
     s.db.execute_batch("CREATE TABLE IF NOT EXISTS service(
         id INTEGER PRIMARY KEY CHECK(id=1), stop INTEGER NOT NULL DEFAULT 0,
         snapshot TEXT NOT NULL DEFAULT '{}', ranked INTEGER, maintained INTEGER);
@@ -417,9 +472,14 @@ pub fn run_scheduled(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeou
         watch.poll(&s);
         heartbeat(&mut lease,&s.db,started,running,&boot,&view,cfg.seed_workers,&watch.report)
     };
+    let has_feed=crate::atlas_feed::enabled(&s.db)?;
     publish(true)?;
+    let http=if cfg.collector_only {Vec::new()} else {
+        server::listen_with_access(&root,cfg.bind,cfg.search_workers,cfg.access)?
+    };
+    *serving=true;
     let mut tasks=Vec::new();
-    if crate::atlas_feed::enabled(&s.db)? {
+    if has_feed {
         let (dir,stop)=(root.clone(),halt.clone());
         tasks.push(thread::spawn(move || crate::live::schedule(&dir,interval,timeout,stop)));
     }
@@ -462,7 +522,14 @@ pub fn run_scheduled(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeou
             Err(e)=>eprintln!("Could not read stop flag: {e}"),
         }
         if last.elapsed()>=Duration::from_secs(3) {
-            if let Err(e)=publish(true) { eprintln!("Heartbeat deferred: {e:#}"); }
+            if let Err(e)=publish(true) {
+                if crate::volume::full(&e) {
+                    crate::volume::set_throttled(true);
+                    crate::wear::emergency(true,false);
+                    let _=crate::volume::release(&root);
+                }
+                eprintln!("Heartbeat deferred: {e:#}");
+            }
             last=Instant::now();
         }
     }

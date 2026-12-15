@@ -330,6 +330,22 @@ fn draft_bag(text:&str,mut emit:impl FnMut(&str))->Result<()> {
     Ok(())
 }
 
+// A quotation can straddle the clipped preview. Join only when the
+// overlapping source bytes match exactly. Keeping the original quotation
+// preserves absolute offsets for strict evidence. A gap never supplies an
+// implicit separator between tokens.
+fn extend_preview(d:&mut Doc) {
+    for (offset,q) in &d.quotes {
+        if *offset>=d.display.len() {break;}
+        let Some(overlap)=d.display.get(*offset..) else {continue;};
+        if let Some(tail)=q.strip_prefix(overlap) {
+            if !tail.is_empty() && d.display.len()+tail.len()<=2<<20 {
+                d.display.push_str(tail);
+            }
+        }
+    }
+}
+
 impl Segment {
     pub fn open(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let index = Atlas::load(&read_file(path, MAX_FILE)?)?;
@@ -342,6 +358,7 @@ impl Segment {
         let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
         let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
+        for d in &mut atlas.docs {extend_preview(d);}
         let mut segment=Self::new(atlas,ids)?;
         // Borrow measured words after packing. Avoid cloning their strings
         // or reserving an empty Vec for every already-covered body term.
@@ -391,6 +408,19 @@ impl Segment {
         segment.memory+=uncertain.iter().map(|k|k.capacity()+80).sum::<usize>();
         segment.uncertain=uncertain;
         Ok(segment)
+    }
+
+    // A verified repair to a partially covered phrase adds ordinals and
+    // invalidates all precomputed ordering and block boundaries. Reuse a
+    // projection only when scoring the actual slice it was built from.
+    #[inline]
+    fn projection(&self,key:&str,list:&[(u32,u32)])->Option<&Projection> {
+        if list.len()<2*BLOCK {return None;}
+        let p=self.projected.get(key)?;
+        if key.starts_with('^') && !std::ptr::eq(self.index.columns.get(key)?,list) {
+            return None;
+        }
+        Some(p)
     }
 
     pub(crate) fn draft_ids(&self)->&[i64] {&self.ids}
@@ -878,7 +908,7 @@ fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)]
     out.count += segment.count(list);
     let value = |d:u32,w:u32| idf * packed::saturation(w,norm(lens[d as usize],avg));
     if let Slice::Hot(hot,_,_)=segment {
-        if let Some(p) = hot.projected.get(key).filter(|_|out.wanted>0) {
+        if let Some(p) = hot.projection(key,list).filter(|_|out.wanted>0) {
             for b in 0..p.knots.len() {
                 out.certify();
                 if p.ceiling(b,hot.index.avg,avg,idf)*BOOST_BOUND < out.floor { break; }
@@ -893,6 +923,83 @@ fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)]
     for &(d,w) in list {
         if !segment.hidden(d) {out.push(s,d,segment.id(d),value(d,w));}
     }
+}
+
+// Each heap entry bounds the full remaining suffix of a projected list.
+// Keys are non-negative finite scores, so their bits sort numerically.
+// One entry per participating shard, regardless of the total posting count.
+struct Axis<'a> {
+    index: u32,
+    slice: Slice<'a>,
+    rows: &'a [(u32,u32)],
+    projection: Option<&'a Projection>,
+    mean: f64,
+}
+
+// Count live hits before scheduling work. This preserves exact global IDF,
+// counts, pagination and partial flags even when a whole shard is skipped.
+// Short lists have no projection. Scan them once to seed the threshold.
+fn best_first(segments:&[Slice<'_>], key:&str, docs:u64, avg:f64, wanted:usize, now:i64)
+    -> Result<(Vec<Point>,usize,bool)> {
+    let mut axes=Vec::with_capacity(segments.len());
+    let mut count=0usize;
+    let mut partial=false;
+    for (i,&slice) in segments.iter().enumerate() {
+        let Slice::Hot(h,_,true)=slice else {anyhow::bail!("missing resident score signals");};
+        let (rows,incomplete)=h.lookup(key);
+        partial|=incomplete;
+        let Some(rows)=rows else {continue;};
+        let n=slice.count(rows);
+        if n==0 {continue;}
+        count=count.checked_add(n).context("oversized Atlas hit count")?;
+        let projection=h.projection(key,rows);
+        axes.push(Axis{index:i as u32,slice,rows,projection,mean:h.index.avg});
+    }
+    ensure!(count as u64<=docs,"invalid visible document count");
+    if count==0 {return Ok((Vec::new(),0,partial));}
+    let idf=packed::inverse_frequency(docs,count as u64);
+    let mut out=Window {
+        points:Vec::with_capacity(count.min(2*WINDOW)), count, wanted,
+        floor:0.0, next_floor:wanted, tail:None,
+    };
+    let mut pending=std::collections::BinaryHeap::new();
+    let visit=|a:&Axis<'_>,out:&mut Window,i:usize| {
+        let (d,w)=a.rows[i];
+        if !a.slice.hidden(d) {
+            let score=idf*packed::saturation(w,norm(a.slice.lens()[d as usize],avg));
+            out.push(a.index,d,a.slice.id(d),score);
+        }
+    };
+    for (i,a) in axes.iter().enumerate() {
+        if let Some(p)=a.projection {
+            pending.push((p.ceiling(0,a.mean,avg,idf).to_bits(),i,0usize));
+        } else {
+            for j in 0..a.rows.len() {visit(a,&mut out,j);}
+        }
+    }
+    // Both stopping tests are strict. A tie may still beat the incumbent
+    // by ID. The lexical cut precedes metadata boosting and applies even
+    // for evidence-only searches, where no boosted floor is available.
+    let mut next_cut=WINDOW;
+    while let Some((bits,i,b))=pending.pop() {
+        let bound=f64::from_bits(bits);
+        if wanted!=0 {out.certify();}
+        if out.points.len()>=next_cut {
+            let last=*out.points.select_nth_unstable_by(WINDOW-1,cmp).1;
+            out.points.truncate(WINDOW);
+            out.tail=Some(last);
+            next_cut=WINDOW+4*BLOCK;
+        }
+        if bound*BOOST_BOUND<out.floor || out.tail.is_some_and(|p|bound<p.score) {break;}
+        let a=&axes[i];
+        let p=a.projection.context("missing projection")?;
+        p.order.visit(b,|j|visit(a,&mut out,j as usize));
+        if b+1<p.knots.len() {
+            pending.push((p.ceiling(b+1,a.mean,avg,idf).to_bits(),i,b+1));
+        }
+    }
+    let (points,n)=out.finish(segments,None,now)?;
+    Ok((points,n,partial))
 }
 
 #[derive(Clone,Copy)]
@@ -986,7 +1093,7 @@ fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, keys:&[String],
         let bound=|i:usize| {
             if lists[i].is_empty() {return 0.0;}
             if let Slice::Hot(hot,_,_)=segment {
-                if let Some(p)=hot.projected.get(&keys[i]) {
+                if let Some(p)=hot.projection(&keys[i],lists[i]) {
                     return p.ceiling(0,hot.index.avg,avg,idf[i]);
                 }
             }
@@ -1001,8 +1108,8 @@ fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, keys:&[String],
     }
     if let Slice::Hot(h,_,_)=segment {
         if out.wanted!=0 && a.len().max(b.len())>=2*BLOCK {
-            let pa=h.projected.get(&keys[0]);
-            let pb=h.projected.get(&keys[1]);
+            let pa=h.projection(&keys[0],a);
+            let pb=h.projection(&keys[1],b);
             if pa.is_some() || pb.is_some() && !matches!(mode,Pair::Except) {
                 // Both cursors remain inside one document-order block up
                 // to the earlier endpoint. Sum only bounds of active terms.
@@ -1274,7 +1381,8 @@ fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str,
 // Short phrases have a finite dictionary budget. A missing phrase can
 // only occur where all its unigrams meet. Verify just those documents,
 // preserving overlapping matches and the compiler's field boundaries.
-fn recover_phrase(db:Option<&Connection>,seg:Slice<'_>,terms:&[String],budget:&mut usize)
+fn recover_phrase(db:Option<&Connection>,seg:Slice<'_>,terms:&[String],budget:&mut usize,
+                  mut known:&[(u32,u32)])
     ->Result<(Rows,bool)> {
     let mut rows=Vec::new();
     let disk=match seg {
@@ -1302,6 +1410,7 @@ fn recover_phrase(db:Option<&Connection>,seg:Slice<'_>,terms:&[String],budget:&m
         if let Some(axis)=third.as_mut() {
             if seek(axis,doc).is_none() {return true;}
         }
+        if !known.is_empty() && seek(&mut known,doc).is_some() {return true;}
         if *budget==0 {incomplete=true;return false;}
         *budget-=1;
         docs.push(doc);
@@ -1341,7 +1450,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // A single resident axis already carries its own global DF. Avoid the
     // general fan-out buffers and operand pass on this common query shape.
     if let ([seg @ Slice::Hot(h,_,_)],[key],Expr::Atom(0))=(segments,keys,expr) {
-        if h.draft {
+        if h.draft && !key.starts_with('^') {
             let (rows,incomplete)=h.lookup(key);
             if let Some(list)=rows {
                 let count=seg.count(list) as u64;
@@ -1351,10 +1460,17 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                     packed::inverse_frequency(docs,count));
                 let (points,n)=out.finish(segments,db,now)?;
                 return Ok(Some((points,n,incomplete)));
-            } else if !key.starts_with('^') {
-                return Ok(Some((Vec::new(),0,incomplete)));
             }
+            return Ok(Some((Vec::new(),0,incomplete)));
         }
+    }
+    // No disk source or mutable metadata is needed on this path. Keep
+    // the cursor array bounded and let the normal two-pass reader serve
+    // very large fans, phrase recovery, Boolean expressions and cold runs.
+    if db.is_none() && (2..=32768).contains(&segments.len()) && keys.len()==1
+        && matches!(expr,Expr::Atom(0)) && !keys[0].starts_with('^')
+        && segments.iter().all(|s|matches!(s,Slice::Hot(h,_,true) if h.draft)) {
+        return Ok(Some(best_first(segments,&keys[0],docs,tokens as f64/docs as f64,wanted,now)?));
     }
     let mut df=vec![0u64;keys.len()];
     let projected_negatives=plan.has_exclusions && match db {
@@ -1369,7 +1485,10 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // Independent of the disk-block cache so eviction never loses a
     // verified column or charges the same read again in the scoring pass.
     let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
-    let mut checks=if draft {512usize} else {48};
+    // Keep a finite query-wide verification budget. The draft checks
+    // inspect resident text only. Allow larger collections to examine
+    // more intersections without growing linearly past 4,096 candidates.
+    let mut checks=if draft {docs.div_ceil(64).clamp(512,4096) as usize} else {48};
     let mut remaining=crate::memory::scoring_bytes().clamp(256<<10,16<<20);
     // Keep borrowed warm slices through the DF pass. Avoid a second binary
     // search per run and operand while bounding the temporary pointer array.
@@ -1390,6 +1509,21 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                         // Other immutable runs may still prove the query.
                         skip[i]|=negative[j];
                         partial=true;
+                        if let Some(known)=rows.filter(|_|key.starts_with('^') && !negative[j] && checks>0) {
+                            // A mixed generation may have a measured phrase
+                            // column on only some inputs. Restore provable
+                            // hits from the other inputs without replacing
+                            // any original full-body weight. The uncertainty
+                            // remains binding for exclusions.
+                            let (mut added,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,known)?;
+                            if !added.is_empty() {
+                                added.extend_from_slice(known);
+                                added.sort_unstable_by_key(|row|row.0);
+                                df[j]+=seg.count(&added) as u64;
+                                recovered.insert((i,j),added);
+                                continue;
+                            }
+                        }
                     }
                     if remember {warm[i*keys.len()+j]=rows;}
                     rows
@@ -1402,7 +1536,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 if projected_negatives { return Ok(None); }
                 if key.starts_with('^') {
                     if checks==0 && partial {continue;}
-                    let (rows,incomplete)=recover_phrase(Some(db),seg,&atoms[j].terms,&mut checks)?;
+                    let (rows,incomplete)=recover_phrase(Some(db),seg,&atoms[j].terms,&mut checks,&[])?;
                     partial|=incomplete;
                     df[j]+=rows.len() as u64;
                     if !rows.is_empty() {recovered.insert((i,j),rows);}
@@ -1410,7 +1544,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
             } else if let Slice::Hot(s,_,_)=seg {
                 partial|=!s.certifies_absent(key);
                 if draft && key.starts_with('^') && !negative[j] && checks>0 {
-                    let (rows,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks)?;
+                    let (rows,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,&[])?;
                     df[j]+=rows.len() as u64;
                     if !rows.is_empty() {recovered.insert((i,j),rows);}
                 }
@@ -1446,7 +1580,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
         let list=|j:usize| {
             let rows=if remember && selected.is_none() {warm[i*keys.len()+j]}
                      else {seg.list(selected.as_ref(),&keys[j])};
-            rows.or_else(||recovered.get(&(i,j)).map(Vec::as_slice)).unwrap_or_default()
+            recovered.get(&(i,j)).map(Vec::as_slice).or(rows).unwrap_or_default()
         };
         if unary {
             single(&mut out,s,seg,&keys[0],list(0),avg,idf[0]);
@@ -2074,6 +2208,98 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resident_frontier_matches_lexical_cut_boosts_and_ties_after_removal()->Result<()> {
+        // Put weak ranges first and interleave a tiny unprojected delta.
+        let mut segments=[seg(2100..4096)?,seg(50..850)?,seg(0..50)?,seg(850..2100)?];
+        for s in &mut segments {Arc::get_mut(s).unwrap().draft=true;}
+        for step in [2,7,67] {
+            let removed=(0..4096i64).step_by(step).map(|d|41+d*11).collect::<BTreeSet<_>>();
+            let masks=segments.iter().map(|s|s.mask_draft(&removed)).collect::<Vec<_>>();
+            let docs=masks.iter().map(|m|m.1).sum::<u64>();
+            let tokens=masks.iter().map(|m|m.2).sum::<u64>();
+            let avg=tokens as f64/docs as f64;
+            let views=segments.iter().zip(&masks).map(|(s,m)|Slice::Hot(s,&m.0,true)).collect::<Vec<_>>();
+            for term in ["a","b","c"] {
+                let mut all=Vec::new();
+                for (i,s) in segments.iter().enumerate() {
+                    for &(d,w) in s.index.columns.get(term).unwrap() {
+                        if !views[i].hidden(d) {
+                            all.push((i,d,w));
+                        }
+                    }
+                }
+                let idf=packed::inverse_frequency(docs,all.len() as u64);
+                let mut oracle=all.iter().map(|&(i,d,w)| {
+                    let score=idf*packed::saturation(w,norm(views[i].lens()[d as usize],avg));
+                    Point{score,doc:d,segment:i as u32,id:views[i].id(d)}
+                }).collect::<Vec<_>>();
+                oracle.sort_unstable_by(cmp);
+                oracle.truncate(WINDOW);
+                for point in &mut oracle {
+                    let d=&segments[point.segment as usize].index.docs[point.doc as usize];
+                    point.score*=Candidate{timestamp:d.timestamp,quality:d.quality,seo:d.seo,
+                        pagerank:d.pagerank,..Candidate::default()}.boost(0);
+                }
+                oracle.sort_unstable_by(cmp);
+                for wanted in [0,1,10,113,1099] {
+                    let (hits,count,partial)=best_first(&views,term,docs,avg,wanted,0)?;
+                    assert_eq!(count,all.len().min(WINDOW));
+                    assert!(!partial);
+                    assert_eq!(hits.len(),if wanted==0 {count} else {count.min(wanted)});
+                    for (a,b) in hits.iter().zip(&oracle) {
+                        assert_eq!((a.id,a.score),(b.id,b.score),"{step} {term} {wanted}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_phrase_repair_preserves_known_weights_and_ignores_gaps_and_retirements()->Result<()> {
+        let mut index=fixture(0..132);
+        index.columns.insert("north".into(),(0..132).map(|i|(i,5)).collect());
+        index.columns.insert("shore".into(),(0..132).map(|i|(i,5)).collect());
+        index.columns.insert("^north shore".into(),(0..128).map(|i|(i,25)).collect());
+        for d in &mut index.docs {d.display="north shore".into();}
+        index.docs[128].display="café north ".into();
+        index.docs[128].quotes=vec![("café ".len(),"north shore".into())];
+        extend_preview(&mut index.docs[128]);
+        assert_eq!(index.docs[128].display,"café north shore");
+        index.docs[129].display="north ".into();
+        index.docs[129].quotes=vec![(81,"shore".into())];
+        extend_preview(&mut index.docs[129]);
+        assert_eq!(index.docs[129].display,"north ");
+        index.docs[130].display="north ".into();
+        index.docs[130].quotes=vec![(0,"south shore".into())];
+        extend_preview(&mut index.docs[130]);
+        assert_eq!(index.docs[130].display,"north ");
+        let mut segment=Segment::new(index,(1..=132).collect())?;
+        segment.draft=true;
+        segment.uncertain.insert("^north shore".into());
+        let (mask,docs,tokens)=segment.mask_draft(&BTreeSet::from([132]));
+        let view=Slice::Hot(&segment,&mask,true);
+        let mut budget=3;
+        let known=segment.index.columns.get("^north shore").unwrap();
+        let (added,truncated)=recover_phrase(None,view,&["north".into(),"shore".into()],&mut budget,known)?;
+        assert_eq!(added,vec![(128,5)]);
+        assert!(!truncated);
+        assert_eq!(budget,0);
+        let mut repaired=known.to_vec();
+        repaired.extend(added);
+        assert!(segment.projection("^north shore",&repaired).is_none());
+        let q=Search{q:r#""north shore""#.into(),lexical:true,..Search::default()};
+        let plan=Plan::parse(&q)?;
+        let atoms=plan.atoms()?;
+        let (hits,count,partial)=rank_views(None,&[view],docs,tokens,&plan,&atoms,
+            &["^north shore".into()],0,0)?.unwrap();
+        assert_eq!(count,129);
+        assert!(partial && hits.iter().any(|p|p.id==129));
+        assert!(hits.iter().all(|p|p.id<=129));
         Ok(())
     }
 

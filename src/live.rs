@@ -187,6 +187,9 @@ fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()>
 }
 
 pub fn worker(dir:&Path)->Result<Value> {
+    if let Some(min)=std::env::var("SIFT_WORKER_MIN_FREE").ok().and_then(|v|v.parse().ok()){
+        crate::volume::configure(min,0,0);
+    }
     work_loop(dir,std::io::stdin().lock(),std::io::stdout().lock())?;
     Ok(Value::Null)
 }
@@ -238,6 +241,7 @@ impl Compiler {
         for (key,_) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("SIFT_") {cmd.env_remove(key);}
         }
+        cmd.env("SIFT_WORKER_MIN_FREE",crate::volume::floor().to_string());
         let child=cmd.arg("--dir").arg(dir)
             .arg("--ram-mib").arg((crate::memory::worker_mib()/workers() as u32).max(32).to_string())
             .arg("snapshot-worker")
@@ -692,6 +696,10 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
     let mut seconds=0.25;
     let mut retry=Duration::from_millis(100);
     while !stop.load(Relaxed) {
+        if crate::wear::emergency_active() || crate::volume::room(dir).unwrap_or(0)==0 {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
         let start=Instant::now();
         let result=pass(dir,timeout,&stop,audit,true,&mut pool).and_then(|report|{
             let done=report["rebuilt_buckets"].as_u64().unwrap_or(0);

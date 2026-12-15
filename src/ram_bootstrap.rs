@@ -106,25 +106,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
             tx.execute_batch("CREATE TABLE IF NOT EXISTS draft_rolling(
                 id INTEGER PRIMARY KEY CHECK(id=1))")?;
         }
-        for (ids, data, size, tag) in prepared {
-            let name: String = tx.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))", [], |r|r.get(0))?;
-            let path = root.join(&name);
-            let part = Part { file:format!("{name}/0000/atlas.sft"), ids, bytes:size, ..Part::default() };
-            fs::create_dir(&path)?;
-            File::create_new(path.join(".sift-stage"))?;
-            let folder = path.join("0000");
-            fs::create_dir(&folder)?;
-            {
-                let mut file = File::create_new(folder.join("atlas.sft"))?;
-                file.write_all(&data)?;
-                file.sync_all()?;
-            }
-            sync_dir(&folder)?;
-            sync_dir(&path)?;
-            validate_file(&root, &part.file, size, Some(&tag))?;
-            install(&tx, &part, &tag)?;
-        }
-        sync_dir(&root)?;
+        install_files(&tx, &root, prepared)?;
         draft_keys::insert(&tx, &ledger)?;
         tx.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('docs',?)", [sequence])?;
         tx.execute("UPDATE atlas_clock SET published=1,rev=rev+1,bytes=? WHERE id=1",
@@ -156,4 +138,206 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
                   "publication_peak_bytes":peak,"rebuilt_buckets":files,"compacted_buckets":0,
                   "worker_starts":0,"worker_reuses":0,"parallel_workers":1}});
     Ok(result)
+}
+
+type Prepared = Vec<(Vec<i64>,Vec<u8>,u64,String)>;
+
+fn install_files(tx: &Connection, root: &Path, prepared: Prepared) -> Result<()> {
+    for (ids, data, size, tag) in prepared {
+        let name: String = tx.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))", [], |r|r.get(0))?;
+        let path = root.join(&name);
+        let part = Part { file:format!("{name}/0000/atlas.sft"), ids, bytes:size, ..Part::default() };
+        fs::create_dir(&path)?;
+        File::create_new(path.join(".sift-stage"))?;
+        let folder = path.join("0000");
+        fs::create_dir(&folder)?;
+        {
+            let mut file = File::create_new(folder.join("atlas.sft"))?;
+            crate::volume::allocate(&file, size)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+        }
+        sync_dir(&folder)?;
+        sync_dir(&path)?;
+        validate_file(root, &part.file, size, Some(&tag))?;
+        install(tx, &part, &tag)?;
+    }
+    sync_dir(root)?;
+    Ok(())
+}
+
+/// A WET append window keeps compact token identifiers and compressed
+/// witnesses. It never clones the accumulated SQL ledger into memory, nor
+/// writes the temporary full bodies into the serving directory.
+#[derive(Default)]
+struct Window {
+    capture: crate::draft_words::Capture,
+    rows: Vec<(i64,String,[u8;32],i64)>,
+    signals: Vec<(f64,f64)>,
+    urls: std::collections::HashMap<String,[u8;32]>,
+    bodies: HashSet<[u8;32]>,
+    expanded: usize,
+}
+
+pub(crate) struct Windows<'a> {
+    store: &'a mut Store,
+    pages: usize,
+    allowance: usize,
+    window: Window,
+    published: u64,
+    indexed: u64,
+    blocked: u64,
+    duplicates: u64,
+    conflicts: u64,
+    peak: u64,
+    largest: usize,
+}
+
+impl<'a> Windows<'a> {
+    pub(crate) fn new(store: &'a mut Store, pages: usize) -> Result<Self> {
+        ensure!((1..=LIMIT).contains(&pages) && dynamic(&store.db)? && enabled(&store.db)?,
+                "--publish-pages requires a dynamic --balanced --snapshot-swap store");
+        ensure!(!store.db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
+                "publish pending edits with atlas refresh before appending WET windows");
+        Ok(Self {
+            store, pages, allowance: (crate::memory::atlas_bytes()/2).min(160 << 20),
+            window: Window::default(), published: 0, indexed: 0, blocked: 0,
+            duplicates: 0, conflicts: 0, peak: 0, largest: 0,
+        })
+    }
+
+    pub(crate) fn push(&mut self, batch: Vec<store::Document>) -> Result<()> {
+        for mut d in batch {
+            // Sink::push has already canonicalized the URL and assigned a
+            // title and capture time. Match the regular writer's metadata.
+            d.title = store::clean(&d.title, 1024);
+            if d.title.is_empty() { d.title = store::clean(&d.text, 120); }
+            d.lang = store::clean(&d.lang, 24).to_lowercase();
+            d.tier = "full".into();
+            let expanded = d.text.len() + d.title.len() + d.url.len() + d.lang.len() + 256;
+            if self.window.expanded + expanded > self.allowance { self.flush()?; }
+            ensure!(expanded <= self.allowance, "page exceeds publication window");
+            let db = &self.store.db;
+            if store::archive_excluded(db, &d.url)? {
+                self.blocked += 1;
+                continue;
+            }
+            let digest = crate::draft_words::digest(&d.text);
+            if let Some(old) = self.window.urls.get(&d.url) {
+                if old != &digest { self.conflicts += 1; } else { self.duplicates += 1; }
+                continue;
+            }
+            let body = draft_keys::digest(db, &digest)?;
+            if let Some((id,_)) = draft_keys::url(db, &d.url)? {
+                if body != Some(id) { self.conflicts += 1; } else { self.duplicates += 1; }
+                continue;
+            }
+            if body.is_some() || !self.window.bodies.insert(digest) {
+                self.duplicates += 1;
+                continue;
+            }
+            let seo = crate::ranking::on_page(&d, &url::Url::parse(&d.url)?).1;
+            self.window.urls.insert(d.url.clone(), digest);
+            self.window.rows.push((0, d.url.clone(), digest, d.timestamp));
+            self.window.signals.push((seo, 0.0));
+            self.window.capture.push(d, digest)?;
+            self.window.expanded += expanded;
+            if self.window.rows.len() == self.pages { self.flush()?; }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.window.rows.is_empty() { return Ok(()); }
+        let Window {capture, mut rows, signals, ..} = std::mem::take(&mut self.window);
+        let digests = rows.iter().map(|r| r.2).collect::<Vec<_>>();
+        let output = atlas16::encode_shards(capture, &digests, &signals)?;
+        let bytes = output.iter().try_fold(0u64, |sum,(_,data)| {
+            sum.checked_add(data.len() as u64).context("oversized publication")
+        })?;
+        let root = self.store.dir.join(ROOT);
+        fs::create_dir_all(&root)?;
+        ensure!(root.symlink_metadata()?.is_dir(), "invalid Atlas directory");
+        let _guard = lock(&root.join("publish.lock"))?;
+        sync_dir(&self.store.dir)?;
+        cleanup(&self.store.db, &root)?;
+
+        // Allocate IDs only now, under the real writer lock. Recheck URL
+        // restrictions against the committed store. draft_keys::insert
+        // rejects a URL or digest concurrently added by another process.
+        let tx = self.store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(!tx.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])? && reserved(&tx)? == 0,
+            "pending work, run atlas refresh and replay this input");
+        bootstrap_room(&tx, &self.store.dir, self.store.budget, bytes)?;
+        let active = atlas_feed::published_bytes(&tx)?;
+        let total = active.checked_add(bytes).context("snapshot size overflow")?;
+        let mut sequence: i64 = tx.query_row(
+            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='docs'),0)", [], |r| r.get(0))?;
+        ensure!(sequence > 0 || (sequence == 0 && active == 0), "invalid last document ID");
+        for row in &mut rows {
+            ensure!(!store::archive_excluded(&tx, &row.1)?, "withdrawal during WET append, replay input");
+            sequence = sequence.checked_add(1).context("document ID overflow")?;
+            row.0 = sequence;
+        }
+        let mut prepared = Vec::with_capacity(output.len());
+        let mut first = 0;
+        for (count,data) in output {
+            ensure!(count > 0 && count <= rows.len()-first && !data.is_empty(),
+                    "invalid WET append shard");
+            let ids = rows[first..first+count].iter().map(|r|r.0).collect();
+            let tag = blake3::hash(&data).to_hex().to_string();
+            let size = data.len() as u64;
+            prepared.push((ids, data, size, tag));
+            first += count;
+        }
+        ensure!(first == rows.len(), "incomplete WET publication coverage");
+        let written = (|| -> Result<u64> {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS draft_rolling(id INTEGER PRIMARY KEY CHECK(id=1))")?;
+            draft_keys::insert(&tx, &rows)?;
+            if tx.execute("UPDATE sqlite_sequence SET seq=? WHERE name='docs'", [sequence])? == 0 {
+                tx.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('docs',?)", [sequence])?;
+            }
+            install_files(&tx, &root, prepared)?;
+            tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1,bytes=? WHERE id=1",
+                       [i64::try_from(total)?])?;
+            tx.execute("UPDATE sift_mutation SET corpus=random(),visible=random() WHERE id=1", [])?;
+            let sql = store::file_bytes(&self.store.dir)?;
+            commit_room(&tx, &self.store.dir, 0)?;
+            tx.commit()?;
+            Ok(sql)
+        })();
+        let before = match written {
+            Ok(sql) => sql,
+            Err(e) => {
+                let _ = cleanup(&self.store.db, &root);
+                return Err(e);
+            }
+        };
+        let committed = store::file_bytes(&self.store.dir)?;
+        let _ = self.store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
+        let peak = total + before.max(committed).max(store::file_bytes(&self.store.dir)?);
+        self.peak = self.peak.max(peak);
+        self.published += 1;
+        self.indexed += rows.len() as u64;
+        self.largest = self.largest.max(rows.len());
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, mut result: Value) -> Result<Value> {
+        self.flush()?;
+        ensure!(result["submitted"] == self.indexed + self.blocked + self.duplicates + self.conflicts,
+                "incomplete WET accounting");
+        result["indexed"] = json!(self.indexed);
+        result["blocked"] = json!(self.blocked);
+        result["duplicate"] = json!(self.duplicates);
+        result["skipped_conflicting_urls"] = json!(self.conflicts);
+        if self.conflicts > 0 && result["stop"] == "complete" {
+            result["stop"] = json!("conflicting URLs skipped, use regular import for replacements");
+        }
+        result["append_only"] = json!(true);
+        result["publications"] = json!(self.published);
+        result["largest_window"] = json!(self.largest);
+        result["publication_peak_bytes"] = json!(self.peak);
+        Ok(result)
+    }
 }

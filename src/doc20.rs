@@ -1,14 +1,22 @@
 //! Corpus-level dictionary and lossless document planes for rolling Atlas.
-//! Files can be copied, opened and retired independently. A compressed copy
-//! of the common dictionary travels with each file and counts in its size.
+//! Files can be copied, opened and retired independently. Older 0.20a
+//! frames carry a compressed dictionary. The 0.21a encoder instead charges
+//! a local copy of any useful quote vocabulary against each winning frame.
 use super::*;
+
+#[path = "doc21.rs"]
+mod doc21;
+
+pub(super) fn best(docs:&[Doc], order:&[usize], dict:&[u8]) -> Result<Vec<u8>> {
+    doc21::best(docs,order,dict)
+}
 
 const TAG: &[u8] = b"S20D";
 const DICT: usize = 8192;
 
-// Build once, across the global posting lists. No private literal from one
-// page is sampled into another range. More frequent strings go nearer the
-// end, where Zstandard can address them with smaller backward distances.
+// Seed the quotation dictionary from the global posting lists. No private
+// literal from one page is sampled into another range. Keep the 0.20a
+// ordering and byte ceiling for reproducibility.
 pub(super) fn dictionary(keys:&Columns,n:usize)->Vec<u8> {
     if n<1024 {return Vec::new();}
     let mut ranked=keys.iter()
@@ -86,7 +94,9 @@ pub(super) fn inflate(bytes:&[u8],n:usize)->Result<Vec<u8>> {
     Ok(zstd::bulk::Decompressor::with_dictionary(&dict)?.decompress(input.0,n)?)
 }
 
-pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
+// Fixture writer for reading the dictionary frames emitted by 0.20a.
+#[cfg(test)]
+fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
     let mut raw=Vec::new();
     put(&mut raw,docs.len()+2);
     for &i in order {put(&mut raw,i);}
@@ -150,6 +160,10 @@ pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
 }
 
 pub(super) fn unpack(mut r:Input<'_>,n:usize,separated:bool)->Result<Vec<Doc>> {
+    if !separated && Input(r.0).num(n)? == n {
+        r.num(n)?;
+        return doc21::decode(r,n);
+    }
     let mut docs=(0..n).map(|_|Doc::default()).collect::<Vec<_>>();
     let mut order=Vec::with_capacity(n);
     let mut seen=vec![false;n];

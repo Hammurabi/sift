@@ -7,6 +7,19 @@ use super::*;
 const DIRECT: u8 = 0;
 const PATCH: u8 = 1;
 const PHRASE: u8 = 2;
+// In 0.21 the spelling of an adjacent pair may refer to two exact ordinary
+// keys. The first coordinate is monotone in lexical order, so its deltas
+// tend to be zero. The posting mode remains independent of the key mode.
+const PAIR_REF: u8 = 4;
+
+fn pair_ref(words:&[&str], key:&str, previous:usize)->Option<(usize,usize)> {
+    let (a,b)=key.strip_prefix('^')?.split_once(' ')?;
+    if a.is_empty() || b.is_empty() || b.contains(' ') || a.starts_with(':') || b.starts_with(':') {
+        return None;
+    }
+    let first=words.binary_search(&a).ok()?;
+    Some((first.checked_sub(previous)?,words.binary_search(&b).ok()?))
+}
 
 #[derive(Default)]
 struct Bits {
@@ -250,6 +263,9 @@ pub(super) fn pack(
     let mut work=MAX_ROWS;
     let mut adds=Rows::new();
     let mut changes=Rows::new();
+    let words=columns.keys().filter(|k|!k.starts_with('^')).map(String::as_str).collect::<Vec<_>>();
+    let mut previous=0;
+    let mut references=0usize;
     // Two stable passes over the dictionary avoid an extra key sort.
     for (name,original) in columns.iter().filter(|(k,_)|!k.starts_with('^'))
         .chain(columns.iter().filter(|(k,_)|k.starts_with('^'))) {
@@ -262,9 +278,18 @@ pub(super) fn pack(
         rows.clone_from(original);
         transport(&mut rows,inverse);
         let same=key.bytes().zip(last.bytes()).take_while(|(a,b)|a==b).count();
-        put(&mut streams[0],same);
-        put(&mut streams[1],key.len()-same);
-        streams[2].extend_from_slice(&key.as_bytes()[same..]);
+        let mut key_mode=0;
+        if let Some((step,second))=pair_ref(&words,key,previous).filter(|_|key.len()-same>=4) {
+            key_mode=PAIR_REF;
+            references+=1;
+            put(&mut streams[0],step);
+            put(&mut streams[1],second);
+            previous+=step;
+        } else {
+            put(&mut streams[0],same);
+            put(&mut streams[1],key.len()-same);
+            streams[2].extend_from_slice(&key.as_bytes()[same..]);
+        }
         last=key;
         let mut mode=DIRECT;
         let mut universe=n;
@@ -298,7 +323,7 @@ pub(super) fn pack(
         }
         let stored=if mode==DIRECT {&rows} else {&adds};
         *modes.entry(mode).or_default()+=1;
-        streams[3].push(mode);
+        streams[3].push(mode | key_mode);
         put(&mut streams[4],stored.len());
         ids.list(stored,0,universe as u32);
         let lane=if mode==PHRASE {2} else {0};
@@ -321,7 +346,7 @@ pub(super) fn pack(
         blob(&mut raw,&data);
     }
     let bytes=frame(&raw,level.min(8))?;
-    Ok((bytes,json!({"codec":"residual20","modes":modes,"postings":total,
+    Ok((bytes,json!({"codec":"residual20","modes":modes,"postings":total,"pair_refs":references,
         "id_bytes":id_bytes,"weight_bytes":raw.len()-at,"raw_bytes":raw.len()})))
 }
 
@@ -351,13 +376,29 @@ pub(super) fn unpack(mut input:Input<'_>,docs:&[Doc])->Result<Columns> {
     let mut deltas=Weights::open(&mut input)?;
     let mut phrases=Weights::open(&mut input)?;
     input.done()?;
-    let mut keys=Vec::with_capacity(count);
+    let mut keys=Vec::<String>::with_capacity(count);
     let mut predictor=HashMap::new();
     let mut buf=Vec::new();
     let mut key_bytes=0;
-    for &mode in modes {
-        buf.truncate(prefixes.num(buf.len())?);
-        buf.extend_from_slice(suffixes.take(lengths.num(512-buf.len())?)?);
+    let mut previous=0usize;
+    for &tag in modes {
+        let mode=tag & !PAIR_REF;
+        if tag & PAIR_REF != 0 {
+            ensure!(mode==DIRECT || mode==PHRASE,"invalid adjacency mode");
+            previous+=prefixes.num(count)?;
+            let a=keys.get(previous).context("invalid first adjacency reference")?;
+            let b=keys.get(lengths.num(count)?).context("invalid second adjacency reference")?;
+            ensure!(a.len()+b.len()+2<=512 && [a,b].iter().all(|word|
+                !word.starts_with([':', '^']) && !word.contains(' ')), "invalid adjacency words");
+            buf.clear();
+            buf.push(b'^');
+            buf.extend_from_slice(a.as_bytes());
+            buf.push(b' ');
+            buf.extend_from_slice(b.as_bytes());
+        } else {
+            buf.truncate(prefixes.num(buf.len())?);
+            buf.extend_from_slice(suffixes.take(lengths.num(512-buf.len())?)?);
+        }
         key_bytes+=buf.len();
         ensure!(!buf.is_empty() && key_bytes<=MAX_RAW,"invalid residual key");
         let key=std::str::from_utf8(&buf)?;
@@ -382,7 +423,7 @@ pub(super) fn unpack(mut input:Input<'_>,docs:&[Doc])->Result<Columns> {
     let n=docs.len();
     for (key,&mode) in keys.into_iter().zip(modes) {
         let k=sizes.num(n)?;
-        let rows=match mode {
+        let rows=match mode & !PAIR_REF {
             PATCH=>{
                 let base=predictor.remove(&key).context("missing residual prediction")?;
                 let count=changes.num(base.len())?;
@@ -460,6 +501,36 @@ mod tests {
         let mut raw=vec![0,0,1];
         for s in [&[0u8][..],&[4],&[2],b"echo",&[3],&[0]] {blob(&mut raw,s);}
         assert_eq!(unpack_columns(&raw,&docs)?["echo"],[(0,5)]);
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_names_share_ordinals_without_requiring_shared_postings()->Result<()> {
+        let docs=(0..4).map(|_|Doc {len:10,..Doc::default()}).collect::<Vec<_>>();
+        let mut columns=Columns::new();
+        columns.insert("alpha".to_owned(),vec![(0,5),(1,5)]);
+        columns.insert("beta".to_owned(),vec![(0,5),(3,5)]);
+        columns.insert("forêt".to_owned(),vec![(3,25)]);
+        // A projected merge can leave a true adjacency outside the
+        // available unigram lists. Its name is still safe to reference.
+        columns.insert("^alpha beta".to_owned(),vec![(0,5),(2,25)]);
+        columns.insert("^alpha beta forêt".to_owned(),vec![(0,5)]);
+        columns.insert("^alpha forêt".to_owned(),vec![(1,25)]);
+        columns.insert("^beta forêt".to_owned(),vec![(3,5)]);
+        columns.insert("^forêt forêt".to_owned(),vec![(3,25)]);
+        let (encoded,stats)=pack(&columns,&[0,1,2,3],HashMap::new(),1)?;
+        assert_eq!(stats["pair_refs"],4);
+        let raw=Input(&encoded).frame()?;
+        assert_eq!(unpack_columns(&raw,&docs)?,columns);
+        // An ordinary entry cannot resolve a forward pair reference.
+        let mut input=Input(&raw[3..]);
+        let count=input.num(MAX_KEYS)?;
+        for _ in 0..3 {input.blob(MAX_RAW)?;}
+        let mode=input.blob(count)?;
+        let offset=mode.as_ptr() as usize-raw.as_ptr() as usize;
+        let mut bad=raw;
+        bad[offset]=PAIR_REF;
+        assert!(unpack_columns(&bad,&docs).is_err());
         Ok(())
     }
 

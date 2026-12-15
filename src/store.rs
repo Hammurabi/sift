@@ -210,7 +210,7 @@ pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?))
+    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?).saturating_add(crate::volume::reserve_bytes(dir)?))
 }
 
 pub(crate) fn occupied(db: &Connection, dir: &Path) -> Result<u64> {
@@ -582,6 +582,7 @@ impl Store {
             "database_limit_bytes":limit,
             "database_used_bytes":live, "blocked":blocked,
             "queue":queue, "evictions":evictions,
+            "volume":crate::volume::report(&self.dir),
             "runtime":crate::runtime::status(&self.db)?
         }))
     }
@@ -613,6 +614,8 @@ impl Store {
     /// Physical pressure includes WAL held open by readers. The admission
     /// threshold inside the main file is deliberately a separate decision.
     pub fn pressured(&self) -> Result<bool> {
+        if !crate::draft19::memory_stage(&self.db)? && (crate::volume::room(&self.dir)?==0 ||
+                crate::volume::wal_high(&self.dir)?) {return Ok(true);}
         if crate::draft19::enabled(&self.db)? {
             let room=crate::draft19::writer_pool(&self.db,&self.dir,self.budget)?;
             return Ok(!crate::draft19::memory_stage(&self.db)? && file_bytes(&self.dir)? >= room);
@@ -624,6 +627,7 @@ impl Store {
     /// recheck pressure: a busy reader may have prevented WAL truncation.
     /// Returns physical bytes reclaimed, capped by the platform's usize.
     pub fn relieve_pressure(&mut self) -> Result<usize> {
+        if crate::volume::room(&self.dir)?==0 {return Ok(0);}
         let before = occupied(&self.db, &self.dir)?;
         if self.pressured()? {
             self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
@@ -928,6 +932,10 @@ impl Store {
         }
         Ok(())
     }
+}
+
+pub(crate) fn archive_excluded(db:&Connection,url:&str)->Result<bool> {
+    Ok(blocked(db,url)? || withdrawal(db,url,Marker::Check)?)
 }
 
 fn blocked(db: &Connection, url: &str) -> Result<bool> {

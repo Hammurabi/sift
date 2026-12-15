@@ -364,9 +364,9 @@ fn encode_with(docs: Vec<Doc>, mut columns: Columns, complete: bool,dict:&[u8]) 
     ensure!(order.len()==docs.len() && order.iter().all(|&i| i<docs.len()),
             "invalid draft placement");
     // Physical placement and the posting permutation solve different
-    // problems. Use one entropy pass per frame for continuous publication.
+    // problems. Small deltas skip the large-run document competition.
     let large=docs.len()>=512;
-    let pages=if large {doc20::pack(&docs,&order,dict)?}
+    let pages=if large {doc20::best(&docs,&order,dict)?}
               else {doc_frame_at(&docs,&order,5,false)?};
     let (scores,_)=pack_ordered(&docs,&columns,if large {15} else {5},large)?;
     let mut file = MAGIC.to_vec();
