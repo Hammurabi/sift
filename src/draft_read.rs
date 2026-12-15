@@ -1,0 +1,129 @@
+//! Pin one immutable Atlas publication. Loading runs before the live reader
+//! swaps its Arc, so queries keep their previous score columns during a build.
+//! A writer can invalidate a page before the next snapshot. Re-read only the
+//! tombstones on that path and recompute the global document and token counts.
+use crate::{atlas16::{self,Segment}, draft19, live, query::Search, store::Store};
+use anyhow::{ensure,Result};
+use rusqlite::Connection;
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::path::{Component,Path};
+use std::sync::{Arc,RwLock};
+
+#[derive(Clone,Default)]
+struct Visibility {
+    masks: Vec<Vec<u8>>,
+    documents:u64,
+    tokens:u64,
+    invalidated:i64,
+}
+
+impl Visibility {
+    fn read(db:&Connection,segments:&[Arc<Segment>],invalidated:i64)->Result<Self> {
+        let retired=db.prepare_cached("SELECT id FROM draft_dead ORDER BY id")?
+            .query_map([],|r|r.get::<_,i64>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        let mut current=Self{invalidated,..Self::default()};
+        for segment in segments {
+            let (mask,docs,tokens)=segment.mask_draft(&retired);
+            current.masks.push(mask);
+            current.documents+=docs;
+            current.tokens+=tokens;
+        }
+        Ok(current)
+    }
+}
+
+#[derive(Clone,Default)]
+pub(crate) struct View {
+    generation:i64,
+    names:Vec<String>,
+    segments:Vec<Arc<Segment>>,
+    visible:Arc<RwLock<Arc<Visibility>>>,
+    bytes:usize,
+}
+
+impl View {
+    pub(crate) fn load(s:&Store,previous:&Self)->Result<Self> {
+        let db=&s.db;
+        let _guard=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+        let (generation,invalidated):(i64,i64)=db.query_row(
+            "SELECT published,invalidated FROM atlas_clock WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let base=s.dir.join(live::ROOT);
+        let mut next=Self{generation,..Self::default()};
+        let mut prior=previous.names.iter().map(String::as_str)
+            .zip(previous.segments.iter()).collect::<BTreeMap<_,_>>();
+        let mut files=draft19::files(db)?;
+        files.sort_unstable_by_key(|(_,ids)|ids.first().copied());
+        // A merge can straddle IDs in an untouched file. Compare actual
+        // IDs only for overlapping ranges, with no global ID set in RAM.
+        let mut ranges:Vec<usize>=Vec::new();
+        for (name,ids) in files {
+            ensure!(!ids.is_empty(),"empty published draft");
+            ranges.retain(|&i| *next.segments[i].draft_ids().last().unwrap()>=ids[0]);
+            for &i in &ranges {
+                let prev=next.segments[i].draft_ids();
+                let (small,large)=if prev.len()<ids.len() {(prev,ids.as_slice())} else {(ids.as_slice(),prev)};
+                ensure!(!small.iter().any(|id|large.binary_search(id).is_ok()),"duplicate published draft ID");
+            }
+            ranges.push(next.segments.len());
+            let path=Path::new(&name);
+            ensure!(path.components().all(|c|matches!(c,Component::Normal(_))),
+                "invalid published draft path");
+            let segment=if let Some(existing)=prior.remove(name.as_str()) {
+                ensure!(existing.draft_ids()==ids.as_slice(),"immutable Atlas IDs changed");
+                existing.clone()
+            } else {
+                let file=base.join(path);
+                ensure!(file.symlink_metadata()?.is_file(),"invalid published Atlas file");
+                Arc::new(Segment::open_draft(&file,ids)?)
+            };
+            next.bytes+=segment.memory_bytes()+name.capacity()+128;
+            next.segments.push(segment);
+            next.names.push(name);
+        }
+        let visible=Visibility::read(db,&next.segments,invalidated)?;
+        next.visible=Arc::new(RwLock::new(Arc::new(visible)));
+        Ok(next)
+    }
+
+    pub(crate) fn generation(&self)->i64 {self.generation}
+
+    pub(crate) fn search(&self,db:&Connection,q:&Search)->Result<Value> {
+        let clock=|| -> Result<i64> {
+            Ok(db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?
+                .query_row([],|r|r.get(0))?)
+        };
+        let score=|visible:&Visibility| atlas16::search_draft(&self.segments,&visible.masks,
+            visible.documents,visible.tokens,q);
+        // Keep the steady-state query free of SQLite body reads. A withdrawal
+        // concurrent with ranking forces a fresh, transaction-pinned rerank.
+        let cached=self.visible.read().unwrap().clone();
+        if cached.invalidated==clock()? {
+            let page=score(&cached)?;
+            if cached.invalidated==clock()? {return Ok(page);}
+        }
+        let _guard=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+        let epoch=clock()?;
+        let latest=self.visible.read().unwrap().clone();
+        if latest.invalidated==epoch {return score(&latest);}
+        let visible=Arc::new(Visibility::read(db,&self.segments,epoch)?);
+        // Refresh each invalidation once. Readers holding an older SQLite
+        // snapshot can score it but must not roll the shared cache back.
+        if _guard.is_some() {
+            let mut active=self.visible.write().unwrap();
+            if active.invalidated<epoch {*active=visible.clone();}
+        }
+        score(&visible)
+    }
+
+    pub(crate) fn status(&self)->Value {
+        let limit=crate::memory::atlas_bytes();
+        let visible=self.visible.read().unwrap();
+        let bytes=self.bytes+visible.masks.iter().map(Vec::capacity).sum::<usize>();
+        json!({"publication":self.generation,"documents":visible.documents,
+            "tokens":visible.tokens,"segments":self.segments.len(),"disk":false,
+            "routing_groups":self.segments.len(),"resident_bytes_estimate":bytes,
+            "limit_bytes":limit,"over_limit":bytes>limit})
+    }
+}

@@ -142,13 +142,71 @@ pub struct Segment {
     tokens: u64,
     projected: BTreeMap<String, Projection>,
     gaps: Vec<u8>,
+    draft: bool,
+    exact_words: bool,
+    mixed: bool,
+    uncertain: BTreeSet<String>,
     memory: usize,
+}
+
+pub(crate) fn draft_identity(path:&Path, ids:&[i64]) -> Result<Vec<(i64,String,[u8;32],i64)>> {
+    let atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
+    ensure!(atlas.profile==Profile::Balanced && ids.len()==atlas.docs.len()
+        && ids.first().is_some_and(|&n|n>0) && ids.windows(2).all(|p|p[0]<p[1]),
+        "invalid draft identity map");
+    Ok(ids.iter().copied().zip(atlas.docs).map(|(id,d)|
+        (id,d.url,d.digest,d.timestamp)).collect())
 }
 
 impl Segment {
     pub fn open(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let index = Atlas::load(&read_file(path, MAX_FILE)?)?;
         Self::new(index, ids)
+    }
+
+    // Field weights are exact functions of the stored title and URL. Avoid
+    // a duplicate on-disk index and build these columns once on activation.
+    pub(crate) fn open_draft(path:&Path, ids:Vec<i64>) -> Result<Self> {
+        let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
+        let exact_words=atlas.columns.contains_key(":@complete");
+        let mixed=atlas.columns.contains_key(":@partial");
+        let uncertain=atlas.columns.keys().filter_map(|k|
+            k.strip_prefix(":@uncertain:").map(str::to_owned)).collect::<BTreeSet<_>>();
+        atlas.columns.retain(|name,_| !name.starts_with(':'));
+        for (i,d) in atlas.docs.iter().enumerate() {
+            for (field,text,weight) in [(1,&d.title,25u32),(2,&d.url,2)] {
+                for word in crate::tokenize::stream_words(text)? {
+                    let list=atlas.columns.entry(format!(":{field}{word}")).or_default();
+                    if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
+                        *w+=weight;
+                    } else {list.push((i as u32,weight));}
+                }
+            }
+        }
+        let mut segment=Self::new(atlas,ids)?;
+        segment.draft=true;
+        segment.exact_words=exact_words;
+        segment.mixed=mixed;
+        segment.memory+=uncertain.iter().map(|k|k.capacity()+80).sum::<usize>();
+        segment.uncertain=uncertain;
+        Ok(segment)
+    }
+
+    pub(crate) fn draft_ids(&self)->&[i64] {&self.ids}
+
+    pub(crate) fn mask_draft(&self, retired:&BTreeSet<i64>)->(Vec<u8>,u64,u64) {
+        let mut bits=Vec::new();
+        let mut n=self.ids.len() as u64;
+        let mut tokens=self.tokens;
+        for id in retired.range(self.ids[0]..=self.ids[self.ids.len()-1]) {
+            if let Ok(i)=self.ids.binary_search(id) {
+                if bits.is_empty() {bits.resize(self.ids.len().div_ceil(8),0);}
+                bits[i/8]|=1<<(i%8);
+                n-=1;
+                tokens-=u64::from(self.index.lens[i]);
+            }
+        }
+        (bits,n,tokens)
     }
 
     fn new(index:Atlas, ids:Vec<i64>) -> Result<Self> {
@@ -178,7 +236,8 @@ impl Segment {
         memory += columns.keys.capacity() + 4*columns.prefix.capacity()
             + 8*(columns.rows.capacity()+columns.bounds.capacity());
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
-        Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new() })
+        Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
+            draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new() })
     }
 
     pub(crate) fn with_gaps(mut self, data:&str) -> Result<Self> {
@@ -196,6 +255,9 @@ impl Segment {
     }
 
     fn certifies_absent(&self,key:&str)->bool {
+        if self.draft {
+            return key.starts_with(':') || (self.exact_words && key.len()<=128 && !key.starts_with('^'));
+        }
         !self.gaps.is_empty() && (1..=128).contains(&key.len())
             && key.chars().all(char::is_alphabetic)
             && key.len()<usize::from(self.gaps[compile15::gap_cell(key)])
@@ -835,6 +897,19 @@ fn recover_phrase(db:&Connection,seg:Slice<'_>,terms:&[String],budget:&mut usize
     Ok((rows,false))
 }
 
+// Any operand in the removed branch can change whether a document is
+// excluded, including inside nested Boolean expressions.
+fn exclusions(expr:&Expr, removed:bool, out:&mut [bool]) {
+    match expr {
+        Expr::Atom(i)=>out[*i]|=removed,
+        Expr::And(v) | Expr::Or(v)=>for part in v {exclusions(part,removed,out);},
+        Expr::Not(x,y)=>{
+            exclusions(x,removed,out);
+            exclusions(y,true,out);
+        }
+    }
+}
+
 // Document frequency must include all live postings across immutable runs,
 // including negative branches. Keep a bounded cache of selected columns.
 // Wider queries make a second pass over only their matching disk blocks.
@@ -849,6 +924,10 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
         Some(db)=>crate::seal19::any(db)?, None=>false
     };
     let mut partial=false;
+    let draft=matches!(segments.first(),Some(Slice::Hot(h,_,_)) if h.draft);
+    let mut negative=vec![false;keys.len()];
+    let mut skip=vec![false;segments.len()];
+    if draft && plan.has_exclusions {exclusions(expr,false,&mut negative);}
     let mut cache=BTreeMap::<usize,Columns>::new();
     // Independent of the disk-block cache so eviction never loses a
     // verified column or charges the same read again in the scoring pass.
@@ -874,6 +953,18 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 }
                 _=>seg.list(selected.as_ref(),key),
             };
+            if draft {
+                if let Slice::Hot(h,_,_)=seg {
+                    if (rows.is_none() && !h.certifies_absent(key)) ||
+                        (h.mixed && !key.starts_with(':')) || h.uncertain.contains(key) ||
+                        (key.starts_with('^') && h.uncertain.contains("^")) {
+                        // Do not turn an omitted exclusion into a match.
+                        // Other immutable runs may still prove the query.
+                        skip[i]|=negative[j];
+                        partial=true;
+                    }
+                }
+            }
             if let Some(rows)=rows {
                 df[j]+=seg.count(rows) as u64;
             } else if let Some(db)=db {
@@ -899,7 +990,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     }
     // A missing operand is not a certificate of absence. A gap on NOT
     // must not allow a document to qualify through an omitted exclusion.
-    if df.contains(&0) || (partial && plan.has_exclusions) {return Ok(None);}
+    if !draft && (df.contains(&0) || (partial && plan.has_exclusions)) {return Ok(None);}
     ensure!(df.iter().all(|&count|count<=docs),"overlapping live Atlas postings");
     let avg=tokens as f64/docs as f64;
     let idf=df.into_iter().map(|d|packed::inverse_frequency(docs,d)).collect::<Vec<_>>();
@@ -907,6 +998,7 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     let unary=matches!(expr,Expr::Atom(0)) && keys.len()==1;
     let binary=pair(expr).filter(|_|keys.len()==2);
     for (i,&seg) in segments.iter().enumerate() {
+        if skip[i] {continue;}
         let s=i as u32;
         let selected=match seg {
             Slice::Hot(_,_,_)=>None,
@@ -970,6 +1062,26 @@ fn rank(segments:&[Arc<Segment>], plan:&Plan, atoms:&[Atom], keys:&[String],
 pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Value>> {
     let (slices,docs,tokens)=legacy(segments)?;
     search_views(None,&slices,docs,tokens,q)
+}
+
+pub(crate) fn search_draft(segments:&[Arc<Segment>],masks:&[Vec<u8>],
+    docs:u64,tokens:u64,q:&Search)->Result<Value> {
+    ensure!(masks.len()==segments.len(),"invalid draft mask count");
+    let views=segments.iter().zip(masks).map(|(seg,mask)|
+        Slice::Hot(seg,mask,true)).collect::<Vec<_>>();
+    if let Some(page)=search_views(None,&views,docs,tokens,q)? {return Ok(page);}
+    // Never submit an unsupported query to the unpublished mutable tail.
+    // That would hide the committed documents and mix two generations.
+    let limit=if q.limit==0 {10} else {q.limit};
+    ensure!(limit<=MAX_LIMIT && q.offset<=MAX_OFFSET,"limit <= 100 and offset <= 1000");
+    let _=Plan::parse(q)?;
+    let warnings:&[&str]=if docs==0 {&[]} else {&["This query requires information absent from the published snapshot."]};
+    Ok(json!({
+        "engine":"atlas-balanced", "partial":docs>0, "query":q.q,
+        "results":[], "limit":limit, "offset":q.offset, "candidates":0,
+        "has_more":false, "window_limited":false, "semantic":false,
+        "reranked":false, "explore":false, "warnings":warnings, "elapsed_ms":0.0
+    }))
 }
 
 /// Route on the union of all operands. An AND branch that contains only
@@ -1346,6 +1458,33 @@ mod tests {
         assert_eq!(read(s,2,1)?,3);
         assert_eq!(read(s,1,1)?,1);
         assert_eq!(read(s,1,0)?,4);
+        Ok(())
+    }
+
+    #[test]
+    fn draft_exclusions_use_only_proven_runs_and_ignore_retired_ids() -> Result<()> {
+        let mut segments=[seg(0..1)?,seg(1..10)?];
+        for s in &mut segments {Arc::get_mut(s).unwrap().draft=true;}
+        let q=Search { q:"a -b".into(), lexical:true, ..Search::default() };
+        let mut masks=[Vec::new(),Vec::new()];
+        let total=segments.iter().map(|s|s.tokens).sum();
+        let result=search_draft(&segments,&masks,10,total,&q)?;
+        assert_eq!(result["partial"],true);
+        assert_eq!(result["candidates"],3);
+        Arc::get_mut(&mut segments[0]).unwrap().exact_words=true;
+        let result=search_draft(&segments,&masks,10,total,&q)?;
+        assert_eq!(result["partial"],false);
+        assert_eq!(result["candidates"],4);
+        let (mask,docs,tokens)=segments[1].mask_draft(&BTreeSet::from([41+11*3]));
+        masks[1]=mask;
+        let result=search_draft(&segments,&masks,docs+1,tokens+segments[0].tokens,&q)?;
+        assert_eq!(result["candidates"],3);
+        assert!(result["results"].as_array().unwrap().iter().all(|hit|hit["id"]!=74));
+        Arc::get_mut(&mut segments[1]).unwrap().uncertain.insert("b".into());
+        let result=search_draft(&segments,&masks,docs+1,tokens+segments[0].tokens,&q)?;
+        assert_eq!(result["partial"],true);
+        assert_eq!(result["candidates"],1);
+        assert_eq!(result["results"][0]["id"],41);
         Ok(())
     }
 

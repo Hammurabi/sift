@@ -18,6 +18,11 @@ use std::time::Instant;
 mod rank;
 pub use rank::{Segment,search_segments};
 pub(crate) use rank::{Run,search_runs,routing_keys};
+pub(crate) use rank::{draft_identity,search_draft};
+
+#[path = "draft_codec.rs"]
+mod draft_codec;
+pub(crate) use draft_codec::{encode_draft,merge_drafts};
 
 type Rows = Vec<(u32,u32)>;
 type Columns = BTreeMap<String,Rows>;
@@ -337,11 +342,11 @@ impl<'a> Input<'a> {
     fn done(self)->Result<()> {ensure!(self.0.is_empty(),"trailing atlas bytes");Ok(())}
 }
 
-fn frame(data:&[u8])->Result<Vec<u8>> {
+fn frame(data:&[u8],level:i32)->Result<Vec<u8>> {
     ensure!(data.len()<=MAX_RAW,"split large atlas frame");
     let mut out=Vec::new();
     put(&mut out,data.len());
-    blob(&mut out,&zstd::bulk::compress(data,9)?);
+    blob(&mut out,&zstd::bulk::compress(data,level)?);
     Ok(out)
 }
 
@@ -372,6 +377,10 @@ fn plan_layout(docs:&[Doc],columns:&Columns)->Vec<usize> {
 }
 
 fn doc_frame(docs:&[Doc],order:&[usize])->Result<Vec<u8>> {
+    doc_frame_at(docs,order,9)
+}
+
+fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32)->Result<Vec<u8>> {
     let mut raw=Vec::new();
     // A common frame permits prefix and substring reuse. Group digests
     // separately so their entropy cannot break repeated text matches.
@@ -386,7 +395,7 @@ fn doc_frame(docs:&[Doc],order:&[usize])->Result<Vec<u8>> {
         ensure!(raw.len()<=MAX_RAW,"atlas documents overflow");
     }
     for d in docs {raw.extend(d.digest);}
-    frame(&raw)
+    frame(&raw,level)
 }
 
 fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
@@ -458,6 +467,10 @@ fn height(key:&str,bytes:&[u8],depth:&BTreeMap<String,usize>)->Result<usize> {
 }
 
 fn pack_columns(docs:&[Doc],columns:&Columns)->Result<(Vec<u8>,Value)> {
+    pack_columns_at(docs,columns,9)
+}
+
+fn pack_columns_at(docs:&[Doc],columns:&Columns,level:i32)->Result<(Vec<u8>,Value)> {
     let n=docs.len() as u32;
     let mut predictor=predictions(docs)?;
     let mut prior=Columns::new();
@@ -513,7 +526,7 @@ fn pack_columns(docs:&[Doc],columns:&Columns)->Result<(Vec<u8>,Value)> {
     drop(prior);
     drop(predictor);
     drop(nearest);
-    let bytes=frame(&raw)?;
+    let bytes=frame(&raw,level)?;
     Ok((bytes,json!({"modes":modes,"mode_payload_bytes":sizes,"max_depth":depth.values().max(),
         "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
 }

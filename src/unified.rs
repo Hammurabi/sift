@@ -304,7 +304,8 @@ mod tests {
     fn sealed_fields_survive_pruning_but_publication_loss_fails_closed() -> Result<()> {
         let dir=tempfile::tempdir()?;
         let mut s=Store::open(dir.path(),None)?;
-        atlas_feed::initialize(&s.db,true,true)?;
+        atlas_feed::init(&s.db,true)?;
+        s.db.execute_batch(atlas_feed::PROJECTION)?;
         let docs=(0..2).map(|i|Document {
             url:format!("https://example.test/entry{i}"),title:"Solar notes".into(),
             text:format!("{} unique{i}","wind ".repeat(80)),

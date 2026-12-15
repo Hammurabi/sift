@@ -388,7 +388,8 @@ impl Store {
         tx.execute("INSERT OR IGNORE INTO removal_layout VALUES(1,?)",
             [i64::try_from((size / 131_072).min(4_194_304))?])?;
         let page_size = pragma(&tx, "page_size")?;
-        let pages = size * 70 / 100 / page_size;
+        let swap = crate::draft19::enabled(&tx)?;
+        let pages = if swap {size / 2} else {size * 70 / 100} / page_size;
         ensure!(pages <= SQLITE_PAGES,
             "budget exceeds capacity at {page_size} bytes/page. Use a new directory for larger pages");
         ensure!(
@@ -400,8 +401,8 @@ impl Store {
         let applied = tx.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_,i64>(0))? as u64;
         ensure!(applied == pages, "SQLite only accepted {applied} of {pages} requested pages");
         if saved != Some(size) {
-            ensure!(crate::atlas_feed::published_bytes(&tx)? <= size / 5,
-                    "existing Atlas publications exceed 20% of requested budget");
+            ensure!(crate::atlas_feed::published_bytes(&tx)? <= if swap {size/2} else {size/5},
+                    "existing Atlas publications exceed requested slot budget");
             tx.execute(
                 "INSERT OR REPLACE INTO limits(id,bytes) VALUES (1,?)",
                 [i64::try_from(size)?],
@@ -442,6 +443,9 @@ impl Store {
     /// under atlas-live (published, staging and unreferenced generations).
     /// Leave room for the live database to grow, even on a fresh store.
     pub fn atlas_available(&self, accounted: u64) -> Result<u64> {
+        if crate::draft19::enabled(&self.db)? {
+            return Ok((self.budget/2).saturating_sub(file_bytes(&self.dir)?));
+        }
         let charged = accounted.max(crate::atlas_feed::published_bytes(&self.db)?);
         let headroom = (self.budget * 9 / 10).saturating_sub(file_bytes(&self.dir)?);
         Ok(headroom.min(self.budget / 5).saturating_sub(charged))
@@ -462,19 +466,28 @@ impl Store {
         ).context("run init once to upgrade an older store")?;
         let live = used(&self.db)?;
         let atlas_bytes = crate::atlas_feed::published_bytes(&self.db)?;
+        // The ordinary triggers count the mutable draft only. Published
+        // rows have moved into Atlas and retain their own live population.
+        let mut tiers=json!({"full":full, "passage":passage, "compact":compact});
+        let mut documents=full + passage + compact;
+        if crate::draft19::enabled(&self.db)? {
+            let archived=crate::draft_keys::count(&self.db)?;
+            documents+=i64::try_from(archived)?;
+            tiers["snapshot"]=json!(archived);
+        }
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
             "density":density::stats(&self.db, live, (full + passage + compact) as u64)?,
             "compact_urls":urls::enabled(&self.db)?,
             "atlas_feed":crate::atlas_feed::enabled(&self.db)?,
             "memory":crate::memory::report(),
-            "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?.saturating_add(atlas_bytes),
+            "documents":documents, "bytes":file_bytes(&self.dir)?.saturating_add(atlas_bytes),
             "atlas_published_bytes":atlas_bytes,
             "atlas":crate::atlas_feed::status(&self.db)?,
-            "tiers":{"full":full, "passage":passage, "compact":compact},
+            "tiers":tiers,
             "vector_index":crate::vector::status(&self.db)?,
             "vectors":vectors, "budget_bytes":self.budget,
-            "database_limit_bytes":self.budget*70/100,
+            "database_limit_bytes":if crate::draft19::enabled(&self.db)? {self.budget/2} else {self.budget*70/100},
             "database_used_bytes":live, "blocked":blocked,
             "queue":queue, "evictions":evictions,
             "runtime":crate::runtime::status(&self.db)?
@@ -621,7 +634,7 @@ impl Store {
                     crate::vector::embed_document(&d.title, &d.text)?;
             }
         }
-        let pool = self.budget * 70 / 100;
+        let pool = if crate::draft19::enabled(&self.db)? { self.budget/2 } else {self.budget * 70 / 100};
         let result = (|| -> Result<Vec<Outcome>> {
             let tx = self
                 .db
@@ -849,6 +862,7 @@ fn withdrawal(db: &Connection, url: &str, action: Marker) -> Result<bool> {
 }
 
 fn purge(db: &Connection, url: &str) -> Result<bool> {
+    let retired=crate::draft19::enabled(db)? && crate::draft_keys::retire(db,url)?;
     let key = urls::key(db, url, false)?;
     let url = key.as_ref();
     crate::columns::forget(db, url)?;
@@ -856,7 +870,7 @@ fn purge(db: &Connection, url: &str) -> Result<bool> {
         urls::predicate!("?1"), ")"))?
         .execute([url])?;
     Ok(db.prepare_cached(concat!("DELETE FROM docs WHERE ", urls::predicate!("?1")))?
-        .execute([url])? != 0)
+        .execute([url])? != 0 || retired)
 }
 
 // A capture time alone must not invalidate every term position or graph edge.
@@ -1074,7 +1088,11 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         .prepare_cached(concat!("SELECT id,timestamp,size FROM docs WHERE ", urls::predicate!("?1")))?
         .query_row([urls::key(db, &d.url, false)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    if old.is_some_and(|(_, t, _)| t > d.timestamp) {
+    let draft=unified && crate::draft19::enabled(db)?;
+    let archived=if draft {crate::draft_keys::url(db,&d.url)?} else {None};
+    ensure!(old.is_none() || archived.is_none(), "multiple live records for the same URL");
+    if old.is_some_and(|(_, t, _)| t > d.timestamp) ||
+       archived.is_some_and(|(_,t)|t>d.timestamp) {
         return Ok(Outcome::Duplicate);
     }
     let policy = policy.filter(|_| matches!(d.tier.as_str(), "" | "auto"));
@@ -1104,9 +1122,10 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         .prepare_cached("SELECT id FROM docs WHERE substr(digest,1,8)=substr(?1,1,8) AND digest=?1")?
         .query_row([digest.as_bytes().as_slice()], |r| r.get(0))
         .optional()?;
-    if let Some(id) = other {
-        if old.map(|r| r.0) != Some(id) {
-            if old.is_some() {
+    let active_digest=if draft {crate::draft_keys::digest(db,digest.as_bytes())?} else {None};
+    if let Some(id) = other.or(active_digest) {
+        if old.map(|r|r.0).or(archived.map(|r|r.0)) != Some(id) {
+            if old.is_some() || archived.is_some() {
                 purge(db, &d.url)?;
             }
             return Ok(Outcome::Duplicate);
@@ -1203,7 +1222,9 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             return Ok(Outcome::Updated);
         }
     }
-    if old.is_some() {
+    // Queue the old ID's withdrawal only after the new capture has won
+    // admission. The transaction rolls both changes back on a failed write.
+    if old.is_some() || archived.is_some() {
         purge(db, &d.url)?;
     }
     // Canonical HTTP URLs already contain the complete ASCII authority.
@@ -1237,7 +1258,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     if let Some(v) = d.embedding {
         crate::vector::index_with_quality(db, id, &v, d.quality)?;
     }
-    Ok(if old.is_some() {
+    Ok(if old.is_some() || archived.is_some() {
         Outcome::Updated
     } else {
         Outcome::Indexed

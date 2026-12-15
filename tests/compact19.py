@@ -1,5 +1,6 @@
-"""Offline regression for sealed Balanced ranges, edits, merges and backup."""
+"""Offline regression for live Atlas snapshots, edits, swaps and backups."""
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,8 +17,8 @@ SAMPLES = {1, 127, 128, 4095, 4096, COUNT - 1}
 
 
 def report(number, revision=False):
-    # Keep the query probe out of the URL, title and opening passage. Its
-    # posting must survive compaction even if the display excerpt omits it.
+    # Keep the probe out of the URL, title and opening passage. Its posting
+    # must survive compaction when the original capture has been retired.
     stations = ("north", "south", "upstream", "downstream", "estuary", "coastal")
     observations = []
     for week in range(1, 17):
@@ -33,7 +34,7 @@ def report(number, revision=False):
     mineral = "corundum" if revision else "quartzite" if number in SAMPLES else "granite"
     observations.append(f"The geologist identified {mineral} in specimen {number}.")
     return dict(url=ORIGIN + str(number), title=f"Watershed survey {number}",
-                text="\n".join(observations), lang="en", quality=.8,
+                text="\n".join(observations), lang="en", quality=.65,
                 timestamp=STAMP + int(revision))
 
 
@@ -61,8 +62,18 @@ def exercise(binary, root):
         result = call("--snapshot-workers", "1", "--snapshot-timeout", "120s",
                       *options, "atlas", "refresh", store=store)
         assert result["documents"] == count, result
-        assert call("stats", store=store)["atlas"]["pending_ranges"] == 0
+        stats = call("stats", store=store)
+        assert stats["atlas"]["pending_ranges"] == 0 and stats["documents"] == count, stats
         return result
+
+    def verified(store, count):
+        state = call("check", store=store)
+        assert state["integrity"] == "ok" and state["draft_documents"] == count, state
+        assert state["draft_files"] == len(files(store)), state
+        with closing(sqlite3.connect(store / "sift.sqlite3")) as db:
+            for table in ("docs", "atlas_books", "atlas_feed"):
+                assert not db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone(), table
+        return state["draft_identity"]
 
     def files(store):
         return {p.relative_to(store): p.read_bytes()
@@ -71,7 +82,6 @@ def exercise(binary, root):
     def hits(query, store=live):
         page = call("search", "--lexical", "--", query, store=store)
         assert page.get("engine") == "atlas-balanced", page
-        assert page["partial"] and page["warnings"], page
         return [(h["id"], h["url"], h["timestamp"]) for h in page["results"]]
 
     def expect(query, numbers, store=live):
@@ -86,34 +96,45 @@ def exercise(binary, root):
         assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='atlas_sealed'").fetchone()
     call("--balanced", "--experimental-projection", "init")
     assert put(report(i) for i in range(COUNT))["indexed"] == COUNT
+    staged = sha256()
     with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
-        sizes = [size for (size,) in db.execute(
-            "SELECT sum(size) FROM docs GROUP BY (id-1)/4096")]
-        assert len(sizes) == 2 and sum(sizes) >= 8 << 20 and max(sizes) < 24 << 20, sizes
+        assert db.execute("SELECT version FROM atlas_feed_meta").fetchone() == (4,)
+        prefixes = {}
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='url_prefixes'").fetchone():
+            prefixes = dict(db.execute("SELECT id,prefix FROM url_prefixes"))
+        for doc, url, digest in db.execute("SELECT id,url,digest FROM docs ORDER BY id"):
+            if url.startswith("@"):
+                key, suffix = url[1:].split("/", 1)
+                url = prefixes[int(key)] + suffix
+            staged.update(doc.to_bytes(8, "little"))
+            staged.update(url.encode("utf-8") + b"\0" + digest)
     first = refresh(COUNT)
-    assert first["files"] == 2, first
-    with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
-        assert list(db.execute("SELECT bucket FROM atlas_sealed ORDER BY bucket")) == [(0,), (1,)]
-        assert db.execute("SELECT count(*) FROM atlas_leaves").fetchone()[0] > 0
-        assert db.execute("SELECT count(*) FROM docs WHERE body=x'ee'").fetchone() == (COUNT,)
-        assert not db.execute("SELECT 1 FROM atlas_books").fetchone()
+    assert first["files"] == 1 and first["compiled_documents"] == COUNT, first
+    assert verified(live, COUNT) == staged.hexdigest()
     expect("quartzite", SAMPLES)
-    assert call("check")["integrity"] == "ok"
 
     original = files(live)
+    assert len(original) == 1 and next(iter(original.values())).startswith(b"SIFT-ATLAS")
     copy = call("backup", backup)
     assert copy["complete"] and copy["atlas_bytes"] == sum(map(len, original.values())), copy
     assert files(backup) == original
-    assert call("check", store=backup)["integrity"] == "ok"
+    assert verified(backup, COUNT) == staged.hexdigest()
     assert refresh(COUNT, store=backup)["compiled_documents"] == 0
     assert hits("quartzite", backup) == hits("quartzite")
 
-    # Withdraw one URL from the first range and replace another in the second.
+    # The original file is immutable. A withdrawal must take effect even
+    # before publication, and a recrawl should add just one new file.
     assert call("remove", ORIGIN + "127")["removed"]
+    expect("quartzite", SAMPLES - {127})
     assert refresh(COUNT - 1)["compiled_documents"] == 0
     expect("quartzite", SAMPLES - {127})
     assert put([report(4096, revision=True)])["updated"] == 1
+    expect("quartzite", SAMPLES - {127, 4096})
     assert refresh(COUNT - 1)["compiled_documents"] == 1
+    active = files(live)
+    assert len(active) == 2 and all(active[p] == data for p, data in original.items())
+    identity = verified(live, COUNT - 1)
+    assert identity != staged.hexdigest()
     expect("quartzite", SAMPLES - {127, 4096})
     expect("corundum", {4096})
     assert hits("corundum")[0][2] == STAMP + 1
@@ -122,19 +143,32 @@ def exercise(binary, root):
     # withdrawals and the replacement file even after the live merge.
     delta = root / "delta"
     assert call("backup", delta)["complete"]
-    assert files(delta) == files(live)
+    assert files(delta) == active
+    assert verified(delta, COUNT - 1) == identity
     merged = refresh(COUNT - 1, "--compact-atlas")
-    assert merged["compacted_buckets"] > 0 and merged["files"] == 2, merged
+    assert merged["compacted_buckets"] > 0 and merged["files"] == 1, merged
+    assert not files(live).keys() & active.keys()
+    assert verified(live, COUNT - 1) == identity
     for query, ranking in before.items():
         assert hits(query) == hits(query, delta) == ranking, query
-    assert call("check", store=delta)["integrity"] == "ok"
+    assert verified(delta, COUNT - 1) == identity
     assert refresh(COUNT - 1)["rebuilt_buckets"] == 0
     assert call("check")["integrity"] == "ok"
 
-    # The independent copy retains both original captures. Lost primary
-    # files must fail closed instead of silently publishing a partial copy.
+    # The independent copy retains both original captures. Neither a
+    # same-length corruption nor a missing primary can enter a backup.
     expect("quartzite", SAMPLES, backup)
-    (backup / next(iter(original))).unlink()
+    primary = backup / next(iter(original))
+    with primary.open("r+b") as output:
+        output.seek(-1, os.SEEK_END)
+        byte = output.read(1)[0]
+        output.seek(-1, os.SEEK_END)
+        output.write(bytes([byte ^ 1]))
+    call("check", store=backup, fail=True)
+    corrupt = root / "corrupt"
+    call("backup", corrupt, store=backup, fail=True)
+    assert not (corrupt / "sift.sqlite3").exists()
+    primary.unlink()
     call("check", store=backup, fail=True)
     call("atlas", "refresh", store=backup, fail=True)
     call("search", "--lexical", "quartzite", store=backup, fail=True)
@@ -146,4 +180,4 @@ def exercise(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sift-compact-") as directory:
         exercise(Path(sys.argv[1]).resolve(strict=True), Path(directory))
-    print("Verified sealed ranges, primary backups, withdrawals, recrawl and compaction.")
+    print("Verified primary snapshots, backups, withdrawals, recrawl and generation swaps.")

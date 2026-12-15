@@ -171,6 +171,7 @@ pub(crate) fn status(db:&Connection)->Result<serde_json::Value> {
     if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='atlas_pending'")?.exists([])? {
         return Ok(serde_json::Value::Null);
     }
+    if crate::draft19::enabled(db)? {return crate::draft19::status(db);}
     Ok(db.prepare_cached("SELECT published, invalidated, bytes,
         (SELECT count(*) FROM atlas_pending), (SELECT count(*) FROM atlas_publications)
         FROM atlas_clock WHERE id=1")?.query_row([],|r|Ok(serde_json::json!({
@@ -216,7 +217,8 @@ const UNIFIED:&str="
     UPDATE packed_state SET pending=0,estimate=0,stale=0 WHERE id=1;
 ";
 
-const PROJECTION: &str = "
+#[cfg(test)]
+pub(crate) const PROJECTION: &str = "
     DROP TABLE atlas_feed_meta;
     CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=3));
     INSERT INTO atlas_feed_meta VALUES(1,3);
@@ -235,11 +237,11 @@ pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> 
              'atlas_feed_insert','atlas_feed_update','atlas_feed_delete')",
         [], |r| r.get(0))?;
     if count > 0 {
-        ensure!(!projection || crate::seal19::enabled(db)?,
+        ensure!(!projection || crate::draft19::enabled(db)? || crate::seal19::enabled(db)?,
               "experimental projection requires a separate new Balanced directory");
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
-        )?.exists([if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
+        )?.exists([if crate::draft19::enabled(db)? {4} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
         ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?
                 && !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?
@@ -247,7 +249,7 @@ pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> 
                 "--balanced requires an empty store or an existing Atlas feed. Reimport the original documents into a new directory");
         db.execute_batch(SCHEMA)?;
         db.execute_batch(UNIFIED)?;
-        if projection {db.execute_batch(PROJECTION)?;}
+        if projection {crate::draft19::init(db)?;}
     }
     if requested || count > 0 {
         // Also upgrade a previously journaled store on its first writer open.
@@ -290,6 +292,7 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
              LEFT JOIN atlas_versions v ON v.bucket=(d.id-1)/4096
              WHERE f.id IS NULL OR v.token IS NULL LIMIT 1"
         )?.exists([])?, "incomplete Atlas feed or missing bucket token");
+        if crate::draft19::enabled(db)? { return Ok(()); }
         let total: u64 = db.query_row(
             "SELECT COALESCE(sum(json_extract(manifest,'$.bytes')),0) FROM atlas_publications",
             [], |r| r.get::<_,i64>(0))?.try_into()?;

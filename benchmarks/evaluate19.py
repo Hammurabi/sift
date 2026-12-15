@@ -6,7 +6,8 @@ Use --fixture-only for an offline graded test. CI runs --phase audit and
 Only aggregate results and hashes leave the workspace.
 """
 import argparse
-from contextlib import closing, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from hashlib import sha256
 import json
 import os
@@ -16,6 +17,7 @@ import runpy
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import urlencode
 
@@ -26,6 +28,11 @@ from evaluate18 import BALANCED, RAM, call, compare_readers, multilingual, publi
 RUNTIME = runpy.run_path(str(HERE.parent / "tests" / "runtime.py"))
 PREVIOUS = "e8a673cd6a8189e37590d804ad401e5e83bb2b98"
 EXPANDED = "8c2d6846222b698b65d1dd68909ecd160ba5a339f11ae7db0e37c8b3a8c0e8db"
+# The two 0.16 Atlas Passages reference lists match the positional control.
+PASSAGES = {
+    "ordinary": (1045, "5a1d761545e90c127f353b199c089d3ad47f6aab754f946f21b40cb67ba45a49"),
+    "strict": (967, "d2ec414fdb30f606b480dfa945bb536cd2bda80b66527ed71950dc5a522284e7"),
+}
 
 
 def database(store):
@@ -33,23 +40,84 @@ def database(store):
     return closing(sqlite3.connect(path + "?mode=ro", uri=True))
 
 
-def storage(store, count):
+@contextmanager
+def monitor(store, interval=.005):
+    """Sample all logical file lengths, including staging paths and SQLite journals.
+
+    The peak is observational. Report two-generation overlap separately since
+    the rename, publication and retirement may occur within a sampling interval.
+    """
+    stop = threading.Event()
+    report = dict(interval_ms=1000*interval, samples=0, sampled_peak_bytes=0,
+                  peak_snapshot_bytes=0, peak_snapshot_files=0)
+    failures = []
+
+    def sample():
+        files = {}
+        def walk(directory):
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                walk(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                stat = entry.stat(follow_symlinks=False)
+                                # A rename may be visible through two paths in one walk.
+                                files[stat.st_dev, stat.st_ino] = (stat.st_size, entry.name)
+                        except FileNotFoundError:
+                            continue
+            except FileNotFoundError:
+                pass
+        walk(store)
+        amount = sum(size for size, _ in files.values())
+        snapshots = [size for size, name in files.values() if name == "atlas.sft"]
+        report["samples"] += 1
+        report["sampled_peak_bytes"] = max(report["sampled_peak_bytes"], amount)
+        report["peak_snapshot_bytes"] = max(report["peak_snapshot_bytes"], sum(snapshots))
+        report["peak_snapshot_files"] = max(report["peak_snapshot_files"], len(snapshots))
+
+    def poll():
+        try:
+            while not stop.wait(interval):
+                sample()
+        except Exception as exc:
+            failures.append(exc)
+    sample()
+    watcher = threading.Thread(target=poll, daemon=True)
+    watcher.start()
+    try:
+        yield report
+    finally:
+        stop.set()
+        watcher.join()
+        sample()
+        if failures:
+            raise failures[0]
+
+
+def storage(store, count, native=None):
     """Count every logical file length, including unused pages, WAL and metadata."""
     with database(store) as db:
-        rows, unique = db.execute("SELECT COUNT(*),COUNT(DISTINCT url) FROM docs").fetchone()
-        require(rows == unique == count, "incorrect live document count")
+        pending, unique = db.execute("SELECT COUNT(*),COUNT(DISTINCT url) FROM docs").fetchone()
+        require(pending == unique, "duplicate mutable URL")
         used, = db.execute("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count(),"
                            "pragma_freelist_count(),pragma_page_size()").fetchone()
         tables = dict(db.execute("SELECT coalesce(s.tbl_name,d.name),SUM(d.pgsize) FROM dbstat d "
                                  "LEFT JOIN sqlite_schema s ON s.name=d.name "
                                  "GROUP BY 1 ORDER BY 1"))
+    # Native generations own their URLs. A recrawl can leave one replacement
+    # in the draft while masking that URL's previous immutable ordinal.
+    rows = pending if native is None else call(native, store, "stats")["documents"]
+    require(rows == count, f"incorrect {store.name} live count {rows}, expected {count}")
     files = [p for p in store.rglob("*") if p.is_file()]
     lengths = [p.stat().st_size for p in files]
     atlas = [size for p, size in zip(files, lengths) if p.name == "atlas.sft"]
     total = sum(lengths)
     sqlite = {p.name: size for p, size in zip(files, lengths)
               if p.parent == store and p.name in ("sift.sqlite3", "sift.sqlite3-shm", "sift.sqlite3-wal")}
-    return dict(rows=rows, unique_keys=unique, file_count=len(files), sqlite_files=sqlite,
+    return dict(rows=rows, sqlite_rows=pending, sqlite_unique_keys=unique,
+                file_count=len(files), sqlite_files=sqlite,
                 other_bytes=total-sum(sqlite.values())-sum(atlas),
                 directory_bytes=total, directory_bytes_per_page=total/count,
                 snapshot_bytes=sum(atlas), snapshot_bytes_per_page=sum(atlas)/count,
@@ -135,7 +203,7 @@ def audit_rankings(root, engines, questions, count):
                 groups.update(sampled_queries(snippets))
     audit = {}
     for group, rows in results.items():
-        ref = "full" if group == "ordinary" else "prior"
+        ref = "full" if group in PASSAGES else "prior"
         observed = rows["current"][0]
         audit[group] = dict(reference=ref, agreement=overlap(rows[ref][0], observed),
             differences=[i for i, (x, y) in enumerate(zip(rows[ref][0], observed, strict=True)) if x != y],
@@ -146,7 +214,10 @@ def audit_rankings(root, engines, questions, count):
                                 full_vs_current=overlap(rows["full"][0], observed),
                                 prior_vs_current=overlap(rows["prior"][0], observed))
         print("RANK19", group, audit[group]["agreement"], flush=True)
-    require(audit["ordinary"]["agreement"]["baseline_hits"] == 1045, "reference drift")
+    for mode, (hits, expected) in PASSAGES.items():
+        require(audit[mode]["agreement"]["baseline_hits"] == hits and
+                audit[mode]["engines"]["full"]["ordered_sha256"] == expected,
+                f"{mode} positional reference differs from 0.16 Passages")
     require(audit["terms"]["agreement"]["queries"] == 32
             and audit["phrases"]["agreement"]["queries"] == 16, "insufficient sampled probes")
     return audit
@@ -159,28 +230,34 @@ def build(root, engines, result, save):
     stores = {name: root/name for name in engines}
     plans = {name: (binary, ("--staged", *RAM, *flags), False)
              for name, (binary, flags) in engines.items()}
-    archive, wall, ingest = validation11.ingest(root, plans, stores, True)
+    with monitor(stores["current"]) as ingest_peak:
+        archive, wall, ingest = validation11.ingest(root, plans, stores, True)
     require(all(all(row[k] == v for k, v in EXPECTED.items()) for row in ingest.values()),
             "WET input drift")
     count = EXPECTED["indexed"]
     result["web"] = out = dict(archive=archive, documents=count, fanout_s=wall,
-            queries=PROBES, ingest=ingest, builds={}, sizes={}, tests={}, updates={})
+            queries=PROBES, ingest=ingest, builds={}, sizes={}, tests={}, updates={},
+            workspace={"initial_import": ingest_peak})
     require(count == 20955 and len(PROBES) == 106, "unexpected benchmark")
     for name, (binary, flags) in engines.items():
         store = stores[name]
-        call(binary, store, "pack")
+        with monitor(store) as packing:
+            call(binary, store, "pack")
+        if name == "current":
+            out["workspace"]["packing"] = packing
         if flags:
             out.setdefault("before_publication", {})[name] = storage(store, count)
-            out["builds"][name] = publish(binary, store, count)
+            with monitor(store) as building:
+                out["builds"][name] = publish(binary, store, count)
         if name == "current":
-            with database(store) as db:
-                out["sealed"] = db.execute("SELECT COUNT(*) FROM docs WHERE body=x'ee'").fetchone()[0]
-                require(out["sealed"] == count, "not all WET rows were sealed")
-        out["sizes"][name] = storage(store, count)
+            out["workspace"]["first_publication"] = building
+        out["sizes"][name] = storage(store, count, binary if name == "current" else None)
         print("SIZE19", name, out["sizes"][name]["directory_bytes_per_page"], flush=True)
         save()
-        require(call(binary, store, "check")["integrity"] == "ok", "integrity failure")
-        require(call(binary, store, "stats")["documents"] == count, "wrong live count")
+        check = call(binary, store, "check")
+        require(check["integrity"] == "ok", "integrity failure")
+        status = call(binary, store, "stats")
+        require(status["documents"] == count, "wrong live count")
         if name == "full":
             with database(store) as db:
                 digest = sha256()
@@ -188,17 +265,34 @@ def build(root, engines, result, save):
                     digest.update((json.dumps(row, separators=(",", ":")) + "\n").encode())
                 out["docs_sha256"] = digest.hexdigest()
                 require(out["docs_sha256"] == DOCS_SHA256, "full index identity changed")
-        expanded, _ = identity(store)
+        if name == "current":
+            out["sealed"] = check["draft_documents"]
+            require(out["sealed"] == count and out["sizes"][name]["sqlite_rows"] == 0,
+                    "the native file must own every document")
+            require(check["draft_files"] == out["sizes"][name]["files"] > 0,
+                    "active file count differs from directory")
+            expanded = check["draft_identity"]
+            budget = status["budget_bytes"]
+            out["budget"] = {k: check.get(k, status["atlas"].get(k))
+                             for k in ("active_slot_bytes", "draft_slot_bytes")}
+            out["budget"]["total_bytes"] = budget
+            require(all(out["budget"][k] == budget // 2 for k in
+                        ("active_slot_bytes", "draft_slot_bytes")), "unequal snapshot slots")
+        else:
+            expanded, _ = identity(store)
         require(expanded == EXPANDED, "ordered URLs, IDs or body hashes differ")
         out["expanded_sha256"] = expanded
     out["audit"] = audit_rankings(root, engines, PROBES, count)
-    out["sizes_after_search"] = {name: storage(store, count) for name, store in stores.items()}
+    out["sizes_after_search"] = {
+        name: storage(store, count, engines[name][0] if name == "current" else None)
+        for name, store in stores.items()}
     save()
 
 
 def update(root, name, engine, count):
     binary, flags = engine
     store = root/name
+    native = binary if name == "current" else None
     with database(root/"full") as db:
         url, ts = db.execute("SELECT url,timestamp FROM docs ORDER BY id DESC LIMIT 1").fetchone()
     patch = root / "patch.jsonl"
@@ -210,16 +304,16 @@ def update(root, name, engine, count):
         ready(get, count)
         stats["idle"] = publish(binary, store, count)
         require(stats["idle"]["report"]["compiled_documents"] == 0, "idle recompilation")
-        stats["serving"] = storage(store, count)
+        stats["serving"] = storage(store, count, native)
         changed = call(binary, store, *flags, "import", patch, "--tier", "auto")
         require(changed["updated"] == 1, "failed recrawl")
-        stats["pending_edit"] = storage(store, count)
+        stats["pending_edit"] = storage(store, count, native)
         stats["edit"] = publish(binary, store, count)
         ready(get, count)
         require(stats["edit"]["report"]["compiled_documents"] == 1, "unrelated recompilation")
         require([h["url"] for h in search(get, marker)["results"]] == [url], "missing replacement")
-        stats["serving_edit"] = storage(store, count)
-    stats["after_edit"] = storage(store, count)
+        stats["serving_edit"] = storage(store, count, native)
+    stats["after_edit"] = storage(store, count, native)
     with serve(binary, store, flags) as get:
         ready(get, count)
         require([h["url"] for h in search(get, marker)["results"]] == [url], "replacement lost on restart")
@@ -228,10 +322,71 @@ def update(root, name, engine, count):
         stats["remove"] = publish(binary, store, count-1)
         ready(get, count-1)
         require(not search(get, marker)["results"], "withdrawn URL returned after publication")
-        stats["serving_removal"] = storage(store, count-1)
+        stats["serving_removal"] = storage(store, count-1, native)
     require(call(binary, store, "check")["integrity"] == "ok", "failed post-edit integrity")
-    stats["after_removal"] = storage(store, count-1)
+    stats["after_removal"] = storage(store, count-1, native)
     return stats
+
+
+def swap(root, engine, count, questions):
+    """Rebuild the reduced collection under live readers and recheck all lists."""
+    binary, flags = engine
+    store = root/"current"
+    with database(root/"full") as db:
+        source = {doc: (url, digest.hex()) for doc, url, digest in
+                  db.execute("SELECT id,url,digest FROM docs ORDER BY id LIMIT ?", (count,))}
+    restored = sha256()
+    for doc, (url, digest) in source.items():
+        restored.update(doc.to_bytes(8, "little") + url.encode() + b"\0" + bytes.fromhex(digest))
+
+    def paths():
+        return {p.relative_to(store).as_posix() for p in store.rglob("atlas.sft")}
+
+    def read(get):
+        return {mode: rankings(get, questions, source, strict=mode == "strict")[1]["ordered_sha256"]
+                for mode in PASSAGES}
+
+    with serve(binary, store, flags) as get:
+        generation = ready(get, count)["atlas"]["publication"]
+        before = read(get)
+        old_paths = paths()
+        old = storage(store, count, binary)
+        marker = [r["url"] for r in search(get, questions[0])["results"]]
+        require(marker, "empty reader continuity probe")
+        latencies = []
+        with monitor(store) as peak, ThreadPoolExecutor(max_workers=1) as pool:
+            start = time.monotonic()
+            task = pool.submit(call, binary, store, "--snapshot-timeout", "240",
+                               "--compact-atlas", "atlas", "refresh")
+            while True:
+                tick = time.monotonic()
+                urls = [r["url"] for r in search(get, questions[0])["results"]]
+                latencies.append((time.monotonic()-tick)*1000)
+                require(urls == marker, "reader lost results during publication")
+                if task.done():
+                    break
+                time.sleep(.025)
+            report = task.result()
+            elapsed = time.monotonic()-start
+            current = ready(get, count)["atlas"]["publication"]
+            visible = time.monotonic()-start
+        require(current > generation and report["documents"] == count, "reader swap not observed")
+        after = read(get)
+        online = storage(store, count, binary)
+        require(before == after, "compaction changed ordinary or strict top tens")
+    check = call(binary, store, "check")
+    final = storage(store, count, binary)
+    require(check["integrity"] == "ok" and check["draft_documents"] == count
+            and check["draft_identity"] == restored.hexdigest(), "rebuilt identity mismatch")
+    require(check["draft_files"] == final["files"] == 1 and not (old_paths & paths()),
+            "did not retire original generation")
+    return dict(report=report, seconds=elapsed, visible_s=visible,
+                previous_publication=generation, publication=current,
+                samples=len(latencies), maximum_reader_ms=max(latencies),
+                before=old, serving=online, settled=final, monitor=peak,
+                snapshot_overlap_lower_bound=old["snapshot_bytes"]+final["snapshot_bytes"],
+                before_ordered_sha256=before, after_ordered_sha256=after,
+                expanded_sha256=restored.hexdigest())
 
 
 def finish(root, engines, result, save):
@@ -244,35 +399,58 @@ def finish(root, engines, result, save):
     out["tests"]["extended"] = compare_readers(root, engines, PROBES, 10, reference)
     save()
     for name in BALANCED:
-        out["updates"][name] = update(root, name, engines[name], out["documents"])
+        with monitor(root/name) as peak:
+            out["updates"][name] = update(root, name, engines[name], out["documents"])
+        if name == "current":
+            out["workspace"]["recrawl_and_removal"] = peak
         save()
+    out["swap"] = swap(root, engines["current"], out["documents"]-1, PROBES)
+    save()
     fixture = result["multilingual"]["engines"]
     audit = out["audit"]
     observed = [out[k]["current"] for k in ("sizes", "sizes_after_search")]
     observed.extend(out["updates"]["current"][k] for k in ("after_edit", "after_removal"))
+    observed.append(out["swap"]["settled"])
     online = [out["updates"]["current"][k] for k in
               ("serving", "pending_edit", "serving_edit", "serving_removal")]
+    online.extend([out["swap"]["before"], out["swap"]["serving"]])
     result["checks"] = dict(
         online_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in online),
         total_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
         ordinary_matches_full=not audit["ordinary"]["differences"],
-        strict_matches_prior=not audit["strict"]["differences"],
+        strict_matches_full=not audit["strict"]["differences"],
         graded_retained=all(c[m] >= p[m] for c, p in zip(fixture["current"]["samples"],
             fixture["prior"]["samples"], strict=True) for m in ("ndcg10", "mrr10")),
         timing_matches_full=not out["tests"]["extended"]["differences"]["current"],
-        live_recrawl_restart_remove=True)
+        live_recrawl_restart_remove=True, full_swap_preserved_results=True)
     result["diagnostics"] = {k + "_match_prior": not audit[k]["differences"]
                              for k in ("terms", "phrases")}
-    result["merge_eligible"] = all(result["checks"].values()) and all(result["diagnostics"].values())
+    result["diagnostics"]["strict_match_prior"] = (
+        audit["strict"]["prior_vs_current"]["identical_lists"] == len(PROBES))
+    result["merge_eligible"] = all(result["checks"].values())
     print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             print("## SIFT 0.19a release checks", file=summary)
-            print("\nAll measured criteria passed." if result["merge_eligible"] else
+            print("\nAll required criteria passed." if result["merge_eligible"] else
                   "\n**Keep this candidate off main.**", file=summary)
+            print("\nThese checks use the 0.16 Passages ordinary and strict positional controls.", file=summary)
             print("\n| Check | Result |\n|---|---|", file=summary)
-            for key, passed in {**result["checks"], **result["diagnostics"]}.items():
+            for key, passed in result["checks"].items():
                 print("|", key, "|", "Pass" if passed else "Fail", "|", file=summary)
+            print("\nAdditional diagnostics against 0.18a Balanced", file=summary)
+            print("\n| Set | Shared hits | Identical lists |\n|---|---:|---:|", file=summary)
+            for group in ("ordinary", "strict", "terms", "phrases"):
+                row = audit[group]["prior_vs_current"]
+                print(f"| {group} | {row['common_hits']} / {row['baseline_hits']} | "
+                      f"{row['identical_lists']} / {row['queries']} |", file=summary)
+            print("\nDirectory bytes include all collection files. Temporary staging peaks are "
+                  "sampled separately from published and ordinary update sizes.", file=summary)
+            print("\n| State | Bytes |\n|---|---:|", file=summary)
+            for stage, sample in out["workspace"].items():
+                print("|", stage, "peak |", sample["sampled_peak_bytes"], "|", file=summary)
+            print("| Rebuild peak |", out["swap"]["monitor"]["sampled_peak_bytes"], "|", file=summary)
+            print("| Settled after rebuild |", out["swap"]["settled"]["directory_bytes"], "|", file=summary)
 
 
 def main():

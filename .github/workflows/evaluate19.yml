@@ -1,4 +1,4 @@
-name: Balanced total storage, evidence and updates
+name: Atlas Balanced snapshot storage, Passages agreement and live swaps
 on:
   push:
     branches: [sift-0.19a]
@@ -73,7 +73,7 @@ jobs:
             ~/.cargo/registry
             target/release
             target/sift-previous
-      - name: Audit the pinned WET pages, strict evidence and graded queries
+      - name: Compare both 106-query result hashes with Atlas Passages on the pinned WET pages
         run: |
           target/sift-previous --version
           python3 -I benchmarks/evaluate19.py candidate/sift target/sift-previous --phase audit \
@@ -85,7 +85,7 @@ jobs:
           path: ${{ runner.temp }}/evaluate19.json
           retention-days: 7
           if-no-files-found: warn
-      - name: Compare warm readers, replace a page and verify removal after restart
+      - name: Measure warm readers, recrawl, removal, live rebuild peak and generation retirement
         run: |
           python3 -I benchmarks/evaluate19.py candidate/sift target/sift-previous --phase finish \
             --workspace "$RUNNER_TEMP/replay19" --output "$RUNNER_TEMP/evaluate19.json"

@@ -43,8 +43,9 @@ struct Cli {
     /// Continuously publish Atlas Balanced snapshots and serve live searches between refreshes.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
-    /// Experimental, irreversible on first publication. Drops source text and rare terms in new Balanced stores.
-    #[arg(long, global = true, requires = "balanced")]
+    /// Use two equal storage slots and publish self-contained Balanced files in a fresh store.
+    /// The published format retains selected vocabulary and passages. Keep your original input.
+    #[arg(long="snapshot-swap", visible_alias="experimental-projection", global = true, requires = "balanced")]
     experimental_projection: bool,
     /// Time between automatic Atlas refreshes, e.g. 30s, 5m or 1h.
     #[arg(long, global=true, default_value="1h", value_parser=sift::live::duration)]
@@ -451,7 +452,7 @@ fn run() -> Result<Value> {
         ),
         Action::Check => {
             store.check()?;
-            Ok(json!({"integrity":"ok"}))
+            sift::live::check_report(&store)
         }
         Action::Champions { source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes } =>
             sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes, phrase_bytes),

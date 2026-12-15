@@ -13,6 +13,8 @@ use std::{
     thread, time::{Duration,Instant},
 };
 
+#[path="draft19.rs"]
+pub(crate) mod draft19;
 pub(crate) const ROOT:&str="atlas-live";
 pub(crate) const WIDTH:i64=4096;
 
@@ -169,7 +171,8 @@ fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()>
             let _guard=lock(&stage.join("worker.lock"))?;
             // Reopen the read connection for each request. Idle workers
             // hold neither a WAL snapshot nor a handle to retired runs.
-            crate::atlas_build::build(dir,bucket,&stage,allowance)
+            (if bucket < 0 { draft19::build(dir,bucket,&stage,allowance) }
+                else {crate::atlas_build::build(dir,bucket,&stage,allowance)})
                 .map_err(|e|format!("{e:#}").chars().take(1200).collect::<String>())
         };
         let report=serde_json::to_vec(&result)?;
@@ -306,6 +309,7 @@ fn remove_stage(root:&Path,name:&str) ->Result<()> {
 // preserves file size and timestamp. Normal refresh audits just metadata.
 pub(crate) fn check(db:&Connection,dir:&Path)->Result<()> {
     if !atlas_feed::enabled(db)? {return Ok(());}
+    if draft19::enabled(db)? {draft19::check(db,dir)?;return Ok(());}
     let root=dir.join(ROOT);
     let mut statement=db.prepare("SELECT bucket,manifest FROM atlas_publications")?;
     let mut rows=statement.query([])?;
@@ -430,6 +434,11 @@ fn publish(s:&Store,root:&Path,job:&Job,m:Manifest)->Result<()> {
     Ok(())
 }
 
+pub fn check_report(s:&Store)->Result<Value> {
+    if draft19::enabled(&s.db)? {draft19::check(&s.db,&s.dir)}
+    else {Ok(json!({"integrity":"ok"}))}
+}
+
 pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
     pass(dir,timeout,stop,true,false,&mut slots())
 }
@@ -495,6 +504,9 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
     ensure!(root.symlink_metadata()?.is_dir(),"expected an Atlas directory");
     let _owner=lock(&root.join("publish.lock"))?;
     sync_dir(&s.dir)?;
+    if draft19::enabled(&s.db)? {
+        return draft19::pass(&s,&root,&mut pool[0],timeout,stop,audit && COMPACT.load(Relaxed),maintenance)
+    }
     let changed=plan(&s.db,&root,audit,maintenance)?;
     let starts=pool.iter().map(|w|w.starts).sum::<usize>();
     let mut failures=Vec::new();
@@ -659,6 +671,7 @@ impl Group {
 
 #[derive(Default)]
 struct View {
+    draft:Option<Arc<crate::draft_read::View>>,
     generation:i64,
     disk:bool,
     check_hits:bool,
@@ -697,6 +710,16 @@ pub struct Reader {
 impl Reader {
     fn reload(&self,s:&Store)->Result<()> {
         let old=self.view.read().unwrap().clone();
+        if draft19::enabled(&s.db)? {
+            if let Some(ref draft) = old.draft {
+                let seq:i64=s.db.query_row("SELECT published FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
+                if seq==draft.generation() {return Ok(());}
+            }
+            let empty=crate::draft_read::View::default();
+            let next=crate::draft_read::View::load(s,old.draft.as_deref().unwrap_or(&empty))?;
+            *self.view.write().unwrap()=Arc::new(View{draft:Some(Arc::new(next)),..View::default()});
+            return Ok(());
+        }
         let limit=crate::memory::atlas_bytes();
         let mut force_disk=false;
         loop {
@@ -711,7 +734,7 @@ impl Reader {
                 bytes.saturating_mul(5)>limit as u64 || (old.disk && old.docs<=docs);
             let reuse=old.disk==disk && old.generation<=generation;
             let since=if reuse {old.generation} else {0};
-            let mut next=View{generation,disk,invalidated,docs,tokens,count,check_hits,
+            let mut next=View{draft:None,generation,disk,invalidated,docs,tokens,count,check_hits,
                 groups:if reuse {old.groups.clone()} else {BTreeMap::new()},memory:0};
             // Indexed last-change sequence. A loader that missed twenty
             // publications of a range opens just the newest one.
@@ -776,6 +799,7 @@ impl Reader {
         if !atlas_feed::enabled(&s.db)? {return Ok(None);}
         let reader=Self::default();
         if let Err(e)=reader.reload(s) {
+            if draft19::enabled(&s.db)? {return Err(e);}
             eprintln!("Using live search: {e:#}");
         }
         Ok(Some(reader))
@@ -810,7 +834,11 @@ impl Reader {
         // The writer only swaps an Arc here. A failed try_read would turn
         // a nanosecond collision into a scan of all unpublished documents.
         let current=self.view.read().unwrap().clone();
-        if current.count==0 {return Ok(None);}
+        if let Some(ref draft)=current.draft {return Ok(Some(draft.search(db,q)?));}
+        if current.count==0 {
+            if draft19::enabled(db)? { anyhow::bail!("snapshot reader is opening"); }
+            return Ok(None);
+        }
         // An append can wait for the next snapshot. Withdrawals cannot.
         // Querying after ranking also covers an edit during a long search.
         let selected=current.routes(q)?;
@@ -845,6 +873,7 @@ impl Reader {
 
     pub(crate) fn status(&self)->Value {
         let current=self.view.read().unwrap();
+        if let Some(ref draft)=current.draft {return draft.status();}
         json!({"publication":current.generation,"segments":current.count,"disk":current.disk,
             "documents":current.docs,"tokens":current.tokens,"routing_groups":current.groups.len(),
             "resident_bytes_estimate":current.memory,"over_limit":current.memory>crate::memory::atlas_bytes(),"limit_bytes":crate::memory::atlas_bytes()})

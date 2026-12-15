@@ -1,0 +1,330 @@
+//! Balanced draft / snapshot publication. SQL owns the active file list and
+//! the URL ledger. Files become visible together with retirement of the input.
+use super::*;
+use crate::{atlas_source,store,draft_keys};
+
+const LIMIT:usize=32_768;
+
+pub(crate) fn enabled(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_files'")?.exists([])?)
+}
+pub(crate) fn init(db:&Connection)->Result<()> {
+    db.execute_batch("
+        DROP TABLE atlas_feed_meta;
+        CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=4));
+        INSERT INTO atlas_feed_meta VALUES(1,4);
+        CREATE TABLE draft_files(first_id INTEGER PRIMARY KEY, file TEXT UNIQUE NOT NULL,
+            ids BLOB NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>0), tag TEXT NOT NULL);
+        CREATE TABLE draft_dead(id INTEGER PRIMARY KEY);
+        CREATE TRIGGER draft_withdraw AFTER INSERT ON draft_dead BEGIN
+            UPDATE atlas_clock SET invalidated=invalidated+1,rev=rev+1 WHERE id=1;
+            INSERT OR IGNORE INTO atlas_pending VALUES(-1);
+        END;")?;
+    draft_keys::init(db)
+}
+fn half(db:&Connection)->Result<u64> {
+    Ok(db.query_row("SELECT bytes/2 FROM limits WHERE id=1",[],|r|r.get(0))?)
+}
+pub(crate) fn status(db:&Connection)->Result<Value> {
+    let (seq,invalid,bytes,queue,n):(i64,i64,u64,u64,u64)=db.query_row(
+        "SELECT published,invalidated,bytes,(SELECT count(*) FROM atlas_pending),
+            (SELECT count(*) FROM draft_files) FROM atlas_clock WHERE id=1",[],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let cap=half(db)?;
+    Ok(json!({"publication":seq,"invalidations":invalid,"bytes":bytes,
+        "pending_ranges":queue,"published_ranges":n,"active_slot_bytes":cap,
+        "draft_slot_bytes":cap,"snapshot_swap":true}))
+}
+
+type Runs=Vec<(String,Vec<i64>)>;
+pub(crate) fn files(db:&Connection)->Result<Runs> {
+    let mut stmt=db.prepare("SELECT first_id,file,ids FROM draft_files ORDER BY first_id")?;
+    let mut rows=stmt.query([])?;
+    let mut result=Vec::new();
+    let mut last=0;
+    while let Some(row)=rows.next()? {
+        let first:i64=row.get(0)?;
+        let name:String=row.get(1)?;
+        ensure!(name.strip_suffix("/0000/atlas.sft").is_some_and(generation),"invalid snapshot name");
+        let raw=zstd::bulk::decompress(row.get_ref(2)?.as_blob()?,8*LIMIT)?;
+        ensure!(!raw.is_empty() && raw.len()%8==0,"invalid snapshot map");
+        let mut ids=Vec::with_capacity(raw.len()/8);
+        let mut id=0i64;
+        for chunk in raw.chunks_exact(8) {
+            id=id.checked_add(i64::from_le_bytes(chunk.try_into()?)).context("snapshot id overflow")?;
+            ensure!(id>last,"overlapping snapshot ids");
+            ids.push(id);
+            last=id;
+        }
+        ensure!(ids[0]==first,"incorrect first snapshot id");
+        result.push((name,ids));
+    }
+    Ok(result)
+}
+fn withdrawn(db:&Connection)->Result<BTreeSet<i64>> {
+    let mut stmt=db.prepare("SELECT id FROM draft_dead")?;
+    let ids=stmt.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+fn metadata(db:&Connection,path:&str)->Result<(u64,String)> {
+    Ok(db.query_row("SELECT bytes,tag FROM draft_files WHERE file=?",[path],|r|Ok((r.get(0)?,r.get(1)?)))?)
+}
+fn validate_file(root:&Path,path:&str,bytes:u64,tag:Option<&str>)->Result<()> {
+    let file=root.join(path);
+    let parent=file.parent().context("missing snapshot directory")?;
+    ensure!(root.symlink_metadata()?.is_dir() && parent.parent().unwrap().symlink_metadata()?.is_dir()
+        && parent.symlink_metadata()?.is_dir(),"invalid snapshot directory");
+    let info=file.symlink_metadata()?;
+    ensure!(info.is_file() && info.len()==bytes,"missing or truncated active Atlas snapshot");
+    if let Some(tag)=tag {
+        let mut hash=blake3::Hasher::new();
+        std::io::copy(&mut File::open(file)?,&mut hash)?;
+        ensure!(hash.finalize().to_hex().as_str()==tag,"Atlas snapshot integrity mismatch");
+    }
+    Ok(())
+}
+pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
+    let root=dir.join(ROOT);
+    let runs=files(db)?;
+    let dead=withdrawn(db)?;
+    let mut rows=Vec::new();
+    let mut total=0;
+    for (name,ids) in &runs {
+        let (bytes,tag)=metadata(db,name)?;
+        validate_file(&root,name,bytes,Some(&tag))?;
+        total+=bytes;
+        rows.extend(atlas16::draft_identity(&root.join(name),ids)?.into_iter().filter(|r|!dead.contains(&r.0)));
+    }
+    ensure!(total==atlas_feed::published_bytes(db)?,"wrong published snapshot size");
+    draft_keys::verify(db,&rows)?;
+    let mut hash=ring::digest::Context::new(&ring::digest::SHA256);
+    for (id,url,digest,_) in &rows {
+        hash.update(&id.to_le_bytes());
+        hash.update(url.as_bytes());
+        hash.update(&[0]);
+        hash.update(digest);
+    }
+    let identity=hash.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let cap=half(db)?;
+    Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":rows.len(),
+        "draft_files":runs.len(),"active_slot_bytes":cap,"draft_slot_bytes":cap}))
+}
+
+// Combine contiguous runs only. A sparse replacement has a new id at the
+// tail, so old readers can always mask stale versions without renumbering.
+fn group(runs:&Runs,dead:&BTreeSet<i64>)->std::ops::Range<usize> {
+    let mut start=0;
+    while start<runs.len() {
+        let (mut n,mut end,mut dirty)=(0,start,false);
+        while end<runs.len() {
+            let ids=&runs[end].1;
+            let live=ids.iter().filter(|id|!dead.contains(*id)).count();
+            if n+live>LIMIT {break;}
+            dirty|=live!=ids.len();
+            n+=live;
+            end+=1;
+        }
+        if dirty || end>start+1 {return start..end;}
+        start=end;
+    }
+    0..0
+}
+pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Value> {
+    let s=Store::reader(dir)?;
+    let tx=s.db.unchecked_transaction()?;
+    let invalidated=tx.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
+    let (ids,data)=if bucket==-1 {
+        let mut ids=Vec::<i64>::new();
+        let mut digests=Vec::new();
+        let mut signals=Vec::new();
+        {
+            let mut stmt=tx.prepare("SELECT d.id,d.digest,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0),d.size
+                FROM docs d LEFT JOIN ranks r ON r.id=d.id ORDER BY d.id LIMIT ?")?;
+            let mut rows=stmt.query([LIMIT as i64])?;
+            let mut size=0u64;
+            while let Some(row)=rows.next()? {
+                size+=row.get::<_,u64>(4)?;
+                if size>128<<20 && !ids.is_empty() {break;}
+                ids.push(row.get(0)?);
+                digests.push(row.get_ref(1)?.as_blob()?.try_into()?);
+                signals.push((row.get(2)?,row.get(3)?));
+            }
+        }
+        ensure!(!ids.is_empty(),"draft changed before compilation");
+        let mut docs=Vec::with_capacity(ids.len());
+        atlas_source::load_range(&tx,ids[0],*ids.last().unwrap(),None,|id,doc|{
+            ensure!(ids.get(docs.len())==Some(&id),"draft document mismatch");
+            docs.push(doc);
+            Ok(())
+        })?;
+        tx.commit()?;
+        (ids,atlas16::encode_draft(&docs,&digests,&signals)?)
+    } else {
+        ensure!(bucket==-2,"unrecognized draft request");
+        let runs=files(&tx)?;
+        let dead=withdrawn(&tx)?;
+        let mut parts=Vec::new();
+        for (name,ids) in &runs[group(&runs,&dead)] {
+            let (bytes,tag)=metadata(&tx,name)?;
+            validate_file(&dir.join(ROOT),name,bytes,Some(&tag))?;
+            parts.push((dir.join(ROOT).join(name),ids.clone()));
+        }
+        ensure!(!parts.is_empty(),"no draft files to compact");
+        tx.commit()?;
+        atlas16::merge_drafts(&parts,&dead)?
+    };
+    let compiled=if bucket==-1 {ids.len()} else {0};
+    let mut manifest=Manifest{invalidated,..Default::default()};
+    if !ids.is_empty() {
+        let bytes=data.len() as u64;
+        ensure!(bytes<=allowance,"snapshot exceeds remaining slot capacity");
+        let name=stage.file_name().unwrap().to_str().context("invalid stage name")?;
+        let path=stage.join("0000");
+        fs::create_dir(&path)?;
+        let mut out=File::create_new(path.join("atlas.sft"))?;
+        out.write_all(&data)?;
+        out.sync_all()?;
+        sync_dir(&path)?;
+        manifest.token=blake3::hash(&data).to_hex().to_string();
+        manifest.parts.push(Part{file:format!("{name}/0000/atlas.sft"),ids,bytes,..Default::default()});
+        manifest.recount();
+    }
+    Ok(json!({"manifest":manifest,"compiled":compiled}))
+}
+
+fn install(db:&Connection,part:&Part,tag:&str)->Result<()> {
+    let mut prev=0;
+    let mut raw=Vec::with_capacity(part.ids.len()*8);
+    for &id in &part.ids {
+        ensure!(id>prev,"unsorted draft ids");
+        raw.extend_from_slice(&(id-prev).to_le_bytes());
+        prev=id;
+    }
+    db.execute("INSERT INTO draft_files VALUES(?,?,?,?,?)",
+        params![part.ids[0],part.file,zstd::bulk::compress(&raw,5)?,part.bytes,tag])?;
+    Ok(())
+}
+fn retire(db:&Connection,ids:&[i64])->Result<()> {
+    let hi=*ids.last().context("empty draft")?;
+    let rows={
+        let mut stmt=db.prepare(&store::urls::expand(db,
+            "SELECT d.id,d.url,d.digest,d.timestamp FROM docs d WHERE d.id<=? ORDER BY d.id")?)?;
+        let mut q=stmt.query([hi])?;
+        let mut v=Vec::new();
+        while let Some(row)=q.next()? {
+            v.push((row.get(0)?,row.get(1)?,row.get_ref(2)?.as_blob()?.try_into()?,row.get(3)?));
+        }
+        v
+    };
+    ensure!(rows.iter().map(|r|r.0).eq(ids.iter().copied()),"draft input changed");
+    draft_keys::insert(db,&rows)?;
+    if db.prepare("SELECT 1 FROM docs WHERE id>? LIMIT 1")?.exists([hi])? {
+        crate::book::retire(db,ids)?;
+    } else {
+        db.execute("DELETE FROM atlas_books",[])?;
+    }
+    ensure!(db.execute("DELETE FROM docs WHERE id<=?",[hi])?==ids.len(),"incomplete draft retirement");
+    db.execute_batch("DELETE FROM atlas_versions WHERE bucket NOT IN (SELECT DISTINCT (id-1)/4096 FROM docs);
+        DELETE FROM atlas_pending;
+        INSERT INTO atlas_pending SELECT bucket FROM atlas_versions;
+        DELETE FROM atlas_touches;
+        DELETE FROM atlas_invalidations;")?;
+    Ok(())
+}
+fn reclaim(db:&Connection,stop:&AtomicBool)->Result<()> {
+    let free:i64=db.query_row("PRAGMA freelist_count",[],|r|r.get(0))?;
+    for _ in 0..(free+255)/256 {
+        if stop.load(Relaxed) {break;}
+        let mut vacuum=db.prepare("PRAGMA incremental_vacuum(256)")?;
+        let mut moved=vacuum.query([])?;
+        let mut count=0;
+        while moved.next()?.is_some() {count+=1;}
+        if count<256 {break;}
+    }
+    let _=db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+    Ok(())
+}
+fn cleanup(db:&Connection,root:&Path)->Result<()> {
+    let mut stmt=db.prepare("SELECT file FROM draft_files")?;
+    let keep=stmt.query_map([],|r|r.get::<_,String>(0))?
+        .map(|s|s.map(|s|s.split('/').next().unwrap().to_owned()))
+        .collect::<rusqlite::Result<_>>()?;
+    clean(root,&keep)
+}
+pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBool,compact:bool,maintenance:bool)->Result<Value> {
+    let db=&s.db;
+    let high:i64=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
+    let starts=slot.starts;
+    let (mut compiled,mut rebuilt,mut compacted)=(0,0usize,0);
+    for (name,_) in files(db)? {validate_file(root,&name,metadata(db,&name)?.0,None)?;}
+    cleanup(db,root)?;
+    loop {
+        ensure!(!stop.load(Relaxed),"shutdown requested");
+        let append=db.prepare("SELECT 1 FROM docs WHERE id<=? LIMIT 1")?.exists([high])?;
+        let mut replacing=Vec::new();
+        let mut freed=0;
+        let epoch:i64=db.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
+        if !append {
+            let runs=files(db)?;
+            if compact || (maintenance && runs.len()>=10) {
+                for (name,_) in &runs[group(&runs,&withdrawn(db)?)] {
+                    freed+=metadata(db,name)?.0;
+                    replacing.push(name.clone());
+                }
+            }
+            if replacing.is_empty() {break;}
+        }
+        let name:String=db.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
+        let job=Job{bucket:if append {-1} else {-2},name,full:!append};
+        let cap=s.budget/2;
+        let allowance=cap.saturating_sub(atlas_feed::published_bytes(db)?.saturating_sub(freed))
+            .min(cap.saturating_sub(store::file_bytes(&s.dir)?));
+        let path=root.join(&job.name);
+        fs::create_dir(&path)?;
+        File::create_new(path.join(".sift-stage"))?;
+        let publish=(|| -> Result<()> {
+            let out=slot.run(&s.dir,&job,allowance,timeout,stop)?;
+            let m=out.manifest;
+            ensure!(m.invalidated==epoch && m.parts.len()<=1 && (!append || !m.parts.is_empty()),
+                "snapshot inputs changed, retry refresh");
+            if let Some(p)=m.parts.first() {
+                ensure!(p.file==format!("{}/0000/atlas.sft",job.name) && !p.ids.is_empty()
+                    && p.bytes==m.bytes && p.bytes<=allowance,"invalid draft worker output");
+                validate_file(root,&p.file,p.bytes,Some(&m.token))?;
+            }
+            sync_dir(&path)?;
+            sync_dir(root)?;
+            ensure!(!stop.load(Relaxed),"shutdown requested");
+            let tx=db.unchecked_transaction()?;
+            ensure!(tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1 WHERE invalidated=?",[epoch])?==1,
+                "snapshot invalidated while building, retry refresh");
+            if append {retire(&tx,&m.parts[0].ids)?;}
+            for old in &replacing {
+                ensure!(tx.execute("DELETE FROM draft_files WHERE file=?",[old])?==1,"lost active snapshot");
+            }
+            if let Some(p)=m.parts.first() {install(&tx,p,&m.token)?;}
+            tx.execute("UPDATE atlas_clock SET bytes=(SELECT coalesce(sum(bytes),0) FROM draft_files)",[])?;
+            ensure!(atlas_feed::published_bytes(&tx)?<=half(&tx)? &&
+                store::file_bytes(&s.dir)?.saturating_add(m.bytes)<=half(&tx)?,"snapshot slot budget exceeded");
+            tx.commit()?;
+            compiled+=out.compiled;
+            rebuilt+=1;
+            if !append {compacted+=1;}
+            Ok(())
+        })();
+        cleanup(db,root)?;
+        publish?;
+        if append {reclaim(db,stop)?;}
+    }
+    let tx=db.unchecked_transaction()?;
+    if tx.execute("DELETE FROM atlas_pending WHERE bucket=-1",[])?!=0 {
+        tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1",[])?;
+    }
+    tx.commit()?;
+    let started=slot.starts-starts;
+    let n:i64=db.query_row("SELECT count(*) FROM draft_files",[],|r|r.get(0))?;
+    Ok(json!({"rebuilt_buckets":rebuilt,"files":n,"documents":draft_keys::count(db)?,
+        "worker_starts":started,"worker_reuses":rebuilt.saturating_sub(started),
+        "compiled_documents":compiled,"compacted_buckets":compacted,
+        "parallel_workers":usize::from(rebuilt!=0),"bytes":atlas_feed::published_bytes(db)?}))
+}

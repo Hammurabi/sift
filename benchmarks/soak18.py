@@ -23,8 +23,8 @@ def measure(binary, root, rounds, project=False):
     base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", "128"]
     if project:
         base.append("--experimental-projection")
-    # Exercise the publication threshold only in the opt-in projection test.
-    # This fixture measures update behavior. It is not a storage benchmark.
+    # Keep the longer text in the opt-in test so successive builds exercise
+    # the same input. This synthetic fixture measures update behavior only.
     tail = (" An observatory logged the rotation, time, and sky brightness at each telescope." * 14
             if project else "")
     options = ["--no-crawl", "--no-seed", "--snapshot-interval", "1s",
@@ -83,19 +83,22 @@ def measure(binary, root, rounds, project=False):
     with runtime["server"](base, *options) as get, ThreadPoolExecutor(max_workers=2) as pool:
         report["initial"] = current(get, 0)
         if project:
+            published = runtime["call"](base, "check")
+            report["sealed_initial"] = published["draft_documents"]
+            require(published["integrity"] == "ok" and published["draft_files"] == 1
+                    and report["sealed_initial"] == initial, "expected one complete Atlas snapshot")
             db = sqlite3.connect((root/"db"/"sift.sqlite3").as_uri()+"?mode=ro", uri=True)
             try:
-                report["sealed_initial"] = db.execute(
-                    "SELECT count(*) FROM docs WHERE body=x'ee'").fetchone()[0]
-                require(report["sealed_initial"] == initial, "expected sealed pages")
+                require(db.execute("SELECT COUNT(*) FROM docs").fetchone()[0] == 0,
+                        "published source rows remain in the draft")
             finally:
                 db.close()
         tasks = [pool.submit(reader, get, n) for n in (0, 9)]
         try:
             for n in range(1, rounds+1):
                 started = time.monotonic()
-                # Spread changes across the four original ranges. Revisiting
-                # row zero every pass gives a stale-hit canary.
+                # Spread changes across the original ID space. Revisiting
+                # row zero every pass detects stale search hits.
                 ids = [0]+[1+((n*229+step*257) % (initial-1)) for step in range(per_round-1)]
                 require(len(set(ids)) == per_round, "repeated row")
                 put(ids, n)
@@ -118,7 +121,12 @@ def measure(binary, root, rounds, project=False):
     with runtime["server"](base, *options, clean_stop=True) as get:
         report["reopened"] = current(get, rounds)
         require(get("/health")["ok"], "unhealthy on restart")
-    require(runtime["call"](base, "check")["integrity"] == "ok", "integrity error")
+    checked = runtime["call"](base, "check")
+    require(checked["integrity"] == "ok", "integrity error")
+    if project:
+        require(checked["draft_documents"] == initial, "lost documents across restart")
+        report["files_after_restart"] = checked["draft_files"]
+        report["identity_after_restart"] = checked["draft_identity"]
     report["visibility"] = profile([r["visible_after_import_ms"] for r in report["publications"]])
     return report
 

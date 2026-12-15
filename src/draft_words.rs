@@ -1,0 +1,279 @@
+//! Build the literal score columns for a bounded Balanced publication.
+//! The tape is local to this build. Tokenize each field once, then remap
+//! the codes to a smaller alphabet. A zero always interrupts adjacency.
+use crate::{language15, store::Document, tokenize};
+use anyhow::{ensure, Result};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+
+type Rows = Vec<(u32, u32)>;
+type Columns = BTreeMap<String, Rows>;
+type Gram = [u16; 3]; // [0, b, c] or [a, b, c]
+const MAX_TERMS: usize = u16::MAX as usize;
+const MAX_TOKENS: usize = 40_000_000;
+const MAX_WORDS: usize = 2_000_000;
+const MAX_CANDIDATES: usize = 1_700_000;
+const HEAD: usize = 36_864;
+const ARABIC: usize = 16_384;
+const PHRASES: usize = 5_632;
+const WEIGHTS: [u32; 3] = [5, 25, 2];
+
+struct Tape {
+    tokens: Vec<u32>,
+    // Exclusive offsets after the body, title, then URL of each page.
+    ends: Vec<usize>,
+    lengths: Vec<u32>,
+}
+
+struct Word {
+    text: String,
+    df: u32,
+    code: u32,
+}
+
+fn read(docs: &[Document]) -> Result<(Tape, Vec<Word>)> {
+    ensure!((1..=100_000).contains(&docs.len()), "split Atlas publication");
+    let mut ids = HashMap::new();
+    let mut stats = vec![(0u32, 0u32)];
+    let mut bytes = 0;
+    let mut tape = Tape {
+        tokens: Vec::new(), ends: Vec::with_capacity(3 * docs.len()),
+        lengths: Vec::with_capacity(docs.len()),
+    };
+    for (i,d) in docs.iter().enumerate() {
+        let start = tape.tokens.len();
+        for field in [&d.text, &d.title, &d.url] {
+            let words = tokenize::stream_words(field)?;
+            ensure!(tape.tokens.len()+words.len() <= MAX_TOKENS, "split Atlas token tape");
+            for w in words {
+                if w.is_empty() || w.len() > 128 {
+                    tape.tokens.push(0);
+                    continue;
+                }
+                let code = match ids.entry(w) {
+                    Entry::Occupied(e) => *e.get(),
+                    Entry::Vacant(e) => {
+                        bytes += e.key().len();
+                        ensure!(stats.len() <= MAX_WORDS && bytes <= 96 << 20,
+                                "split Atlas vocabulary");
+                        let code = stats.len() as u32;
+                        e.insert(code);
+                        stats.push((0,0));
+                        code
+                    }
+                };
+                let (last,df) = &mut stats[code as usize];
+                if *last != i as u32 + 1 {
+                    *df += 1;
+                    *last = i as u32 + 1;
+                }
+                tape.tokens.push(code);
+            }
+            tape.ends.push(tape.tokens.len());
+        }
+        let length = tape.tokens.len()-start;
+        ensure!(length > 0, "empty Atlas document");
+        tape.lengths.push(length as u32);
+    }
+    let words = ids.into_iter().map(|(text,code)| Word {
+        text, df:stats[code as usize].1, code,
+    }).collect();
+    Ok((tape,words))
+}
+
+fn arabic(s: &str) -> bool {
+    s.chars().all(char::is_alphabetic) &&
+        s.chars().any(|c| matches!(c as u32,
+            0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x08ff |
+            0xfb50..=0xfdff | 0xfe70..=0xfeff))
+}
+
+// The global head is independent of the script reserves. The bilingual
+// reserve follows Atlas Focus. Use the existing square-root apportionment
+// for the other scripts and return any spare seats to the global ranking.
+fn alphabet(mut words: Vec<Word>) -> Vec<Word> {
+    if words.len() <= MAX_TERMS {
+        // The small-delta absence certificate relies on keeping *all*
+        // nonempty tokenizer outputs of at most 128 bytes in this case.
+        words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
+        return words;
+    }
+    let priority = |w: &Word| w.df * if w.text.chars().all(char::is_alphabetic) {4} else {1};
+    let order = |a:&Word,b:&Word| priority(b).cmp(&priority(a))
+        .then(b.df.cmp(&a.df)).then(a.text.cmp(&b.text));
+    words.select_nth_unstable_by(HEAD,order);
+    let mut rest = words.split_off(HEAD);
+    let mut rtl = rest.iter().filter(|w| arabic(&w.text)).collect::<Vec<_>>();
+    rtl.sort_unstable_by(|a,b| b.df.cmp(&a.df)
+        .then(a.text.len().cmp(&b.text.len())).then(a.text.cmp(&b.text)));
+    let mut selected = vec![false; words.len()+rest.len()+1];
+    let reserved = rtl.len().min(ARABIC);
+    for w in rtl.into_iter().take(reserved) {selected[w.code as usize] = true;}
+    let mut scripts = rest.iter().filter(|w| !selected[w.code as usize]
+        && !w.text.is_ascii() && w.text.chars().all(char::is_alphabetic))
+        .map(|w| (w.text.clone(),w.df as u64)).collect::<Vec<_>>();
+    language15::select(&mut scripts,MAX_TERMS-HEAD-reserved);
+    let scripts = scripts.into_iter().map(|(s,_)| s).collect::<std::collections::HashSet<_>>();
+    // Partition with a total tie-break so hash table iteration cannot
+    // change the final vocabulary, even when many words have the same DF.
+    let seats = MAX_TERMS-HEAD;
+    rest.select_nth_unstable_by(seats, |a,b| {
+        let admitted = |w:&Word| selected[w.code as usize] || scripts.contains(&w.text);
+        admitted(b).cmp(&admitted(a)).then_with(||order(a,b))
+    });
+    words.extend(rest.into_iter().take(seats));
+    words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
+    words
+}
+
+fn append(rows: &mut Rows, doc: u32, weight: u32) {
+    if let Some((_,w)) = rows.last_mut().filter(|(d,_)| *d==doc) { *w+=weight; }
+    else { rows.push((doc,weight)); }
+}
+
+fn grams(field: &[u32], mut emit: impl FnMut(Gram)) {
+    let (mut a,mut b) = (0,0);
+    for &code in field {
+        let c = code as u16;
+        if b!=0 && c!=0 {
+            emit([0,b,c]);
+            if a!=0 {emit([a,b,c]);}
+        }
+        a=b;
+        b=c;
+    }
+}
+
+// Candidate estimation can affect selection only. Retained phrase
+// frequencies are recomputed from all occurrences, including overlaps.
+fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
+    let mut counts = HashMap::<Gram,u32>::new();
+    let mut events = Vec::new();
+    let mut start = 0;
+    for ends in tape.ends.chunks_exact(3) {
+        events.clear();
+        for &end in ends {
+            grams(&tape.tokens[start..end], |g| events.push(g));
+            start=end;
+        }
+        events.sort_unstable();
+        events.dedup();
+        for &g in &events {
+            if let Some(n)=counts.get_mut(&g) { *n+=1; }
+            else if counts.len()<MAX_CANDIDATES { counts.insert(g,1); }
+            else {
+                // Misra-Gries cancellation over per-document incidences.
+                counts.retain(|_,n| { *n-=1; *n!=0 });
+            }
+        }
+    }
+    drop(events);
+    let small = tape.tokens.len() <= MAX_TERMS;
+    let limit = if small {32_768} else {PHRASES};
+    let n=tape.lengths.len() as u64;
+    let df=|k:u16| words[k as usize-1].df as u64;
+    let mut content = vec![false];
+    content.extend(words.iter().map(|w| w.text.chars().nth(2).is_some()));
+    let mut order=counts.into_iter().map(|(gram @ [a,b,c],support)| {
+        // Ratio to expected independent document support, clipped to
+        // eight bits of log-lift. Square-root support limits the fraction
+        // of the byte budget spent on very frequent grammatical phrases.
+        let lift=if a==0 {support as u64*n/(df(b)*df(c))}
+                 else {support as u64*n*n/(df(a)*df(b)*df(c))};
+        let joint=gram.iter().filter(|&&k|content[k as usize]).count()>=2;
+        let gain=(4+lift.max(1).ilog2().min(8)) * if joint {4} else {1};
+        let value=support.isqrt()*gain * if a==0 {2} else {1};
+        (Reverse(value),Reverse(support),gram)
+    }).collect::<Vec<_>>();
+    if order.len()>limit {
+        order.select_nth_unstable(limit);
+        order.truncate(limit);
+    }
+    order.into_iter().map(|(_,_,gram)| (gram,Vec::new())).collect()
+}
+
+pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
+    let (mut tape,words)=read(docs)?;
+    ensure!(!words.is_empty(),"no indexable Atlas terms");
+    let mut map=vec![0u16;words.len()+1];
+    let words=alphabet(words);
+    for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u16;}
+    for code in &mut tape.tokens { *code=u32::from(map[*code as usize]); }
+    drop(map);
+    let mut phrases=phrases(&tape,&words);
+    let mut lists=vec![Rows::new();words.len()];
+    let mut start=0;
+    for (i,&end) in tape.ends.iter().enumerate() {
+        let field=&tape.tokens[start..end];
+        let weight=WEIGHTS[i%3];
+        let doc=(i/3) as u32;
+        for &k in field {
+            if k!=0 {append(&mut lists[k as usize-1],doc,weight);}
+        }
+        grams(field,|g| {
+            if let Some(rows)=phrases.get_mut(&g) {append(rows,doc,weight);}
+        });
+        start=end;
+    }
+    drop(tape.tokens);
+    let mut out=Columns::new();
+    for (g,rows) in phrases {
+        let mut key=String::from("^");
+        for k in g {
+            if k==0 {continue;}
+            if key.len()!=1 {key.push(' ');}
+            key.push_str(&words[k as usize-1].text);
+        }
+        out.insert(key,rows);
+    }
+    // Readers reconstruct field-only lists from titles and URLs. The
+    // ordinary columns above already include their exact scoring weights.
+    for (w,rows) in words.into_iter().zip(lists) {
+        ensure!(rows.len()==w.df as usize,"invalid Atlas word support");
+        out.insert(w.text,rows);
+    }
+    Ok((tape.lengths,out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_delta_counts_overlaps_and_stops_at_boundaries() -> Result<()> {
+        let docs = [
+            Document {
+                text: format!("orbit orbit orbit {} north", "x".repeat(129)),
+                title: "east orbit".into(),
+                url: "orbit east 2024".into(),
+                ..Document::default()
+            },
+            Document {
+                text: "مدار orbit".into(),
+                ..Document::default()
+            },
+        ];
+        let (lens, cols) = columns(&docs)?;
+        assert_eq!(lens, [10, 2]);
+        assert_eq!(cols["orbit"], [(0, 42), (1, 5)]);
+        assert_eq!(cols["مدار"], [(1, 5)]);
+        assert_eq!(cols["2024"], [(0, 2)]);
+        assert_eq!(cols["^orbit orbit"], [(0, 10)]);
+        assert_eq!(cols["^orbit orbit orbit"], [(0, 5)]);
+        assert!(!cols.contains_key("^orbit north"));
+        assert!(!cols.contains_key("^north east"));
+        assert!(!cols.keys().any(|k| k.starts_with(':')));
+        Ok(())
+    }
+
+    #[test]
+    fn script_reserve_survives_a_saturated_head() {
+        let mut words = (1..=MAX_TERMS as u32).map(|code| Word {
+            text: format!("term{code}"), df: 12, code,
+        }).collect::<Vec<_>>();
+        words.push(Word {text: "مدار".into(), df: 1, code: MAX_TERMS as u32 + 1});
+        let retained = alphabet(words);
+        assert_eq!(retained.len(), MAX_TERMS);
+        assert!(retained.iter().any(|w| w.text == "مدار"));
+    }
+}
