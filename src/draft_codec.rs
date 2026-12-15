@@ -224,7 +224,15 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
     let prefix=text[..end].trim_end_matches(boundary);
     let mut spans=Vec::new();
     let lower=text.to_ascii_lowercase();
+    // Scan the body only once for a large set of whole words. Keep the
+    // separate phrase path for adjacent literals and case-sensitive forms.
+    // The full token must agree, so a preceding substring cannot mask it.
+    let mut pending=std::collections::HashSet::new();
     for &term in needs {
+        if needs.len()>=16 && !term.is_empty() && term.chars().all(boundary) {
+            pending.insert(term);
+            continue;
+        }
         // Preserve the case-sensitive phrase evidence as well as a
         // folded spelling when they occur at different positions.
         let phrase=term.contains(' ');
@@ -244,6 +252,11 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
         if boundary(c) {lo.get_or_insert(i);}
         else if let Some(start)=lo.take() {
             let word=&text[start..i];
+            // Remove even a prefix match. Only the first occurrence of
+            // each token supplies its independent witness in either path.
+            if !pending.is_empty() && pending.remove(&lower[start..i]) && i>prefix.len() {
+                spans.push((start,i));
+            }
             let long=word.len()>=12 && word.bytes().all(|c|c.is_ascii_alphabetic());
             if i>prefix.len() && (!word.is_ascii() || long && start<640) {
                 // Keep one adjacent lexical neighbor when accent folding
@@ -453,6 +466,19 @@ mod tests {
         docs[0].quotes[1].0=302;
         assert!(doc_frame_at(&docs,&[0,1],1,true).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn single_pass_witnesses_match_scalar_cut() {
+        let terms=["bridge","tall","lamp","side","TALL","x","lamp post","face","faces",
+                   "man","مركز","x1","fig","bear"];
+        let repeated=terms.repeat(3);
+        for body in ["Bridge tall Bridge x1x1 x1 long side. BEAR bear lamp post مركز.",
+                     "lamp post faces lighthouse, façade! fig man. tall—TALL bridge x."] {
+            for at in 0..body.len() {
+                assert_eq!(cut(body,at,&terms),cut(body,at,&repeated));
+            }
+        }
     }
 
     #[test]

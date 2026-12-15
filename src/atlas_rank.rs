@@ -18,13 +18,45 @@ use std::time::Instant;
 
 const BLOCK: usize = 64;
 
+// A projection permutes positions in its own list, not global IDs.
+enum Order {
+    Short(Vec<u16>),
+    Wide(Vec<u32>),
+}
+
+impl Order {
+    fn new(rows:Vec<u32>)->Self {
+        if rows.len()<=u16::MAX as usize+1 {
+            let mut short=Vec::with_capacity(rows.len());
+            short.extend(rows.into_iter().map(|i|i as u16));
+            Self::Short(short)
+        } else {Self::Wide(rows)}
+    }
+
+    fn bytes(&self)->usize {
+        match self {
+            Self::Short(v)=>2*v.capacity(),
+            Self::Wide(v)=>4*v.capacity(),
+        }
+    }
+
+    #[inline]
+    fn visit(&self,block:usize,mut emit:impl FnMut(u32)) {
+        let start=block*BLOCK;
+        match self {
+            Self::Short(v)=>for &i in &v[start..(start+BLOCK).min(v.len())] {emit(i as u32);},
+            Self::Wide(v)=>for &i in &v[start..(start+BLOCK).min(v.len())] {emit(i);},
+        }
+    }
+}
+
 // The reciprocal BM25 saturation, after subtracting its constant term,
 // is proportional to (x + 3L) / w at global mean length x. Each posting
 // is a line in x. The lower envelope of any suffix is concave, so chords
 // of that envelope cannot exceed its true minimum. One local index thus
 // works even as other segments change the global normalization.
 struct Projection {
-    order: Vec<u32>,
+    order: Order,
     // Suffix minima at x=0, m/2, m and 2m, then the least slope.
     knots: Vec<[f64; 5]>,
     // Independent minima in document order for block-max WAND.
@@ -57,7 +89,7 @@ impl Projection {
         let blocks=rows.chunks(BLOCK).map(|chunk|chunk.iter().map(|&(d,w)|
             (m+3.0*lens[d as usize] as f64)/w as f64
         ).fold(f64::INFINITY,f64::min)).collect();
-        Self { order, knots, blocks }
+        Self { order:Order::new(order), knots, blocks }
     }
 
     // For L >= 0, (x + 3L)/x >= (m + 3L)/max(x,m). The bound remains
@@ -148,8 +180,60 @@ impl Dictionary {
     }
 }
 
+// The source intervals remain independent even when contiguous in RAM.
+// ends indexes interval boundaries by doc. Each interval records its
+// absolute source offset and its exclusive UTF-8 end in text.
+struct QuotePool {
+    ends:Vec<u32>,
+    spans:Vec<(u32,u32)>,
+    text:String,
+}
+
+impl QuotePool {
+    fn pack(docs:&mut [Doc])->Result<Self> {
+        let count=docs.iter().map(|d|d.quotes.len()).sum::<usize>();
+        let bytes=docs.iter().flat_map(|d|&d.quotes).map(|(_,q)|q.len()).sum::<usize>();
+        ensure!(count<=u32::MAX as usize && bytes<=u32::MAX as usize,"oversized quote pool");
+        let mut ends=Vec::with_capacity(docs.len()+1);
+        let mut spans=Vec::with_capacity(count+1);
+        let mut text=String::with_capacity(bytes);
+        ends.push(0);
+        spans.push((0,0));
+        for d in docs {
+            for (offset,q) in std::mem::take(&mut d.quotes) {
+                text.push_str(&q);
+                spans.push((u32::try_from(offset)?,text.len() as u32));
+            }
+            ends.push((spans.len()-1) as u32);
+        }
+        Ok(Self{ends,spans,text})
+    }
+
+    fn bytes(&self)->usize {
+        self.text.capacity()+4*self.ends.capacity()+8*self.spans.capacity()+3*32
+    }
+
+    #[inline]
+    fn iter(&self,doc:usize)->impl Iterator<Item=(usize,&str)> {
+        let a=self.ends[doc] as usize;
+        let b=self.ends[doc+1] as usize;
+        self.spans[a..=b].windows(2).map(move |pair|{
+            (pair[1].0 as usize,&self.text[pair[0].1 as usize..pair[1].1 as usize])
+        })
+    }
+
+    // Only the evidence evaluator needs ownership of all intervals.
+    fn hydrate(&self,doc:usize,d:&Doc)->Doc {
+        Doc{url:d.url.clone(),title:d.title.clone(),lang:d.lang.clone(),tier:d.tier.clone(),
+            digest:d.digest,timestamp:d.timestamp,len:d.len,quality:d.quality,seo:d.seo,
+            pagerank:d.pagerank,display:d.display.clone(),
+            quotes:self.iter(doc).map(|(at,s)|(at,s.to_owned())).collect()}
+    }
+}
+
 struct Resident {
     docs:Vec<Doc>,
+    quotes:QuotePool,
     columns:Dictionary,
     lens:Vec<u32>,
     avg:f64,
@@ -215,37 +299,39 @@ impl Segment {
         let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
         let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
-        // Empty entries stand for words already covered by the measured
-        // index. No extra B-tree lookup or copy of each recovered key in
-        // an uncertainty set. Membership in the second dictionary is the
-        // proof that a body score came only from the retained passage.
-        let mut extra=HashMap::<String,Rows>::new();
-        if !exact_words {
-            extra.extend(atlas.columns.keys().filter(|k|!k.starts_with('^')).map(|k|(k.clone(),Vec::new())));
-        }
         let mut segment=Self::new(atlas,ids)?;
+        // Borrow measured words after packing. Avoid cloning their strings
+        // or reserving an empty Vec for every already-covered body term.
+        let main=&segment.index.columns;
+        let mut covered=std::collections::HashSet::<&[u8]>::new();
+        if !exact_words {
+            covered.extend(main.bounds.windows(2).filter_map(|pair|{
+                let key=&main.keys[pair[0].0 as usize..pair[1].0 as usize];
+                (!key.starts_with(b"^")).then_some(key)
+            }));
+        }
+        let mut extra=HashMap::<String,Rows>::new();
         for (i,d) in segment.index.docs.iter().enumerate() {
             let append=|list:&mut Rows,weight:u32| {
                 if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
                     *w+=weight;
                 } else {list.push((i as u32,weight));}
             };
-            for (field,text,weight) in [(0,&d.display,5u32),(1,&d.title,25),(2,&d.url,2)]
-                .into_iter().chain(d.quotes.iter().filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(0,q,5))) {
+            for (field,text,weight) in [(0,d.display.as_str(),5u32),(1,d.title.as_str(),25),(2,d.url.as_str(),2)]
+                .into_iter().chain(segment.index.quotes.iter(i)
+                    .filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(0,q,5))) {
                 if field==0 && exact_words {continue;}
                 draft_bag(text,|word|{
                     if field!=0 {append(extra.entry(format!(":{field}{word}")).or_default(),weight);}
-                    if !exact_words && !word.is_empty() && word.len()<=128 {
-                        if let Some(list)=extra.get_mut(word) {
-                            if !list.is_empty() {append(list,weight);}
-                        } else {
-                            extra.insert(word.to_owned(),vec![(i as u32,weight)]);
-                        }
+                    if !exact_words && !word.is_empty() && word.len()<=128
+                        && !covered.contains(word.as_bytes()) {
+                        if let Some(list)=extra.get_mut(word) {append(list,weight);}
+                        else {extra.insert(word.to_owned(),vec![(i as u32,weight)]);}
                     }
                 })?;
             }
         }
-        extra.retain(|_,list|!list.is_empty());
+        drop(covered);
         let mut extra=extra.into_iter().collect::<Vec<_>>();
         extra.sort_unstable_by(|a,b|a.0.cmp(&b.0));
         let bytes=extra.iter().map(|(k,_)|k.len()).sum();
@@ -293,33 +379,32 @@ impl Segment {
         (bits,n,tokens)
     }
 
-    fn new(index:Atlas, ids:Vec<i64>) -> Result<Self> {
+    fn new(mut index:Atlas, ids:Vec<i64>) -> Result<Self> {
         ensure!(index.profile==Profile::Balanced, "live search requires Balanced segments");
         ensure!(ids.len()==index.docs.len() && !ids.is_empty() && ids[0]>0
                 && ids.windows(2).all(|p| p[0]<p[1]), "invalid Atlas document map");
         let tokens = index.lens.iter().map(|&n| u64::from(n)).sum();
+        let quotes=QuotePool::pack(&mut index.docs)?;
         let mut projected = BTreeMap::new();
         // Count capacities, not lengths. Allow for allocator headers, tree
         // occupancy, alignments and separately allocated strings and lists.
-        let mut memory = 4096 + size_of::<Self>() + 8*ids.capacity()
+        let mut memory = 4096 + size_of::<Self>() + 8*ids.capacity()+quotes.bytes()
             + size_of::<Doc>()*index.docs.capacity() + 4*index.lens.capacity();
         for d in &index.docs {
             memory += d.url.capacity()+d.title.capacity()+d.lang.capacity()
                 + d.tier.capacity()+d.display.capacity()+6*32;
-            memory += d.quotes.capacity()*size_of::<(usize,String)>();
-            memory += d.quotes.iter().map(|(_,q)| q.capacity()+32).sum::<usize>();
         }
         for (k,rows) in &index.columns {
             if rows.len() >= 2*BLOCK {
                 let p = Projection::build(rows, &index.lens, index.avg);
-                memory += 256 + k.len() + 4*p.order.capacity() + 40*p.knots.capacity()
+                memory += 256 + k.len() + p.order.bytes() + 40*p.knots.capacity()
                     + 8*p.blocks.capacity();
                 projected.insert(k.clone(), p);
             }
         }
         let columns = Dictionary::pack(index.columns)?;
         memory += columns.bytes();
-        let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
+        let index = Resident { docs:index.docs, quotes, lens:index.lens, avg:index.avg, columns };
         Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
             draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new(),evidence:None,simple_display:Vec::new(),aligned_display:Vec::new() })
     }
@@ -751,13 +836,13 @@ fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)]
     let value = |d:u32,w:u32| idf * packed::saturation(w,norm(lens[d as usize],avg));
     if let Slice::Hot(hot,_,_)=segment {
         if let Some(p) = hot.projected.get(key).filter(|_|out.wanted>0) {
-            for (b, indices) in p.order.chunks(BLOCK).enumerate() {
+            for b in 0..p.knots.len() {
                 out.certify();
                 if p.ceiling(b,hot.index.avg,avg,idf)*BOOST_BOUND < out.floor { break; }
-                for &idx in indices {
+                p.order.visit(b,|idx|{
                     let (d,w) = list[idx as usize];
                     if !segment.hidden(d) {out.push(s,d,segment.id(d),value(d,w));}
-                }
+                });
             }
             return;
         }
@@ -1037,11 +1122,28 @@ impl Tape {
         count
     }
 }
+// Keep FIFO eviction and the same byte and count ceilings. Look up by
+// generation and ordinal without walking up to 256 normalized documents.
 #[derive(Default)]
 struct Tapes {
-    entries:std::collections::VecDeque<((u64,u32),Tape)>,
+    entries:HashMap<(u64,u32),Box<Tape>>,
+    fifo:std::collections::VecDeque<(u64,u32)>,
     bytes:usize,
 }
+
+impl Tapes {
+    fn insert(&mut self,key:(u64,u32),tape:Tape,limit:usize) {
+        if tape.cost>limit || self.entries.contains_key(&key) {return;}
+        while self.bytes>limit-tape.cost || self.entries.len()>=256 {
+            let oldest=self.fifo.pop_front().unwrap();
+            self.bytes-=self.entries.remove(&oldest).unwrap().cost;
+        }
+        self.bytes+=tape.cost;
+        self.fifo.push_back(key);
+        self.entries.insert(key,Box::new(tape));
+    }
+}
+
 thread_local! {
     static TAPES:std::cell::RefCell<Tapes> = std::cell::RefCell::new(Tapes::default());
 }
@@ -1067,11 +1169,11 @@ fn ascii_occurrences(text:&str,terms:&[String])->u32 {
     count
 }
 
-fn direct_frequency(d:&Doc,terms:&[String])->Option<u32> {
-    let fields=[(&d.display,5),(&d.title,25),(&d.url,2)];
+fn direct_frequency<'a>(d:&'a Doc,terms:&[String],quotes:impl Iterator<Item=(usize,&'a str)>)->Option<u32> {
+    let fields=[(d.display.as_str(),5),(d.title.as_str(),25),(d.url.as_str(),2)];
     let mut bytes=0;
     let mut sum=0;
-    for (field,weight) in fields.into_iter().chain(d.quotes.iter()
+    for (field,weight) in fields.into_iter().chain(quotes
         .filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(q,5))) {
         bytes+=field.len();
         if bytes>1024 || !field.is_ascii() {return None;}
@@ -1083,7 +1185,7 @@ fn direct_frequency(d:&Doc,terms:&[String])->Option<u32> {
 fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str,
                     terms:&[String])->Result<u32> {
     if let (None,Slice::Hot(h,_,_))=(db,seg) {
-        if let Some(n)=direct_frequency(&h.index.docs[doc as usize],terms) {return Ok(n);}
+        if let Some(n)=direct_frequency(&h.index.docs[doc as usize],terms,h.index.quotes.iter(doc as usize)) {return Ok(n);}
     }
     let source=match seg {
         Slice::Hot(s,_,_)=>s.source_id,
@@ -1092,8 +1194,8 @@ fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str,
     let key=(source,doc);
     let limit=crate::memory::display_cache();
     if limit!=0 {
-        if let Some(count)=TAPES.with(|cache|cache.borrow().entries.iter()
-            .find(|(k,_)|*k==key).map(|(_,t)|t.frequency(needle))) {return Ok(count);}
+        if let Some(count)=TAPES.with(|cache|cache.borrow().entries.get(&key)
+            .map(|t|t.frequency(needle))) {return Ok(count);}
     }
     let id=seg.id(doc);
     let tape=if let Some(db)=db {
@@ -1114,21 +1216,14 @@ fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str,
         let Slice::Hot(h,_,_)=seg else {anyhow::bail!("missing passage reader");};
         let d=&h.index.docs[doc as usize];
         let mut tape=Tape::new(&store::Document{text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()})?;
-        for (at,q) in &d.quotes {
-            if *at>=d.display.len() {tape.append_quote(q)?;}
+        for (at,q) in h.index.quotes.iter(doc as usize) {
+            if at>=d.display.len() {tape.append_quote(q)?;}
         }
         tape
     };
     let frequency=tape.frequency(needle);
     if tape.cost<=limit {
-        TAPES.with(|cache|{
-            let mut cache=cache.borrow_mut();
-            while cache.bytes+tape.cost>limit || cache.entries.len()>=256 {
-                if let Some((_,old))=cache.entries.pop_front() {cache.bytes-=old.cost;} else {break;}
-            }
-            cache.bytes+=tape.cost;
-            cache.entries.push_back((key,tape));
-        });
+        TAPES.with(|cache|cache.borrow_mut().insert(key,tape,limit));
     }
     Ok(frequency)
 }
@@ -1577,7 +1672,14 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
         let hydrated;
         let inspect=q.evidence || q.evidence_only;
         let d=match segments[p.segment as usize] {
-            Slice::Hot(seg,_,true) if !inspect || db.is_none()=>&seg.index.docs[p.doc as usize],
+            Slice::Hot(seg,_,true) if !inspect || db.is_none()=>{
+                let i=p.doc as usize;
+                let d=&seg.index.docs[i];
+                if inspect && seg.index.quotes.ends[i]!=seg.index.quotes.ends[i+1] {
+                    hydrated=seg.index.quotes.hydrate(i,d);
+                    &hydrated
+                } else {d}
+            }
             _=>{
                 let Some(row)=load_document(db.context("missing shared source")?,p.id,inspect)?
                     else {return Ok(None);};
@@ -1589,6 +1691,15 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
             (Some(fast),Slice::Hot(seg,_,true)) if !d.display.is_empty() &&
                 (if fast.unicode {&seg.aligned_display} else {&seg.simple_display})
                     .get(p.doc as usize)==Some(&true)=>(None,fast.snippet(&d.display)),
+            (_,Slice::Hot(seg,_,true)) if !inspect=>{
+                let mut snippet=crate::passage::excerpt(&d.display,&anchors);
+                if snippet.is_empty() {
+                    if let Some((_,q))=seg.index.quotes.iter(p.doc as usize).next() {
+                        snippet=crate::passage::excerpt(q,&anchors);
+                    }
+                }
+                (None,snippet)
+            }
             _=>super::excerpt(d,&plan,&anchors,inspect,q.evidence_only,false),
         };
         if q.evidence_only {
@@ -1777,6 +1888,59 @@ mod tests {
     }
 
     #[test]
+    fn projection_order_preserves_last_u16_and_wider_ordinals() {
+        for n in [65_535u32,65_536,65_537] {
+            let order=Order::new((0..n).rev().collect());
+            assert_eq!(matches!(&order,Order::Short(_)),n<=65_536);
+            let mut seen=Vec::new();
+            for block in 0..(n as usize).div_ceil(BLOCK) {
+                order.visit(block,|i|seen.push(i));
+            }
+            assert!(seen.into_iter().eq((0..n).rev()));
+        }
+    }
+
+    #[test]
+    fn packed_quotes_preserve_offsets_empty_docs_unicode_and_evidence()->Result<()> {
+        let docs=||vec![Doc::default(),
+            Doc{display:"lead".into(),quotes:vec![(0,"lead".into()),(70_000,"Café".into()),
+                (80_000,"الجسر".into())],tier:"passage".into(),digest:[7;32],..Default::default()},
+            Doc::default(),Doc{quotes:vec![(5,"ending".into())],..Default::default()}];
+        let mut packed=docs();
+        let pool=QuotePool::pack(&mut packed)?;
+        for (i,d) in docs().into_iter().enumerate() {
+            assert!(packed[i].quotes.is_empty());
+            assert_eq!(pool.hydrate(i,&packed[i]),d);
+        }
+        let mut index=fixture(0..1);
+        index.docs[0].display=String::new();
+        index.docs[0].quotes=vec![(73,"a bridge".into())];
+        let segments=[Arc::new(Segment::new(index,vec![4])?)];
+        for strict in [false,true] {
+            let q=Search{q:"a".into(),lexical:true,evidence_only:strict,..Default::default()};
+            let page=search_segments(&segments,&q)?.unwrap();
+            assert_eq!(page["results"][0]["id"],4);
+            assert_eq!(page["results"][0]["snippet"],"a bridge");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_tapes_obey_fifo_byte_count_and_source_identity() {
+        let tape=||Tape{fields:Default::default(),cost:256};
+        let mut tapes=Tapes::default();
+        for i in 0..300u32 {tapes.insert((1,i),tape(),256*300);}
+        assert_eq!((tapes.entries.len(),tapes.bytes),(256,256*256));
+        assert!(!tapes.entries.contains_key(&(1,43)));
+        assert!(tapes.entries.contains_key(&(1,44)));
+        tapes.insert((2,299),tape(),512);
+        assert!(tapes.entries.contains_key(&(1,299)));
+        assert!(tapes.entries.contains_key(&(2,299)));
+        tapes.insert((3,299),tape(),255);
+        assert_eq!((tapes.entries.len(),tapes.bytes),(2,512));
+    }
+
+    #[test]
     fn adaptive_verification_matches_normalized_tapes()->Result<()> {
         let mut d=Doc {display:"A-a a A!! aba B. b".into(),title:"A A B".into(),
             url:"https://a.a/A-b".into(),quotes:vec![(0,"a a".into()),(100,"B A a".into())],
@@ -1785,13 +1949,14 @@ mod tests {
             text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()
         })?;
         tape.append_quote(&d.quotes[1].1)?;
+        let pool=QuotePool::pack(std::slice::from_mut(&mut d))?;
         for q in ["a a","a a a","a b","a b a","b b","b b b","aba b","b https"] {
             let terms=crate::tokenize::words(q)?;
             let needle=format!("\0{}\0",terms.join("\0"));
-            assert_eq!(direct_frequency(&d,&terms),Some(tape.frequency(&needle)));
+            assert_eq!(direct_frequency(&d,&terms,pool.iter(0)),Some(tape.frequency(&needle)));
         }
         d.display="café".into();
-        assert_eq!(direct_frequency(&d,&["a".into(),"a".into()]),None);
+        assert_eq!(direct_frequency(&d,&["a".into(),"a".into()],pool.iter(0)),None);
         Ok(())
     }
 
@@ -1834,11 +1999,11 @@ mod tests {
                     packed::saturation(w,norm(index.lens[d as usize],x))<=ceiling));
             }
             let mut max: f64 = 0.0;
-            for (i,chunk) in p.order.chunks(BLOCK).enumerate().rev() {
-                for &entry in chunk {
+            for i in (0..p.knots.len()).rev() {
+                p.order.visit(i,|entry|{
                     let (d,w)=rows[entry as usize];
                     max=max.max(packed::saturation(w,norm(index.lens[d as usize],x)));
-                }
+                });
                 assert!(max<=p.ceiling(i,m,x,1.0));
             }
         }

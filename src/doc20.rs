@@ -48,7 +48,9 @@ pub(super) fn boundaries(docs:&[Doc],columns:&Columns)->Vec<usize> {
     }
     let total=costs.iter().sum::<usize>();
     let min_groups=n.div_ceil(cap-1);
-    let groups=total.div_ceil(2_500_000).max(min_groups).min((n/(cap/2+1)).max(min_groups));
+    // A target near 3 MiB keeps the common lexicon amortized across
+    // enough rows without forcing uniformly heavy files to the row cap.
+    let groups=total.div_ceil(3_145_728).max(min_groups).min((n/(cap/2+1)).max(min_groups));
     let mean=total/groups;
     let mut bounds=Vec::with_capacity(groups);
     let mut start=0;
@@ -137,10 +139,10 @@ pub(super) fn pack(docs:&[Doc],order:&[usize],dict:&[u8])->Result<Vec<u8>> {
     drop(text);
     for d in docs {raw.extend(d.digest);}
     ensure!(raw.len()<=MAX_RAW && dict.len()<=DICT,"large joint document frame");
-    if dict.is_empty() {return frame(&raw,12);}
+    if dict.is_empty() {return frame(&raw,18);}
     let mut block=TAG.to_vec();
     blob(&mut block,&zstd::bulk::compress(dict,3)?);
-    let mut codec=zstd::bulk::Compressor::with_dictionary(12,dict)?;
+    let mut codec=zstd::bulk::Compressor::with_dictionary(18,dict)?;
     block.extend(codec.compress(&raw)?);
     let mut file=Vec::new();
     put(&mut file,raw.len());

@@ -294,7 +294,60 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) ->
     )
 }
 
+// The supervisor sends exactly these five arguments to the private subprocess.
+// Avoid building the crawler and query command trees for each short-lived
+// compiler. All other invocations, including help and errors, go through Clap.
+fn worker_args(args:&[std::ffi::OsString])->Option<(&std::path::Path,u32)> {
+    let [directory,path,memory,number,command]=args else {return None;};
+    if directory!="--dir" || memory!="--ram-mib" || command!="snapshot-worker" {
+        return None;
+    }
+    let dir=std::path::Path::new(path);
+    let text=number.to_str()?;
+    let ram=text.parse::<u32>().ok()?;
+    if !dir.is_absolute() || !(32..=512).contains(&ram) || text!=ram.to_string() {
+        return None;
+    }
+    Some((dir,ram))
+}
+
+#[cfg(test)]
+#[test]
+fn private_worker_requires_the_supervisors_exact_arguments() {
+    use std::ffi::OsString;
+    let path=std::env::current_dir().unwrap();
+    let mut args=vec![OsString::from("--dir"),path.clone().into_os_string(),
+        "--ram-mib".into(),"64".into(),"snapshot-worker".into()];
+    assert_eq!(worker_args(&args),Some((path.as_path(),64)));
+    for ram in ["31","513","-1","1.5","nan","032"] {
+        args[3]=ram.into();
+        assert!(worker_args(&args).is_none());
+    }
+    args[3]="64".into();
+    args.push("--help".into());
+    assert!(worker_args(&args).is_none());
+    args.pop();
+    args[4]="serve".into();
+    assert!(worker_args(&args).is_none());
+    args[4]="snapshot-worker".into();
+    args[1]="--help".into();
+    assert!(worker_args(&args).is_none());
+}
+
 fn run() -> Result<Value> {
+    let raw=std::env::args_os().skip(1);
+    if raw.len()==5 {
+        let args=raw.collect::<Vec<_>>();
+        if let Some((dir,ram))=worker_args(&args) {
+            ingest::configure_staging(false);
+            sift::segments::configure(true,false);
+            crawl::configure_demand(false);
+            sift::tokens::configure(false);
+            sift::memory::configure(ram,1,0,server::Access::default().query_cache_mib);
+            sift::live::configure(None,ram,false);
+            return sift::live::worker(dir);
+        }
+    }
     let args = Cli::parse();
     ensure!(!args.auto.emergency_read_only || args.action.is_none(),
             "--emergency-read-only starts its own listener and cannot be combined with commands");

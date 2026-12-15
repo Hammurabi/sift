@@ -280,12 +280,18 @@ struct Slot {
 }
 
 impl Slot {
+    // Let a one-shot worker exit while the supervisor checks and commits
+    // the final reply. Drop retains the same kill/reap deadline.
+    fn finish_input(&mut self) {
+        if let Some(worker)=self.compiler.as_mut() {drop(worker.child.stdin.take());}
+    }
+
     fn run(&mut self,dir:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicBool)->Result<Prepared> {
         // Taking ownership guarantees a failed, cancelled or panicking job
         // kills its worker before the supervisor attempts stage cleanup.
         let mut old=self.compiler.take();
         if let Some(worker)=old.as_mut() {
-            if worker.child.try_wait()?.is_some() {old=None;}
+            if worker.child.stdin.is_none() || worker.child.try_wait()?.is_some() {old=None;}
         }
         let mut compiler=match old {
             // A prestarted one-shot compiler counts on its first use.

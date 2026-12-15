@@ -177,7 +177,7 @@ impl Vocabulary {
     fn push(&mut self, d: &Document) -> Result<()> {
         let tape = &mut self.tape;
         let i = tape.lengths.len();
-        ensure!(i < 100_000, "split Atlas publication");
+        ensure!(i < 32_768, "split Atlas publication");
         let start = tape.count;
         for (f,field) in [&d.text, &d.title, &d.url].into_iter().enumerate() {
             let words = tokenize::stream_words(field)?;
@@ -298,26 +298,22 @@ fn grams(field: &[u8], mut emit: impl FnMut(Gram)) {
     }
 }
 
+#[path = "gram20.rs"]
+mod gram20;
+
 // Candidate estimation can affect selection only. Retained phrase
 // frequencies are recomputed from all occurrences, including overlaps.
 fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
-    let mut counts = HashMap::<Gram,u32>::new();
+    let mut counts=gram20::Counts::new(tape.count);
     let mut events = Vec::new();
     for fields in tape.fields.chunks_exact(3) {
         events.clear();
         for field in fields {
-            grams(field, |g| events.push(g));
+            grams(field, |g| events.push(gram20::key(g)));
         }
         events.sort_unstable();
         events.dedup();
-        for &g in &events {
-            if let Some(n)=counts.get_mut(&g) { *n+=1; }
-            else if counts.len()<MAX_CANDIDATES { counts.insert(g,1); }
-            else {
-                // Misra-Gries cancellation over per-document incidences.
-                counts.retain(|_,n| { *n-=1; *n!=0 });
-            }
-        }
+        for &g in &events {counts.vote(g);}
     }
     drop(events);
     let small = tape.count <= 65_535;
@@ -329,7 +325,7 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
     // Bound the selection workspace by k, independent of the number of
     // observed grams. The tie break is total, so each cut is lossless.
     let mut order=Vec::with_capacity(2*limit);
-    for (gram @ [a,b,c],support) in counts {
+    for (gram @ [a,b,c],support) in counts.entries() {
         // Ratio to expected independent document support, clipped to
         // eight bits of log-lift. Square-root support limits the fraction
         // of the byte budget spent on very frequent grammatical phrases.

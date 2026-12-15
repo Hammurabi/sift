@@ -483,6 +483,10 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             if let Some(p)=m.parts.first() {
                 ensure!(p.file==format!("{}/0000/atlas.sft",job.name) && !p.ids.is_empty()
                     && p.bytes==m.bytes && p.bytes<=allowance,"invalid draft worker output");
+                if append && !maintenance && !compact && !pressure &&
+                    p.ids.last().is_some_and(|&id|id>=high) {
+                    slot.finish_input();
+                }
                 validate_file(root,&p.file,p.bytes,Some(&m.token))?;
             }
             sync_dir(&path)?;
