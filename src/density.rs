@@ -216,7 +216,8 @@ pub(super) fn select<'a>(
     let (managed, premium, total) = db.prepare_cached(
         "SELECT sparse+premium,premium_bytes,n_full+n_passage+n_compact
          FROM density_counts JOIN live_counts USING(id) WHERE id=1"
-    )?.query_row([], |r| Ok((r.get::<_,u64>(0)?, r.get::<_,u64>(1)?, r.get::<_,u64>(2)?)))?;
+    )?.query_row([], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?)))?;
+    let (managed,premium,total) = (u64::try_from(managed)?,u64::try_from(premium)?,u64::try_from(total)?);
     let target = u64::from(policy.target);
     // At startup schema pages dominate bytes/document. Wait for samples.
     let scale = if total < 512 { 1.0 } else {

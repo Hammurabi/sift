@@ -66,7 +66,7 @@ fn changes(db: &Connection, after_id: i64, limit: usize) -> Result<Value> {
     let mut stmt = db.prepare_cached(&urls::expand(db,
         "SELECT id,d.url,timestamp,tier,lower(hex(digest)) FROM docs d
          WHERE id>? ORDER BY id LIMIT ?")?)?;
-    let mut rows = stmt.query(params![after_id, limit + 1])?;
+    let mut rows = stmt.query(params![after_id, (limit+1) as i64])?;
     let mut docs = Vec::new();
     let mut next = after_id;
     let mut more = false;

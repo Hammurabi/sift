@@ -6,14 +6,18 @@ if [ "$#" -gt 0 ]; then
     exec sift --dir /data "$@"
 fi
 for flag in "${SIFT_SERVE_ONLY:-false}" "${SIFT_NO_SEED:-false}" "${SIFT_NO_CRAWL:-false}" \
-    "${SIFT_STARTER_SITES:-false}" "${SIFT_NO_STARTER_SITES:-false}" "${SIFT_DIRECT_PACK:-false}"; do
+    "${SIFT_STARTER_SITES:-false}" "${SIFT_NO_STARTER_SITES:-false}" "${SIFT_DIRECT_PACK:-false}" \
+    "${SIFT_TOKEN_COMPRESSION:-false}" "${SIFT_DISCOVERY:-false}" "${SIFT_EMERGENCY_READ_ONLY:-false}"; do
     case "$flag" in
         true|false) ;;
-        *) echo "Use true or false for SIFT_SERVE_ONLY, SIFT_NO_SEED, SIFT_NO_CRAWL, SIFT_STARTER_SITES, SIFT_NO_STARTER_SITES and SIFT_DIRECT_PACK" >&2; exit 2 ;;
+        *) echo "Boolean SIFT settings must be true or false" >&2; exit 2 ;;
     esac
 done
 set -- --dir /data --lan --allow-host "${SIFT_BIND_IP:-127.0.0.1}:${SIFT_PORT:-8787}" \
     --ram-mb "${SIFT_RAM_MB:-1024}" --query-cache-mib "${SIFT_QUERY_CACHE_MIB:-8}"
+if [ "${SIFT_EMERGENCY_READ_ONLY:-false}" = true ]; then
+    exec sift "$@" --bind 0.0.0.0:8787 --emergency-read-only --search-workers "${SIFT_SEARCH_WORKERS:-4}"
+fi
 if [ "${SIFT_SERVE_ONLY:-false}" = true ]; then
     exec sift "$@" serve --bind 0.0.0.0:8787 --workers "${SIFT_SEARCH_WORKERS:-4}"
 fi
@@ -30,6 +34,13 @@ set -- "$@" --bind 0.0.0.0:8787 \
     --rank-interval-secs "${SIFT_RANK_INTERVAL_SECS:-21600}" \
     --maintenance-interval-secs "${SIFT_MAINTENANCE_INTERVAL_SECS:-900}"
 
+set -- "$@" --news-refresh-minutes "${SIFT_NEWS_REFRESH_MINUTES:-0}" \
+    --integrity-interval-secs "${SIFT_INTEGRITY_INTERVAL_SECS:-86400}" \
+    --emergency-free-bytes "${SIFT_EMERGENCY_FREE_BYTES:-0}"
+if [ "${SIFT_TOKEN_COMPRESSION:-false}" = true ]; then set -- "$@" --token-compression; fi
+if [ "${SIFT_DISCOVERY:-false}" = true ]; then
+    set -- "$@" --discovery --target-page-bytes "${SIFT_TARGET_PAGE_BYTES:-640}" --premium-percent "${SIFT_PREMIUM_PERCENT:-3}"
+fi
 if [ "${SIFT_NO_SEED:-false}" = true ]; then set -- "$@" --no-seed; fi
 if [ "${SIFT_NO_CRAWL:-false}" = true ]; then set -- "$@" --no-crawl; fi
 if [ "${SIFT_STARTER_SITES:-false}" = true ]; then set -- "$@" --starter-sites; fi

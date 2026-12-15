@@ -1,0 +1,9 @@
+Qwen4 vocabulary
+
+Source: Qwen team, https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/tiktoken.model
+License: Apache License 2.0, reproduced in Qwen4.txt.
+SIFT repacked 248,044 ordinary byte ranks into token-data/v1-*.b64, added 120 web phrases,
+Unicode classes and three canonical code-length tables. No weights are included.
+The scripts in tools/generate_tokens.py and benchmarks/tokenizers.py describe these changes.
+Code lengths use aggregate frequencies from Universal Dependencies Parallel UD treebanks.
+See docs/tokenizers.md for citations and upstream terms.

@@ -119,9 +119,9 @@ fn finish(db:&mut Connection,source:usize,i:usize,count:u64)->Result<()> {
             params![&bits,i64::try_from(count)?,source as i64])?;
     }
     if source == CCI {
-        ensure!(!tx.prepare_cached("SELECT 1 FROM cci_waiting WHERE shard=?")?.exists([i])?,
+        ensure!(!tx.prepare_cached("SELECT 1 FROM cci_waiting WHERE shard=?")?.exists([i as i64])?,
                 "cannot finish CCI with unplaced URLs");
-        tx.execute("DELETE FROM cci_cursor WHERE shard=?", [i])?;
+        tx.execute("DELETE FROM cci_cursor WHERE shard=?", [i as i64])?;
     }
     tx.commit()?;
     Ok(())
@@ -149,7 +149,7 @@ pub(crate) fn drain(db:&Connection, cap:usize, slots:usize)->Result<usize> {
     let limit=slots.min(cap.saturating_sub(crawl::queue_len(db)?)).min(64);
     if limit==0 { return Ok(0); }
     let items=db.prepare_cached("SELECT shard,offset,url FROM cci_waiting ORDER BY shard,offset LIMIT ?")?
-        .query_map([limit],|r| Ok((r.get::<_,u32>(0)?,r.get::<_,u32>(1)?,r.get::<_,String>(2)?)))?
+        .query_map([limit as i64],|r| Ok((r.get::<_,u32>(0)?,r.get::<_,u32>(1)?,r.get::<_,String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut added=0;
     for (shard,offset,url) in items {
@@ -174,10 +174,10 @@ fn accept_batch(db:&mut Connection, shard:usize, offset:usize, urls:&[String],
     tx.execute("INSERT INTO cci_cursor(shard,consumed,accepted,complete) VALUES(?,?,?,?)
         ON CONFLICT(shard) DO UPDATE SET consumed=excluded.consumed,
         accepted=accepted+excluded.accepted, complete=excluded.complete",
-        params![shard,end,added,end==sample || urls.len()<cci::BATCH])?;
+        params![shard as i64,end as i64,added as i64,end==sample || urls.len()<cci::BATCH])?;
     for (pos,url) in urls.iter().enumerate().skip(count) {
         tx.prepare_cached("INSERT INTO cci_waiting(shard,offset,url) VALUES(?,?,?)")?
-            .execute(params![shard,offset+pos,url])?;
+            .execute(params![shard as i64,(offset+pos) as i64,url])?;
     }
     tx.commit()?;
     if count<urls.len() { return Err(FrontierFull.into()); }
@@ -202,7 +202,7 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
     ensure!(!store.pressured()?,"storage pressure");
     let accepted=if job.source==CCI {
         let (skip,complete):(usize,bool)=store.db.query_row(
-            "SELECT consumed,complete FROM cci_cursor WHERE shard=?", [*i],
+            "SELECT consumed,complete FROM cci_cursor WHERE shard=?", [*i as i64],
             |r|Ok((r.get::<_,u32>(0)? as usize,r.get(1)?))).optional()?.unwrap_or_default();
         if !complete {
             let mut pos=0;
@@ -218,8 +218,8 @@ fn perform(job:&Job, client:&Client, dir:&std::path::Path, max_queue:usize,
             })?;
             ensure!(pos>=skip, "short CCI sample replay");
         }
-        store.db.query_row("SELECT accepted FROM cci_cursor WHERE shard=?",[*i],
-            |r|r.get::<_,u64>(0)).optional()?.unwrap_or(0)
+        store.db.query_row("SELECT accepted FROM cci_cursor WHERE shard=?",[*i as i64],
+            |r|r.get::<_,i64>(0)).optional()?.unwrap_or(0).try_into()?
     } else {
         let mut sampled=0;
         let mut staging=Vec::new();

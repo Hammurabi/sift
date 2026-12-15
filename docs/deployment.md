@@ -30,7 +30,7 @@ curl -fsS http://192.168.1.20:8787/health
 curl -fsS 'http://192.168.1.20:8787/api/search?q=solar&limit=5'
 ```
 
-**Treat the whole collection as readable by allowed clients.** SIFT serves plain HTTP without authentication. Searches can contain private terms. Use a trusted network, restrict inbound TCP to the intended clients, and keep the port off the public Internet. The HTTP API has no administrative routes. Commands such as `stop`, `remove` and `import` still require local access.
+**Treat the whole collection as readable by allowed clients.** SIFT serves plain HTTP. [Optional bearer authentication](api.md#api-access) is off by default. Use an encrypted tunnel for credentials beyond loopback. Searches can contain private terms. Use a trusted network, restrict inbound TCP to the intended clients, and keep the port off the public Internet. The HTTP API has no administrative routes. Commands such as `stop`, `remove` and `import` still require local access.
 
 Direct LAN binding accepts private IPv4 ranges `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`. SIFT checks the TCP peer and exact Host, requires a matching HTTP Origin if supplied, and rejects cross-site browser fetches. These checks do not authenticate clients. A NAT, tunnel or reverse proxy can hide the original address. Use the numeric IP and port in the browser. Public addresses, DNS aliases and an unrestricted wildcard listener are intentionally excluded.
 
