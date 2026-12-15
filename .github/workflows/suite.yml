@@ -65,6 +65,7 @@ jobs:
           if [[ "$ENGINE" == sift ]]; then
             python3 -I benchmarks/suite/smoke.py sift09
             python3 -I benchmarks/suite/smoke.py sift10
+            python3 -I benchmarks/suite/parity11.py
           fi
       - uses: actions/upload-artifact@v5
         with:

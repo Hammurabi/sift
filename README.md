@@ -23,6 +23,8 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
+[**0.11 benchmarks**](#search-performance) · 3,709 warm top-ten queries/s on one logical CPU · 53.5% fewer host writes with direct packing on a separate whole-page test · [All eleven changes](docs/release11.md)
+
 Try it as an offline Arabic and English research library, a documentation search box or a source finder for a language model. The same executable runs on Windows and Linux. Docker, Chromium and model servers are optional.
 
 <picture>
@@ -193,6 +195,44 @@ The [paired write test](docs/performance.md#write-volume) recorded **45.8% less 
 Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to pause automatic work near the configured budget. For recovery, `--emergency-read-only` opens only the search listener. [Online backups and integrity checks](docs/operations.md#snapshot-and-restore)
 
 ## Search performance
+
+### Nine engines on 100,000 web passages
+
+[All 51 trials](docs/comparison11.md) · [Raw results and hashes](docs/measurements-0.11.json) · [Reproduce locally](benchmarks/suite/protocol.md) · [Run in Actions](https://github.com/Hammurabi/sift/actions/workflows/suite.yml)
+
+**Default SIFT 0.11 served 2.60× as many warm searches per second as 0.10.** This test returns up to ten ranked external IDs per request. One client and the reader share one logical CPU. Thirteen local readers take turns over the same 240 query patterns, with 10,080 warm-ups and 15,600 measured calls per reader. The workload favors repeated terms.
+
+![Local readers compared after a longer warm-up](docs/suite11-steady.svg)
+
+| Local reader | Median queries/s | Range across 13 rounds | p95 |
+| --- | ---: | ---: | ---: |
+| SIFT 0.9 | 1,445 | 1,415–1,474 | 1.325 ms |
+| SIFT 0.10 | 1,429 | 1,406–1,461 | 1.351 ms |
+| **SIFT 0.11** | **3,709** | **3,664–3,743** | **0.771 ms** |
+| 0.11 without segment cache | 1,468 | 1,446–1,520 | 1.326 ms |
+| 0.11 with mapped snapshot | 3,745 | 3,714–3,805 | 0.766 ms |
+| Tantivy | 4,617 | 4,543–4,723 | 0.512 ms |
+| PISA with fields, static | 11,253 | 11,164–11,329 | 0.269 ms |
+
+**Most of the improvement came from reusing verified postings and document maps.** With that cache off, 0.11 was close to 0.10. The optional mapped copy used 9.5% more disk for a 1% higher median than the default. Leave it off unless a test on your collection justifies it. Tantivy led the positional readers. PISA was faster with a static index that omits positions.
+
+#### Storage, indexing and latency
+
+The sequential test ran all 17 configurations on a separate machine. Each imported the same English passages, reopened its store and verified the fields on a deterministic sample. Each passage has a synthetic URL, a fixed title and at most 1,536 normalized body bytes. The figures below include the display copy.
+
+![Total disk use and index build rate for SIFT releases and eight external engines](docs/suite11-storage.svg)
+
+Lucene used **1,072 bytes per passage**, the smallest full positional store here. Default SIFT used 1,485, down from 1,512. The token codec reduced that to 1,302. Retrieving IDs and then one stored result cost more with the token codec, at 2,975 queries/s versus 4,721 by default.
+
+![Warm retrieval rates and p95 latency for all seventeen configurations](docs/suite11-search.svg)
+
+The shorter run measured 5,512 queries/s for SIFT 0.11 versus 2,283 for 0.10. Its CPU and warm-up differ from the rotation above. The four server adapters use loopback HTTP. The local readers use pipes or in-process calls. Compare like workloads. [Startup, mixed writes, memory and per-pass timings](docs/comparison11.md#web-retrieval)
+
+#### Which results survive compression?
+
+![Ranking quality on 300 SciFact claims and 240 Arabic XQuAD questions](docs/suite11-quality.svg)
+
+Default 0.11, token compression, direct packing and both reader options matched the aggregate scores of 0.10. Balanced kept Arabic nDCG@10 at **0.827** but reduced SciFact from **0.609 to 0.540**. Discovery scored **0.468 and 0.282** respectively. These adapted tests shorten both queries and passages. They measure how high judged results rank. Supporting a generated answer also requires checking the retained text. [Judgments and recall](docs/comparison11.md#ranking)
 
 ### Whole pages in SIFT 0.11
 

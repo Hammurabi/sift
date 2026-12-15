@@ -1,0 +1,5765 @@
+{
+  "corpora": {
+    "arabic": {
+      "host": [
+        "Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux",
+        "Architecture: x86_64",
+        "CPU(s): 4",
+        "Model name: Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+        "CANDIDATE 49467264431 6457c1762fc2893f1642695c74b18c90e3c68bf9",
+        "Harness revision: 02d628cb49fa33a9ea426f41ec354582fd3b9fec",
+        "Workflow: 49466407595",
+        "Job: 152275821963"
+      ],
+      "meta": {
+        "attribution": "XQuAD Arabic, Artetxe et al. (2020), derived from SQuAD v1.1",
+        "body_bytes": 264983,
+        "dataset": "arabic",
+        "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+        "documents": 240,
+        "license": "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/",
+        "max_body_bytes": 1536,
+        "normalization": "NFC, lowercase, alphanumeric tokens, ASCII spaces. First whole-word prefix up to 1536 UTF-8 bytes. Queries keep up to eight distinct terms after filtering.",
+        "queries": 240,
+        "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+        "query_policy": "One question per paragraph with a retained normalized answer, ordered by SHA-256 of question ID. Its annotated parent paragraph is the sole positive. Other passages are distractors. Adapted QA retrieval, not exhaustive relevance judgments.",
+        "selection": "Professionally translated Wikipedia paragraphs in XQuAD order.",
+        "source": "https://raw.githubusercontent.com/google-deepmind/xquad/7d30520c717524000f0d9d2f9c10a069acd9d285/xquad.ar.json",
+        "source_sha256": "abdabd7afed5c635d99cca0f3f0d0c9d9ed0bc77451e963c2e4e0638c29e486d"
+      },
+      "results": {
+        "balanced": {
+          "build_s": 0.155531637000081,
+          "check": {
+            "exact": 17,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.34205,
+            "p95_ms": 0.41659,
+            "p99_ms": 0.46079,
+            "qps": 2287.33
+          },
+          "documents_s": 1543.0944123598147,
+          "engine": "balanced",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.32676,
+            "p95_ms": 0.38869,
+            "p99_ms": 0.4715,
+            "qps": 3195.5
+          },
+          "init_s": 0.0005639700000301673,
+          "n": 240,
+          "notes": "Lossy balanced 896 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0032114480000018375,
+          "resources": {
+            "host_output_bytes": 1585152,
+            "idle_rss": 44478464,
+            "sampled_peak_rss": 44867584,
+            "write_to_input": 5.787613139725507
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2184.5333333333333,
+            "index_bytes": 176128,
+            "input_to_store": 0.5223979949951172,
+            "live_database_bytes": 491520,
+            "main_file_bytes": 491520,
+            "premium_documents": 7,
+            "sparse_documents": 233,
+            "total_bytes": 524288
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.28209,
+            "p95_ms": 0.33608,
+            "p99_ms": 0.35745,
+            "qps": 3716.98,
+            "runs": [
+              3713.7,
+              3718.53,
+              3716.98
+            ]
+          }
+        },
+        "direct": {
+          "build_s": 0.07581675000005816,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.33753,
+            "p95_ms": 0.40757,
+            "p99_ms": 0.43979,
+            "qps": 3052.78
+          },
+          "documents_s": 3165.527406540321,
+          "engine": "direct",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.32891,
+            "p95_ms": 0.39274,
+            "p99_ms": 0.50375,
+            "qps": 3200.39
+          },
+          "init_s": 0.0005922849999251412,
+          "n": 240,
+          "notes": "Direct packed bulk writer, 4096 documents per batch, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 4096, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0030955689999245806,
+          "resources": {
+            "host_output_bytes": 1298432,
+            "idle_rss": 32403456,
+            "sampled_peak_rss": 44744704,
+            "write_to_input": 4.740758049852676
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2525.866666666667,
+            "index_bytes": 176128,
+            "input_to_store": 0.4518036713471284,
+            "live_database_bytes": 573440,
+            "main_file_bytes": 573440,
+            "total_bytes": 606208
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.28454,
+            "p95_ms": 0.34436,
+            "p99_ms": 0.38409,
+            "qps": 3661.27,
+            "runs": [
+              3655.37,
+              3673.36,
+              3661.27
+            ]
+          }
+        },
+        "discovery": {
+          "build_s": 0.1315021320000369,
+          "check": {
+            "exact": 6,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 1540,
+            "n": 240,
+            "nonempty": 232,
+            "p50_ms": 0.3355,
+            "p95_ms": 0.39827,
+            "p99_ms": 0.42804,
+            "qps": 2322.84
+          },
+          "documents_s": 1825.0654673791346,
+          "engine": "discovery",
+          "first": {
+            "hits": 1540,
+            "n": 240,
+            "nonempty": 232,
+            "p50_ms": 0.30993,
+            "p95_ms": 0.37722,
+            "p99_ms": 0.4141,
+            "qps": 3381.78
+          },
+          "init_s": 0.0005990739999788275,
+          "n": 240,
+          "notes": "Lossy discovery 640 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.4328290343915344,
+            "ndcg10": 0.4678059788225011,
+            "recall100": 0.5791666666666667
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.003292007000027297,
+          "resources": {
+            "host_output_bytes": 1183744,
+            "idle_rss": 43823104,
+            "sampled_peak_rss": 44720128,
+            "write_to_input": 4.322016013903544
+          },
+          "storage": {
+            "bits_per_pair": 37.033266178566166,
+            "bits_per_token": 29.480305104635242,
+            "bytes_per_doc": 1792,
+            "index_bytes": 94208,
+            "input_to_store": 0.6368280319940476,
+            "live_database_bytes": 397312,
+            "main_file_bytes": 397312,
+            "premium_documents": 5,
+            "sparse_documents": 235,
+            "total_bytes": 430080
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 1540,
+            "n": 720,
+            "nonempty": 232,
+            "p50_ms": 0.28583,
+            "p95_ms": 0.33573,
+            "p99_ms": 0.35782,
+            "qps": 3666.73,
+            "runs": [
+              3659.05,
+              3666.73,
+              3667.82
+            ]
+          }
+        },
+        "elastic": {
+          "build_s": 3.6043365330000086,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 4.93361,
+            "p95_ms": 9.25686,
+            "p99_ms": 13.54357,
+            "qps": 190.88
+          },
+          "documents_s": 66.5864571198184,
+          "engine": "elastic",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 7.35501,
+            "p95_ms": 37.27278,
+            "p99_ms": 46.64113,
+            "qps": 85.24
+          },
+          "init_s": 27.227097271999995,
+          "n": 240,
+          "notes": "Body only, whitespace analyzer, BM25 OR, no request cache, one shard, zero replicas. Entire data directory including _source, metadata and translog.",
+          "quality": {
+            "mrr10": 0.7895138888888888,
+            "ndcg10": 0.8236324606885488,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 29.77281404499999,
+          "resources": {
+            "host_output_bytes": 2498560,
+            "idle_rss": 2680463360,
+            "sampled_peak_rss": 2675585024,
+            "write_to_input": 9.122594354606097
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1724.4083333333333,
+            "index_bytes": null,
+            "input_to_store": 0.6617897926341886,
+            "total_bytes": 413858
+          },
+          "version": "8.17.6",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 3.75348,
+            "p95_ms": 7.57312,
+            "p99_ms": 10.40634,
+            "qps": 245.87,
+            "runs": [
+              210.55,
+              245.87,
+              282.11
+            ]
+          }
+        },
+        "lucene": {
+          "build_s": 1.2550631400000043,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 3.30937,
+            "p95_ms": 4.76473,
+            "p99_ms": 5.25753,
+            "qps": 327.78
+          },
+          "documents_s": 191.22543906436385,
+          "engine": "lucene",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 3.23891,
+            "p95_ms": 7.20421,
+            "p99_ms": 12.42188,
+            "qps": 256.38
+          },
+          "init_s": 1.2454175989999996,
+          "n": 240,
+          "notes": "Lucene Core, BM25 body OR, whitespace analysis, Lucene912 BEST_COMPRESSION, keyword ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. For noncompound indexes the proxy subtracts .fdt/.fdx/.fdm and includes IDs and metadata.",
+          "quality": {
+            "mrr10": 0.7895138888888888,
+            "ndcg10": 0.8236324606885488,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.6109184150000004,
+          "resources": {
+            "host_output_bytes": 585728,
+            "idle_rss": 209727488,
+            "sampled_peak_rss": 197136384,
+            "write_to_input": 2.1385753978830686
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1030.8375,
+            "index_bytes": null,
+            "input_to_store": 1.1070569641998214,
+            "total_bytes": 247401
+          },
+          "version": "9.12.3",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 1.46997,
+            "p95_ms": 4.60099,
+            "p99_ms": 6.92058,
+            "qps": 401.01,
+            "runs": [
+              393.36,
+              401.01,
+              465.83
+            ]
+          }
+        },
+        "mapped": {
+          "build_s": 0.07929098900001463,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.35067,
+            "p95_ms": 0.42436,
+            "p99_ms": 0.45207,
+            "qps": 2960.74
+          },
+          "documents_s": 3026.8256585872036,
+          "engine": "mapped",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.34544,
+            "p95_ms": 0.42993,
+            "p99_ms": 0.52304,
+            "qps": 2971.78
+          },
+          "init_s": 0.0005844869999691582,
+          "n": 240,
+          "notes": "Immutable mapped snapshot, full display, snapshot bytes included. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0031691839999439253,
+          "resources": {
+            "host_output_bytes": 1765376,
+            "idle_rss": 32555008,
+            "sampled_peak_rss": 44777472,
+            "write_to_input": 6.445636339074143
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2577.0666666666666,
+            "index_bytes": 176128,
+            "input_to_store": 0.4428274394660596,
+            "live_database_bytes": 573440,
+            "main_file_bytes": 573440,
+            "total_bytes": 618496
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.29271,
+            "p95_ms": 0.35127,
+            "p99_ms": 0.37526,
+            "qps": 3572.4,
+            "runs": [
+              3572.4,
+              3588.55,
+              3564.82
+            ]
+          }
+        },
+        "meili": {
+          "build_s": 0.42482234700000276,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2352,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 5.78476,
+            "p95_ms": 6.24671,
+            "p99_ms": 6.35954,
+            "qps": 172.66
+          },
+          "documents_s": 564.9420321101857,
+          "engine": "meili",
+          "first": {
+            "hits": 2352,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 5.4299,
+            "p95_ms": 5.8625,
+            "p99_ms": 6.04526,
+            "qps": 183.6
+          },
+          "init_s": 0.1384946530000093,
+          "n": 240,
+          "notes": "Body only, native Unicode tokenization, prefix and typo matching off. One federated query per term in one request, best-hit union, not BM25. All persistent data files including task DB and stored fields.",
+          "quality": {
+            "mrr10": 0.41209325396825397,
+            "ndcg10": 0.5025667048134271,
+            "recall100": 0.9791666666666666
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.19875939600001402,
+          "resources": {
+            "host_output_bytes": 4321280,
+            "idle_rss": 76636160,
+            "sampled_peak_rss": 301809664,
+            "write_to_input": 15.777601711654807
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 17596.291666666668,
+            "index_bytes": null,
+            "input_to_store": 0.06485433720646633,
+            "total_bytes": 4223110
+          },
+          "version": "1.15.2",
+          "warm": {
+            "hits": 2352,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 5.5035,
+            "p95_ms": 9.27962,
+            "p99_ms": 9.68413,
+            "qps": 181.61,
+            "runs": [
+              183.61,
+              142.67,
+              181.61
+            ]
+          }
+        },
+        "pisa": {
+          "build_s": 0.04969361400003436,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.04161,
+            "p95_ms": 0.05423,
+            "p99_ms": 0.06785,
+            "qps": 23498.35
+          },
+          "documents_s": 4829.5944022069725,
+          "engine": "pisa",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.01911,
+            "p95_ms": 0.02593,
+            "p99_ms": 0.06667,
+            "qps": 50766.17
+          },
+          "init_s": 0.0026112510000189104,
+          "n": 240,
+          "notes": "Static nonpositional SIMD-BP128, raw Block-Max WAND 128, BM25 k1=0.9 b=0.4, whitespace tokens. Index includes lexicon and WAND data. SQLite display store separate. PISA warms its mappings on open.",
+          "quality": {
+            "mrr10": 0.7941484788359788,
+            "ndcg10": 0.8279015595968069,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.00325228200000538,
+          "resources": {
+            "host_output_bytes": 1769472,
+            "idle_rss": 29868032,
+            "sampled_peak_rss": 46120960,
+            "write_to_input": 6.460591411786613
+          },
+          "storage": {
+            "bits_per_pair": 210.506019360228,
+            "bits_per_token": 167.57316643849012,
+            "bytes_per_doc": 2845.6541666666667,
+            "fields_bytes": 147456,
+            "index_bytes": 535501,
+            "input_to_store": 0.4010311044472785,
+            "lexicon_bytes": 187499,
+            "postings_bytes": 74026,
+            "total_bytes": 682957,
+            "wand_bytes": 273976
+          },
+          "version": "pisa-engine/pisa@180d5a8fecd2f69b93229c467440385577e9eb98",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.01869,
+            "p95_ms": 0.02526,
+            "p99_ms": 0.03518,
+            "qps": 52814.02,
+            "runs": [
+              52438.45,
+              53393.3,
+              52814.02
+            ]
+          }
+        },
+        "sift": {
+          "build_s": 0.07770274699998936,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.34348,
+            "p95_ms": 0.40525,
+            "p99_ms": 0.48481,
+            "qps": 3056.41
+          },
+          "documents_s": 3088.693891350236,
+          "engine": "sift",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.32399,
+            "p95_ms": 0.39745,
+            "p99_ms": 0.48961,
+            "qps": 3194.46
+          },
+          "init_s": 0.0005772629999682977,
+          "n": 240,
+          "notes": "Default codec, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.003614383000012822,
+          "resources": {
+            "host_output_bytes": 1753088,
+            "idle_rss": 32374784,
+            "sampled_peak_rss": 44720128,
+            "write_to_input": 6.400771120936737
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2525.866666666667,
+            "index_bytes": 176128,
+            "input_to_store": 0.4518036713471284,
+            "live_database_bytes": 573440,
+            "main_file_bytes": 573440,
+            "total_bytes": 606208
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.28347,
+            "p95_ms": 0.33888,
+            "p99_ms": 0.35956,
+            "qps": 3692.31,
+            "runs": [
+              3691.06,
+              3700.19,
+              3692.31
+            ]
+          }
+        },
+        "sift09": {
+          "build_s": 0.10283882299999902,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.36023,
+            "p95_ms": 0.41267,
+            "p99_ms": 0.43717,
+            "qps": 2929.98
+          },
+          "documents_s": 2333.7489967188976,
+          "engine": "sift09",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.32698,
+            "p95_ms": 0.4817,
+            "p99_ms": 0.71192,
+            "qps": 3114.31
+          },
+          "init_s": 0.004084411999997428,
+          "n": 240,
+          "notes": "Release 0.9.0 with benchmark adapter, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0035093720000034523,
+          "resources": {
+            "host_output_bytes": 1708032,
+            "idle_rss": 31850496,
+            "sampled_peak_rss": 45817856,
+            "write_to_input": 6.2362653210995775
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2440.5333333333333,
+            "index_bytes": 176128,
+            "input_to_store": 0.4676010025131119,
+            "live_database_bytes": 552960,
+            "main_file_bytes": 552960,
+            "total_bytes": 585728
+          },
+          "version": "0.9.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.30726,
+            "p95_ms": 0.35917,
+            "p99_ms": 0.38452,
+            "qps": 3417.05,
+            "runs": [
+              3417.05,
+              3425.43,
+              3407.4
+            ]
+          }
+        },
+        "sift10": {
+          "build_s": 0.07658462900000274,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.3616,
+            "p95_ms": 0.41861,
+            "p99_ms": 0.4544,
+            "qps": 2897.55
+          },
+          "documents_s": 3133.788113016666,
+          "engine": "sift10",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.31851,
+            "p95_ms": 0.37293,
+            "p99_ms": 0.4889,
+            "qps": 3290.95
+          },
+          "init_s": 0.0005634290000031683,
+          "n": 240,
+          "notes": "Release 0.10.0, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.003232686000004037,
+          "resources": {
+            "host_output_bytes": 1757184,
+            "idle_rss": 31768576,
+            "sampled_peak_rss": 44777472,
+            "write_to_input": 6.415726193649205
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2542.9333333333334,
+            "index_bytes": 176128,
+            "input_to_store": 0.4487714319421141,
+            "live_database_bytes": 577536,
+            "main_file_bytes": 577536,
+            "total_bytes": 610304
+          },
+          "version": "0.10.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.31175,
+            "p95_ms": 0.36411,
+            "p99_ms": 0.39694,
+            "qps": 3389.6,
+            "runs": [
+              3386.51,
+              3411.64,
+              3389.6
+            ]
+          }
+        },
+        "sqlite": {
+          "build_s": 0.034181439999997565,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.11996,
+            "p95_ms": 0.20551,
+            "p99_ms": 0.26622,
+            "qps": 8156.27
+          },
+          "documents_s": 7021.3542788137975,
+          "engine": "sqlite",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.10824,
+            "p95_ms": 0.20336,
+            "p99_ms": 0.24617,
+            "qps": 8659.01
+          },
+          "init_s": 0.00022416499999877715,
+          "n": 240,
+          "notes": "SQLite FTS5 unicode61, external content, positional body only. Native rank BM25, optimize and VACUUM. Index includes FTS shadow B-trees, total includes WAL/SHM if present. Python sqlite3 client.",
+          "quality": {
+            "mrr10": 0.791521164021164,
+            "ndcg10": 0.8251222516604615,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0004115360000014334,
+          "resources": {
+            "host_output_bytes": 1818624,
+            "idle_rss": 25026560,
+            "sampled_peak_rss": 22925312,
+            "write_to_input": 6.640052284336241
+          },
+          "storage": {
+            "bits_per_pair": 66.0158223183136,
+            "bits_per_token": 52.55184823000196,
+            "bytes_per_doc": 2201.6,
+            "index_bytes": 167936,
+            "input_to_store": 0.5183483981346899,
+            "live_database_bytes": 495616,
+            "main_file_bytes": 495616,
+            "total_bytes": 528384
+          },
+          "version": "3.45.1",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.1103,
+            "p95_ms": 0.20632,
+            "p99_ms": 0.25952,
+            "qps": 8770.09,
+            "runs": [
+              8772.84,
+              8770.09,
+              8105.41
+            ]
+          }
+        },
+        "tantivy": {
+          "build_s": 0.02697012599999482,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.08336,
+            "p95_ms": 0.1024,
+            "p99_ms": 0.11044,
+            "qps": 12195.81
+          },
+          "documents_s": 8898.734844622013,
+          "engine": "tantivy",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.06277,
+            "p95_ms": 0.08183,
+            "p99_ms": 0.12697,
+            "qps": 15999.5
+          },
+          "init_s": 0.004406400999997118,
+          "n": 240,
+          "notes": "Rust Tantivy, BM25 body OR, whitespace analysis, default compressed store, numeric ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. Index proxy subtracts .store and includes IDs and metadata.",
+          "quality": {
+            "mrr10": 0.7895138888888888,
+            "ndcg10": 0.8236324606885488,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0012874439999990273,
+          "resources": {
+            "host_output_bytes": 393216,
+            "idle_rss": 29155328,
+            "sampled_peak_rss": 27787264,
+            "write_to_input": 1.4356869803970251
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1466.9791666666667,
+            "index_bytes": null,
+            "index_proxy_bytes": 194164,
+            "input_to_store": 0.7779223176879926,
+            "positions_bytes": 35941,
+            "stored_fields_bytes": 157911,
+            "total_bytes": 352075
+          },
+          "version": "0.24.2",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.06247,
+            "p95_ms": 0.07387,
+            "p99_ms": 0.08695,
+            "qps": 16735.15,
+            "runs": [
+              16697.84,
+              16735.15,
+              16774.6
+            ]
+          }
+        },
+        "tokens": {
+          "build_s": 0.1459945469999866,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.3504,
+            "p95_ms": 0.42171,
+            "p99_ms": 0.45796,
+            "qps": 2242.51
+          },
+          "documents_s": 1643.8970148660555,
+          "engine": "tokens",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.3306,
+            "p95_ms": 0.39139,
+            "p99_ms": 0.47775,
+            "qps": 3201.58
+          },
+          "init_s": 0.0005562759999975242,
+          "n": 240,
+          "notes": "Token codec enabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.003682661999960146,
+          "resources": {
+            "host_output_bytes": 1622016,
+            "idle_rss": 44560384,
+            "sampled_peak_rss": 44867584,
+            "write_to_input": 5.922208794137728
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2269.866666666667,
+            "index_bytes": 176128,
+            "input_to_store": 0.5027589726268797,
+            "live_database_bytes": 512000,
+            "main_file_bytes": 512000,
+            "total_bytes": 544768
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.28293,
+            "p95_ms": 0.33531,
+            "p99_ms": 0.36445,
+            "qps": 3697.63,
+            "runs": [
+              3699.65,
+              3660.64,
+              3697.63
+            ]
+          }
+        },
+        "typesense": {
+          "build_s": 0.03609924500000261,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 1.34386,
+            "p95_ms": 1.51932,
+            "p99_ms": 1.57251,
+            "qps": 765.13
+          },
+          "documents_s": 6648.338490181239,
+          "engine": "typesense",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 1.09955,
+            "p95_ms": 1.51689,
+            "p99_ms": 1.57699,
+            "qps": 922.65
+          },
+          "init_s": 3.3599276850000024,
+          "n": 240,
+          "notes": "Body only, native Unicode analysis. Typos, prefixes and split/join off. Native union across individual terms, text-match ordering, not BM25. All persisted data including RocksDB, Raft and stored fields. The in-memory search index is rebuilt on restart.",
+          "quality": {
+            "mrr10": 0.26267030423280424,
+            "ndcg10": 0.3254411634349643,
+            "recall100": 0.9333333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 5.173531039000011,
+          "resources": {
+            "host_output_bytes": 339968,
+            "idle_rss": 147947520,
+            "sampled_peak_rss": 96632832,
+            "write_to_input": 1.2412710351349279
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1545.8375,
+            "index_bytes": null,
+            "input_to_store": 0.7382379023237134,
+            "total_bytes": 371001
+          },
+          "version": "30.2",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 1.0523,
+            "p95_ms": 1.18921,
+            "p99_ms": 1.2344,
+            "qps": 993.27,
+            "runs": [
+              981.16,
+              1014.64,
+              993.27
+            ]
+          }
+        },
+        "uncached": {
+          "build_s": 0.0775193769999305,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.36204,
+            "p95_ms": 0.42823,
+            "p99_ms": 0.44857,
+            "qps": 2859.85
+          },
+          "documents_s": 3096.00011362598,
+          "engine": "uncached",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 0.32544,
+            "p95_ms": 0.37433,
+            "p99_ms": 0.46715,
+            "qps": 3258.11
+          },
+          "init_s": 0.0005894890000490705,
+          "n": 240,
+          "notes": "Verified segment cache disabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.7939517195767196,
+            "ndcg10": 0.8269703333996028,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 0.0039534030000822895,
+          "resources": {
+            "host_output_bytes": 1753088,
+            "idle_rss": 32034816,
+            "sampled_peak_rss": 44670976,
+            "write_to_input": 6.400771120936737
+          },
+          "storage": {
+            "bits_per_pair": 69.2361063338411,
+            "bits_per_token": 55.11535302170937,
+            "bytes_per_doc": 2525.866666666667,
+            "index_bytes": 176128,
+            "input_to_store": 0.4518036713471284,
+            "live_database_bytes": 573440,
+            "main_file_bytes": 573440,
+            "total_bytes": 606208
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 0.31357,
+            "p95_ms": 0.37493,
+            "p99_ms": 0.39355,
+            "qps": 3349,
+            "runs": [
+              3349,
+              3363.93,
+              3301.64
+            ]
+          }
+        },
+        "vespa": {
+          "build_s": 3.2229248799999937,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "arabic",
+          "display": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 10.10407,
+            "p95_ms": 16.19162,
+            "p99_ms": 20.8026,
+            "qps": 85.13
+          },
+          "documents_s": 74.46651998913498,
+          "engine": "vespa",
+          "first": {
+            "hits": 2197,
+            "n": 240,
+            "nonempty": 238,
+            "p50_ms": 11.18074,
+            "p95_ms": 22.95228,
+            "p99_ms": 30.82583,
+            "qps": 77.45
+          },
+          "init_s": 78.36160298800002,
+          "n": 240,
+          "notes": "Single-node Vespa, no replicas, indexed body only. BM25, grammar:any, native tokenization, no stemming or normalization. Eight feed workers, synchronous Proton flush. Logical lengths under var/db/vespa including document summaries and transaction logs, excluding deployment files. Index subtotal is Proton's ready index directory. Restart retains OS caches.",
+          "quality": {
+            "mrr10": 0.7894378306878307,
+            "ndcg10": 0.8235844589670093,
+            "recall100": 0.9458333333333333
+          },
+          "queries": 240,
+          "queries_sha256": "e83f39587c2963cec5d42f2720189a7b9d5a5683ef7129d6899e4f7e4cf87055",
+          "raw": {
+            "body_bytes": 264983,
+            "docs_sha256": "cd712690992b6248f317ae5513876ec93b3415e33fb2712eba9d95fc281bf63c",
+            "input_bytes": 273887,
+            "term_doc_pairs": 20351,
+            "tokens": 25565
+          },
+          "reopen_s": 78.607566706,
+          "resources": {
+            "host_output_bytes": 155717632,
+            "idle_rss": 3055534080,
+            "sampled_peak_rss": 3130490880,
+            "write_to_input": 568.5469993099343
+          },
+          "storage": {
+            "bits_per_pair": 119.62851948307208,
+            "bits_per_token": 95.23019753569334,
+            "bytes_per_doc": 4997.495833333333,
+            "index_bytes": 304320,
+            "input_to_store": 0.22835353372814218,
+            "total_bytes": 1199399
+          },
+          "version": "8.733.3",
+          "warm": {
+            "hits": 2197,
+            "n": 720,
+            "nonempty": 238,
+            "p50_ms": 5.7733,
+            "p95_ms": 10.4614,
+            "p99_ms": 14.78601,
+            "qps": 164.94,
+            "runs": [
+              125.66,
+              164.94,
+              184.1
+            ]
+          }
+        }
+      }
+    },
+    "scifact": {
+      "host": [
+        "Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux",
+        "Architecture: x86_64",
+        "CPU(s): 4",
+        "Model name: INTEL(R) XEON(R) PLATINUM 8573C",
+        "CANDIDATE 49467264431 6457c1762fc2893f1642695c74b18c90e3c68bf9",
+        "Harness revision: 02d628cb49fa33a9ea426f41ec354582fd3b9fec",
+        "Workflow: 49466407595",
+        "Job: 152275822080"
+      ],
+      "meta": {
+        "attribution": "BEIR SciFact, Wadden et al. (2020), Thakur et al. (2021)",
+        "body_bytes": 6689375,
+        "dataset": "scifact",
+        "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+        "documents": 5183,
+        "license": "Claims CC BY 4.0, abstracts ODC-By 1.0. https://github.com/allenai/scifact/blob/master/LICENSE.md",
+        "max_body_bytes": 1536,
+        "normalization": "NFC, lowercase, alphanumeric tokens, ASCII spaces. First whole-word prefix up to 1536 UTF-8 bytes. Queries keep up to eight distinct terms after filtering.",
+        "queries": 300,
+        "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+        "query_policy": "Official BEIR test qrels projected onto available document IDs. Clipped text and shortened questions make this an adapted evaluation.",
+        "selection": "Corpus order. Title prepended to abstract. Equal normalized prefixes share IDs.",
+        "source": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+        "source_sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"
+      },
+      "results": {
+        "balanced": {
+          "build_s": 2.4037911720000693,
+          "check": {
+            "exact": 2,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.1407,
+            "p95_ms": 0.22834,
+            "p99_ms": 0.32385,
+            "qps": 3871.33
+          },
+          "documents_s": 2156.1773170535007,
+          "engine": "balanced",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.15702,
+            "p95_ms": 0.28819,
+            "p99_ms": 0.38559,
+            "qps": 5811.61
+          },
+          "init_s": 0.000758491000055983,
+          "n": 5183,
+          "notes": "Lossy balanced 896 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5124007936507936,
+            "ndcg10": 0.5399218250849398,
+            "recall100": 0.812
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003583026000001155,
+          "resources": {
+            "host_output_bytes": 23359488,
+            "idle_rss": 54063104,
+            "sampled_peak_rss": 63455232,
+            "write_to_input": 3.388143066896551
+          },
+          "storage": {
+            "bits_per_pair": 23.50117274026591,
+            "bits_per_token": 13.374615518315487,
+            "bytes_per_doc": 869.3034921859927,
+            "index_bytes": 1712128,
+            "input_to_store": 1.53020263671875,
+            "live_database_bytes": 4472832,
+            "main_file_bytes": 4472832,
+            "premium_documents": 16,
+            "sparse_documents": 5167,
+            "total_bytes": 4505600
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.10359,
+            "p95_ms": 0.17945,
+            "p99_ms": 0.21366,
+            "qps": 9008.74,
+            "runs": [
+              8997.62,
+              9034.71,
+              9008.74
+            ]
+          }
+        },
+        "direct": {
+          "build_s": 1.6807721860000129,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.14434,
+            "p95_ms": 0.22425,
+            "p99_ms": 0.2844,
+            "qps": 6542.83
+          },
+          "documents_s": 3083.7016718695036,
+          "engine": "direct",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.16958,
+            "p95_ms": 0.28886,
+            "p99_ms": 0.39665,
+            "qps": 5527.57
+          },
+          "init_s": 0.0007269769999993514,
+          "n": 5183,
+          "notes": "Direct packed bulk writer, 4096 documents per batch, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 4096, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.0031354099999134633,
+          "resources": {
+            "host_output_bytes": 19320832,
+            "idle_rss": 41746432,
+            "sampled_peak_rss": 51355648,
+            "write_to_input": 2.8023620632212927
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1405.110553733359,
+            "index_bytes": 1998848,
+            "input_to_store": 0.9466945446516452,
+            "live_database_bytes": 7249920,
+            "main_file_bytes": 7249920,
+            "total_bytes": 7282688
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.10979,
+            "p95_ms": 0.18728,
+            "p99_ms": 0.22645,
+            "qps": 8489.01,
+            "runs": [
+              8427.91,
+              8506.89,
+              8489.01
+            ]
+          }
+        },
+        "discovery": {
+          "build_s": 1.58174107800005,
+          "check": {
+            "exact": 0,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 2996,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.10085,
+            "p95_ms": 0.13099,
+            "p99_ms": 0.20164,
+            "qps": 5024.29
+          },
+          "documents_s": 3276.76891754836,
+          "engine": "discovery",
+          "first": {
+            "hits": 2996,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.10458,
+            "p95_ms": 0.20061,
+            "p99_ms": 0.35865,
+            "qps": 8534.37
+          },
+          "init_s": 0.0007753990000765043,
+          "n": 5183,
+          "notes": "Lossy discovery 640 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.2550171957671958,
+            "ndcg10": 0.28183747305176954,
+            "recall100": 0.5386111111111112
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.0032656260000294424,
+          "resources": {
+            "host_output_bytes": 12992512,
+            "idle_rss": 50671616,
+            "sampled_peak_rss": 53043200,
+            "write_to_input": 1.884480064561785
+          },
+          "storage": {
+            "bits_per_pair": 7.196531365440279,
+            "bits_per_token": 4.095576043886082,
+            "bytes_per_doc": 596.6583060003859,
+            "index_bytes": 524288,
+            "input_to_store": 2.229434305153146,
+            "live_database_bytes": 3059712,
+            "main_file_bytes": 3059712,
+            "premium_documents": 11,
+            "sparse_documents": 5172,
+            "total_bytes": 3092480
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2996,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.06953,
+            "p95_ms": 0.10054,
+            "p99_ms": 0.14714,
+            "qps": 13869.36,
+            "runs": [
+              13869.36,
+              13749.41,
+              13982.88
+            ]
+          }
+        },
+        "elastic": {
+          "build_s": 7.850145540999989,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 5.0118,
+            "p95_ms": 9.00816,
+            "p99_ms": 12.26021,
+            "qps": 178.89
+          },
+          "documents_s": 660.2425360052324,
+          "engine": "elastic",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 8.43866,
+            "p95_ms": 16.06405,
+            "p99_ms": 21.67848,
+            "qps": 107.37
+          },
+          "init_s": 26.584215277,
+          "n": 5183,
+          "notes": "Body only, whitespace analyzer, BM25 OR, no request cache, one shard, zero replicas. Entire data directory including _source, metadata and translog.",
+          "quality": {
+            "mrr10": 0.5773042328042328,
+            "ndcg10": 0.6070764060641608,
+            "recall100": 0.8475555555555555
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 32.07536683000001,
+          "resources": {
+            "host_output_bytes": 16994304,
+            "idle_rss": 2694197248,
+            "sampled_peak_rss": 2691289088,
+            "write_to_input": 2.464914182807959
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1267.0177503376424,
+            "index_bytes": null,
+            "input_to_store": 1.0498751856454585,
+            "total_bytes": 6566953
+          },
+          "version": "8.17.6",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 4.30081,
+            "p95_ms": 8.01471,
+            "p99_ms": 11.58505,
+            "qps": 239.87,
+            "runs": [
+              167.87,
+              239.87,
+              260.04
+            ]
+          }
+        },
+        "lucene": {
+          "build_s": 2.9608886319999996,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 6.19104,
+            "p95_ms": 9.00572,
+            "p99_ms": 9.425,
+            "qps": 178.03
+          },
+          "documents_s": 1750.487993362663,
+          "engine": "lucene",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 6.49749,
+            "p95_ms": 12.55537,
+            "p99_ms": 16.61617,
+            "qps": 132.33
+          },
+          "init_s": 1.4823239729999997,
+          "n": 5183,
+          "notes": "Lucene Core, BM25 body OR, whitespace analysis, Lucene912 BEST_COMPRESSION, keyword ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. For noncompound indexes the proxy subtracts .fdt/.fdx/.fdm and includes IDs and metadata.",
+          "quality": {
+            "mrr10": 0.5773042328042328,
+            "ndcg10": 0.6070764060641608,
+            "recall100": 0.8475555555555555
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.6758750039999981,
+          "resources": {
+            "host_output_bytes": 9388032,
+            "idle_rss": 216223744,
+            "sampled_peak_rss": 250372096,
+            "write_to_input": 1.3616734892735218
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 897.0808412116535,
+            "index_bytes": null,
+            "input_to_store": 1.482821207122379,
+            "total_bytes": 4649570
+          },
+          "version": "9.12.3",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 5.13955,
+            "p95_ms": 8.48358,
+            "p99_ms": 10.14615,
+            "qps": 214.46,
+            "runs": [
+              239.78,
+              214.46,
+              170.8
+            ]
+          }
+        },
+        "mapped": {
+          "build_s": 1.6139798049999854,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.14814,
+            "p95_ms": 0.22985,
+            "p99_ms": 0.26711,
+            "qps": 6449.84
+          },
+          "documents_s": 3211.316513343887,
+          "engine": "mapped",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.18026,
+            "p95_ms": 0.28296,
+            "p99_ms": 0.37892,
+            "qps": 5265.47
+          },
+          "init_s": 0.0007077710000658044,
+          "n": 5183,
+          "notes": "Immutable mapped snapshot, full display, snapshot bytes included. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003206313999953636,
+          "resources": {
+            "host_output_bytes": 30703616,
+            "idle_rss": 42258432,
+            "sampled_peak_rss": 48082944,
+            "write_to_input": 4.453361464046387
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1497.5728342658692,
+            "index_bytes": 1998848,
+            "input_to_store": 0.888244274612467,
+            "live_database_bytes": 7245824,
+            "main_file_bytes": 7245824,
+            "total_bytes": 7761920
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.11289,
+            "p95_ms": 0.19432,
+            "p99_ms": 0.23156,
+            "qps": 8299.68,
+            "runs": [
+              8299.68,
+              8281.93,
+              8345.04
+            ]
+          }
+        },
+        "meili": {
+          "build_s": 9.703425613999997,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 5.93007,
+            "p95_ms": 6.19965,
+            "p99_ms": 6.43834,
+            "qps": 168.77
+          },
+          "documents_s": 534.1412616717569,
+          "engine": "meili",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 5.6551,
+            "p95_ms": 8.4401,
+            "p99_ms": 8.70119,
+            "qps": 170.45
+          },
+          "init_s": 0.1632097219999764,
+          "n": 5183,
+          "notes": "Body only, native Unicode tokenization, prefix and typo matching off. One federated query per term in one request, best-hit union, not BM25. All persistent data files including task DB and stored fields.",
+          "quality": {
+            "mrr10": 0.12536507936507937,
+            "ndcg10": 0.13541548237199352,
+            "recall100": 0.5066666666666667
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.25082390100001817,
+          "resources": {
+            "host_output_bytes": 186281984,
+            "idle_rss": 136761344,
+            "sampled_peak_rss": 726138880,
+            "write_to_input": 27.019000269926046
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 35896.72814972024,
+            "index_bytes": null,
+            "input_to_store": 0.0370565944145021,
+            "total_bytes": 186052742
+          },
+          "version": "1.15.2",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 5.53841,
+            "p95_ms": 5.83316,
+            "p99_ms": 8.35979,
+            "qps": 181.39,
+            "runs": [
+              175.48,
+              181.39,
+              181.81
+            ]
+          }
+        },
+        "pisa": {
+          "build_s": 0.9361918580000292,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.08755,
+            "p95_ms": 0.14814,
+            "p99_ms": 0.18766,
+            "qps": 10514.14
+          },
+          "documents_s": 5536.258359555011,
+          "engine": "pisa",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.06466,
+            "p95_ms": 0.11765,
+            "p99_ms": 0.15556,
+            "qps": 14416.31
+          },
+          "init_s": 0.003036146999988887,
+          "n": 5183,
+          "notes": "Static nonpositional SIMD-BP128, raw Block-Max WAND 128, BM25 k1=0.9 b=0.4, whitespace tokens. Index includes lexicon and WAND data. SQLite display store separate. PISA warms its mappings on open.",
+          "quality": {
+            "mrr10": 0.5724087301587302,
+            "ndcg10": 0.6053184057389388,
+            "recall100": 0.8368888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.004655476999914754,
+          "resources": {
+            "host_output_bytes": 25841664,
+            "idle_rss": 32575488,
+            "sampled_peak_rss": 53809152,
+            "write_to_input": 3.748166685788241
+          },
+          "storage": {
+            "bits_per_pair": 33.303393997834675,
+            "bits_per_token": 18.953100557950055,
+            "bytes_per_doc": 1163.5593285741847,
+            "fields_bytes": 3604480,
+            "index_bytes": 2426248,
+            "input_to_store": 1.1432253286833696,
+            "lexicon_bytes": 541564,
+            "postings_bytes": 877492,
+            "total_bytes": 6030728,
+            "wand_bytes": 1007192
+          },
+          "version": "pisa-engine/pisa@180d5a8fecd2f69b93229c467440385577e9eb98",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.063,
+            "p95_ms": 0.11764,
+            "p99_ms": 0.15793,
+            "qps": 14591.54,
+            "runs": [
+              14587.79,
+              14591.54,
+              14709.98
+            ]
+          }
+        },
+        "sift": {
+          "build_s": 1.6083923130000812,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.14577,
+            "p95_ms": 0.23021,
+            "p99_ms": 0.272,
+            "qps": 6406.75
+          },
+          "documents_s": 3222.472501334156,
+          "engine": "sift",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.17042,
+            "p95_ms": 0.2808,
+            "p99_ms": 0.44483,
+            "qps": 5578.97
+          },
+          "init_s": 0.0007307019999416298,
+          "n": 5183,
+          "notes": "Default codec, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003555873000095744,
+          "resources": {
+            "host_output_bytes": 30220288,
+            "idle_rss": 41852928,
+            "sampled_peak_rss": 48021504,
+            "write_to_input": 4.38325785508728
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1404.3202778313719,
+            "index_bytes": 1998848,
+            "input_to_store": 0.9472272934105938,
+            "live_database_bytes": 7245824,
+            "main_file_bytes": 7245824,
+            "total_bytes": 7278592
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.10895,
+            "p95_ms": 0.19037,
+            "p99_ms": 0.2312,
+            "qps": 8487.85,
+            "runs": [
+              8487.85,
+              8509.39,
+              8417.82
+            ]
+          }
+        },
+        "sift09": {
+          "build_s": 1.7429620099999994,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.22221,
+            "p95_ms": 0.30655,
+            "p99_ms": 0.36479,
+            "qps": 4413.08
+          },
+          "documents_s": 2973.6735340548253,
+          "engine": "sift09",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.19678,
+            "p95_ms": 0.30999,
+            "p99_ms": 0.43774,
+            "qps": 4802.34
+          },
+          "init_s": 0.0028590170000057924,
+          "n": 5183,
+          "notes": "Release 0.9.0 with benchmark adapter, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003622233999998059,
+          "resources": {
+            "host_output_bytes": 31088640,
+            "idle_rss": 41222144,
+            "sampled_peak_rss": 47910912,
+            "write_to_input": 4.50920671186127
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1420.9160717731045,
+            "index_bytes": 1998848,
+            "input_to_store": 0.936164015790114,
+            "live_database_bytes": 7331840,
+            "main_file_bytes": 7331840,
+            "total_bytes": 7364608
+          },
+          "version": "0.9.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.18211,
+            "p95_ms": 0.27334,
+            "p99_ms": 0.33608,
+            "qps": 5272.8,
+            "runs": [
+              5301.04,
+              5247.5,
+              5272.8
+            ]
+          }
+        },
+        "sift10": {
+          "build_s": 1.6991658090000001,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.22033,
+            "p95_ms": 0.31258,
+            "p99_ms": 0.37258,
+            "qps": 4442.97
+          },
+          "documents_s": 3050.3203233887575,
+          "engine": "sift10",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.18987,
+            "p95_ms": 0.30513,
+            "p99_ms": 0.42659,
+            "qps": 4857.9
+          },
+          "init_s": 0.0007609960000038996,
+          "n": 5183,
+          "notes": "Release 0.10.0, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.0036900959999996985,
+          "resources": {
+            "host_output_bytes": 31207424,
+            "idle_rss": 40951808,
+            "sampled_peak_rss": 47607808,
+            "write_to_input": 4.5264355649105426
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1430.3993825969517,
+            "index_bytes": 1998848,
+            "input_to_store": 0.9299574035307321,
+            "live_database_bytes": 7380992,
+            "main_file_bytes": 7380992,
+            "total_bytes": 7413760
+          },
+          "version": "0.10.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.18251,
+            "p95_ms": 0.27577,
+            "p99_ms": 0.3239,
+            "qps": 5279.87,
+            "runs": [
+              5279.87,
+              5335.31,
+              5276.27
+            ]
+          }
+        },
+        "sqlite": {
+          "build_s": 1.0535026029999983,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 1.83467,
+            "p95_ms": 3.78066,
+            "p99_ms": 4.67178,
+            "qps": 502.4
+          },
+          "documents_s": 4919.779016435908,
+          "engine": "sqlite",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 1.78936,
+            "p95_ms": 3.7547,
+            "p99_ms": 4.55673,
+            "qps": 505.03
+          },
+          "init_s": 0.00036637600000233306,
+          "n": 5183,
+          "notes": "SQLite FTS5 unicode61, external content, positional body only. Native rank BM25, optimize and VACUUM. Index includes FTS shadow B-trees, total includes WAL/SHM if present. Python sqlite3 client.",
+          "quality": {
+            "mrr10": 0.5790383597883598,
+            "ndcg10": 0.6090739483486524,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003681681999999853,
+          "resources": {
+            "host_output_bytes": 72687616,
+            "idle_rss": 46600192,
+            "sampled_peak_rss": 39477248,
+            "write_to_input": 10.542869869392634
+          },
+          "storage": {
+            "bits_per_pair": 38.90624769441151,
+            "bits_per_token": 22.14170798725913,
+            "bytes_per_doc": 2213.562801466332,
+            "index_bytes": 2834432,
+            "input_to_store": 0.6009364157053284,
+            "live_database_bytes": 11440128,
+            "main_file_bytes": 11440128,
+            "total_bytes": 11472896
+          },
+          "version": "3.45.1",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 1.80654,
+            "p95_ms": 3.70387,
+            "p99_ms": 4.66246,
+            "qps": 508.4,
+            "runs": [
+              509.04,
+              508.4,
+              507.05
+            ]
+          }
+        },
+        "tantivy": {
+          "build_s": 0.24424630999999408,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.14691,
+            "p95_ms": 0.17642,
+            "p99_ms": 0.2015,
+            "qps": 6748.81
+          },
+          "documents_s": 21220.38199881147,
+          "engine": "tantivy",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.13214,
+            "p95_ms": 0.17208,
+            "p99_ms": 0.27596,
+            "qps": 7530.32
+          },
+          "init_s": 0.006021896999996557,
+          "n": 5183,
+          "notes": "Rust Tantivy, BM25 body OR, whitespace analysis, default compressed store, numeric ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. Index proxy subtracts .store and includes IDs and metadata.",
+          "quality": {
+            "mrr10": 0.5773042328042328,
+            "ndcg10": 0.6070764060641608,
+            "recall100": 0.8475555555555555
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.0017316450000066652,
+          "resources": {
+            "host_output_bytes": 6750208,
+            "idle_rss": 36683776,
+            "sampled_peak_rss": 58421248,
+            "write_to_input": 0.9790741319034747
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1294.3735288442986,
+            "index_bytes": null,
+            "index_proxy_bytes": 2568926,
+            "input_to_store": 1.0276867273695887,
+            "positions_bytes": 1142901,
+            "stored_fields_bytes": 4139812,
+            "total_bytes": 6708738
+          },
+          "version": "0.24.2",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.12984,
+            "p95_ms": 0.15814,
+            "p99_ms": 0.17788,
+            "qps": 7674.75,
+            "runs": [
+              7602.78,
+              7674.75,
+              7775.89
+            ]
+          }
+        },
+        "tokens": {
+          "build_s": 2.2158919170000217,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.16015,
+            "p95_ms": 0.24897,
+            "p99_ms": 0.33806,
+            "qps": 3776.85
+          },
+          "documents_s": 2339.012999793324,
+          "engine": "tokens",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.16853,
+            "p95_ms": 0.28837,
+            "p99_ms": 0.41103,
+            "qps": 5560.07
+          },
+          "init_s": 0.0007336149999446206,
+          "n": 5183,
+          "notes": "Token codec enabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.0036631740000530044,
+          "resources": {
+            "host_output_bytes": 27836416,
+            "idle_rss": 53002240,
+            "sampled_peak_rss": 60755968,
+            "write_to_input": 4.037492597339814
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1189.3652324908355,
+            "index_bytes": 1998848,
+            "input_to_store": 1.1184205318210132,
+            "live_database_bytes": 6131712,
+            "main_file_bytes": 6131712,
+            "total_bytes": 6164480
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.11024,
+            "p95_ms": 0.19233,
+            "p99_ms": 0.23609,
+            "qps": 8423.49,
+            "runs": [
+              8280.02,
+              8423.49,
+              8469.36
+            ]
+          }
+        },
+        "typesense": {
+          "build_s": 0.825580905999999,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 1.9465,
+            "p95_ms": 2.60353,
+            "p99_ms": 3.00133,
+            "qps": 499.94
+          },
+          "documents_s": 6278.003721176185,
+          "engine": "typesense",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 1.73768,
+            "p95_ms": 2.41239,
+            "p99_ms": 2.69389,
+            "qps": 564.23
+          },
+          "init_s": 3.377188794999995,
+          "n": 5183,
+          "notes": "Body only, native Unicode analysis. Typos, prefixes and split/join off. Native union across individual terms, text-match ordering, not BM25. All persisted data including RocksDB, Raft and stored fields. The in-memory search index is rebuilt on restart.",
+          "quality": {
+            "mrr10": 0.14409391534391533,
+            "ndcg10": 0.17312652955772656,
+            "recall100": 0.5005555555555555
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 5.400506535999995,
+          "resources": {
+            "host_output_bytes": 22159360,
+            "idle_rss": 182472704,
+            "sampled_peak_rss": 164093952,
+            "write_to_input": 3.2140722412607996
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 3542.89890025082,
+            "index_bytes": null,
+            "input_to_store": 0.37545821467207285,
+            "total_bytes": 18362845
+          },
+          "version": "30.2",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 1.71343,
+            "p95_ms": 2.36435,
+            "p99_ms": 2.70817,
+            "qps": 570.94,
+            "runs": [
+              571.38,
+              566.93,
+              570.94
+            ]
+          }
+        },
+        "uncached": {
+          "build_s": 1.6089162170000009,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.21399,
+            "p95_ms": 0.31101,
+            "p99_ms": 0.36469,
+            "qps": 4514.48
+          },
+          "documents_s": 3221.423182410497,
+          "engine": "uncached",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 0.1869,
+            "p95_ms": 0.29263,
+            "p99_ms": 0.44928,
+            "qps": 5042.78
+          },
+          "init_s": 0.0007112780000397834,
+          "n": 5183,
+          "notes": "Verified segment cache disabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": {
+            "mrr10": 0.5793161375661375,
+            "ndcg10": 0.6093050264884077,
+            "recall100": 0.8408888888888889
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 0.003223919999982172,
+          "resources": {
+            "host_output_bytes": 30220288,
+            "idle_rss": 41222144,
+            "sampled_peak_rss": 48185344,
+            "write_to_input": 4.38325785508728
+          },
+          "storage": {
+            "bits_per_pair": 27.436775830741066,
+            "bits_per_token": 15.614383667315687,
+            "bytes_per_doc": 1404.3202778313719,
+            "index_bytes": 1998848,
+            "input_to_store": 0.9472272934105938,
+            "live_database_bytes": 7245824,
+            "main_file_bytes": 7245824,
+            "total_bytes": 7278592
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 0.17677,
+            "p95_ms": 0.27829,
+            "p99_ms": 0.31304,
+            "qps": 5406.9,
+            "runs": [
+              5529.47,
+              5406.9,
+              5377.67
+            ]
+          }
+        },
+        "vespa": {
+          "build_s": 31.538262453000016,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "scifact",
+          "display": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 10.4885,
+            "p95_ms": 16.36203,
+            "p99_ms": 20.48896,
+            "qps": 82.31
+          },
+          "documents_s": 164.3400617812722,
+          "engine": "vespa",
+          "first": {
+            "hits": 3000,
+            "n": 300,
+            "nonempty": 300,
+            "p50_ms": 13.9107,
+            "p95_ms": 27.99104,
+            "p99_ms": 36.61585,
+            "qps": 62.84
+          },
+          "init_s": 86.68166477599999,
+          "n": 5183,
+          "notes": "Single-node Vespa, no replicas, indexed body only. BM25, grammar:any, native tokenization, no stemming or normalization. Eight feed workers, synchronous Proton flush. Logical lengths under var/db/vespa including document summaries and transaction logs, excluding deployment files. Index subtotal is Proton's ready index directory. Restart retains OS caches.",
+          "quality": {
+            "mrr10": 0.5822857142857143,
+            "ndcg10": 0.6101211702902416,
+            "recall100": 0.8475555555555555
+          },
+          "queries": 300,
+          "queries_sha256": "23abc55bf35901f08f29ce3d47eddab4569c173a5092e613b3496eac98b9b6e8",
+          "raw": {
+            "body_bytes": 6689375,
+            "docs_sha256": "cddff077c9d6ac7ed47d1cc28cf5082a5d8374e3b41407c7ec36d88c26efd9d1",
+            "input_bytes": 6894481,
+            "term_doc_pairs": 582823,
+            "tokens": 1024106
+          },
+          "reopen_s": 87.71239364300004,
+          "resources": {
+            "host_output_bytes": 182558720,
+            "idle_rss": 3051057152,
+            "sampled_peak_rss": 3171127296,
+            "write_to_input": 26.47896484158851
+          },
+          "storage": {
+            "bits_per_pair": 79.0777302886125,
+            "bits_per_token": 45.0034664380445,
+            "bytes_per_doc": 4414.146054408644,
+            "index_bytes": 5761040,
+            "input_to_store": 0.3013517177401212,
+            "total_bytes": 22878519
+          },
+          "version": "8.733.3",
+          "warm": {
+            "hits": 3000,
+            "n": 900,
+            "nonempty": 300,
+            "p50_ms": 6.68738,
+            "p95_ms": 11.54602,
+            "p99_ms": 14.13548,
+            "qps": 143.05,
+            "runs": [
+              122.57,
+              143.05,
+              145.54
+            ]
+          }
+        }
+      }
+    },
+    "web": {
+      "host": [
+        "Linux 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux",
+        "Architecture: x86_64",
+        "CPU(s): 4",
+        "Model name: Intel(R) Xeon(R) 6975P-C",
+        "CANDIDATE 49467264431 6457c1762fc2893f1642695c74b18c90e3c68bf9",
+        "Harness revision: 02d628cb49fa33a9ea426f41ec354582fd3b9fec",
+        "Workflow: 49466407595",
+        "Job: 152275821996"
+      ],
+      "meta": {
+        "attribution": "Common Crawl November 2026, CC-MAIN-2026-47",
+        "body_bytes": 139352018,
+        "dataset": "web",
+        "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+        "documents": 100000,
+        "license": "https://commoncrawl.org/terms-of-use (source publishers retain rights)",
+        "max_body_bytes": 1536,
+        "normalization": "NFC, lowercase, alphanumeric tokens, ASCII spaces. First whole-word prefix up to 1536 UTF-8 bytes. Queries keep up to eight distinct terms after filtering.",
+        "objects": [
+          "crawl-data/CC-MAIN-2026-47/segments/1793958855894.80/wet/CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00000.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00001.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00002.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00003.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00004.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00005.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00006.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00007.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00008.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00009.warc.wet.gz",
+          "crawl-data/CC-MAIN-2026-47/segments/1793958566747.35/wet/CC-MAIN-20261106121738-20261106151738-00010.warc.wet.gz"
+        ],
+        "queries": 240,
+        "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+        "query_policy": "1-5 content words from indexed prefixes, selected by body hash. Known-hit throughput probes, no judgments or query logs.",
+        "selection": "Pinned WET object, then manifest order. First language eng/en. Unique source URI without fragment and unique normalized prefix. At least 160 characters and 25 words. Web order and prefix biased.",
+        "source": "https://data.commoncrawl.org/crawl-data/CC-MAIN-2026-47/wet.paths.gz"
+      },
+      "results": {
+        "balanced": {
+          "build_s": 37.00706164300004,
+          "check": {
+            "exact": 3,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.18522,
+            "p95_ms": 0.60147,
+            "p99_ms": 1.12165,
+            "qps": 3100.22
+          },
+          "documents_s": 2702.186976223096,
+          "engine": "balanced",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.5246,
+            "p95_ms": 1.12403,
+            "p99_ms": 1.53641,
+            "qps": 1734.32
+          },
+          "init_s": 0.000594416000012643,
+          "mixed": {
+            "append_s": 1.3810254429999986,
+            "appended": 2048,
+            "n": 1194,
+            "p50_ms": 0.23223,
+            "p95_ms": 4.84077,
+            "p99_ms": 7.40614,
+            "qps": 864.37
+          },
+          "n": 100000,
+          "notes": "Lossy balanced 896 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.002976989999979196,
+          "resources": {
+            "host_output_bytes": 1182904320,
+            "idle_rss": 147480576,
+            "sampled_peak_rss": 217198592,
+            "write_to_input": 8.241523739793479
+          },
+          "storage": {
+            "bits_per_pair": 28.756882559087888,
+            "bits_per_token": 16.35942538792017,
+            "bytes_per_doc": 984.80128,
+            "index_bytes": 45334528,
+            "input_to_store": 1.4574494460445868,
+            "live_database_bytes": 98447360,
+            "main_file_bytes": 98447360,
+            "premium_documents": 213,
+            "sparse_documents": 99787,
+            "total_bytes": 98480128
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.147,
+            "p95_ms": 0.54461,
+            "p99_ms": 0.80948,
+            "qps": 5558.65,
+            "runs": [
+              5558.65,
+              5598.39,
+              5550.7
+            ]
+          }
+        },
+        "direct": {
+          "build_s": 29.78478172200016,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.18766,
+            "p95_ms": 0.59417,
+            "p99_ms": 0.869,
+            "qps": 4580.05
+          },
+          "documents_s": 3357.419266434853,
+          "engine": "direct",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.66629,
+            "p95_ms": 1.40594,
+            "p99_ms": 1.91222,
+            "qps": 1366.71
+          },
+          "init_s": 0.000645455000039874,
+          "mixed": {
+            "append_s": 1.849473671000169,
+            "appended": 2048,
+            "n": 3770,
+            "p50_ms": 0.19308,
+            "p95_ms": 2.84546,
+            "p99_ms": 3.54419,
+            "qps": 2038.51
+          },
+          "n": 100000,
+          "notes": "Direct packed bulk writer, 4096 documents per batch, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 4096, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.0029487179999705404,
+          "resources": {
+            "host_output_bytes": 621559808,
+            "idle_rss": 121262080,
+            "sampled_peak_rss": 265789440,
+            "write_to_input": 4.330527690805522
+          },
+          "storage": {
+            "bits_per_pair": 30.765291505435464,
+            "bits_per_token": 17.501983738558252,
+            "bytes_per_doc": 1495.08096,
+            "index_bytes": 48500736,
+            "input_to_store": 0.9600136169214543,
+            "live_database_bytes": 149475328,
+            "main_file_bytes": 149475328,
+            "total_bytes": 149508096
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.15464,
+            "p95_ms": 0.5625,
+            "p99_ms": 0.84508,
+            "qps": 5347.99,
+            "runs": [
+              5323.22,
+              5347.99,
+              5375.81
+            ]
+          }
+        },
+        "discovery": {
+          "build_s": 27.574993707999965,
+          "check": {
+            "exact": 4,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2185,
+            "n": 240,
+            "nonempty": 236,
+            "p50_ms": 0.1081,
+            "p95_ms": 0.27944,
+            "p99_ms": 0.5608,
+            "qps": 4331.02
+          },
+          "documents_s": 3626.4740822402555,
+          "engine": "discovery",
+          "first": {
+            "hits": 2185,
+            "n": 240,
+            "nonempty": 236,
+            "p50_ms": 0.20263,
+            "p95_ms": 0.47526,
+            "p99_ms": 0.77367,
+            "qps": 4214.69
+          },
+          "init_s": 0.0005929540000124689,
+          "mixed": {
+            "append_s": 2.6740855799998826,
+            "appended": 2048,
+            "n": 8173,
+            "p50_ms": 0.10155,
+            "p95_ms": 2.51562,
+            "p99_ms": 4.0817,
+            "qps": 3056.14
+          },
+          "n": 100000,
+          "notes": "Lossy discovery 640 B target, automatic quality, 3% premium ceiling, token codec. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.002917646000014429,
+          "resources": {
+            "host_output_bytes": 868405248,
+            "idle_rss": 95531008,
+            "sampled_peak_rss": 173940736,
+            "write_to_input": 6.05034772985971
+          },
+          "storage": {
+            "bits_per_pair": 6.973570002583294,
+            "bits_per_token": 3.9671754374031205,
+            "bytes_per_doc": 597.8112,
+            "index_bytes": 10993664,
+            "input_to_store": 2.4009220302329566,
+            "live_database_bytes": 59748352,
+            "main_file_bytes": 59748352,
+            "premium_documents": 1906,
+            "sparse_documents": 98094,
+            "total_bytes": 59781120
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2185,
+            "n": 720,
+            "nonempty": 236,
+            "p50_ms": 0.07036,
+            "p95_ms": 0.23261,
+            "p99_ms": 0.32566,
+            "qps": 10727.77,
+            "runs": [
+              10605.02,
+              10727.77,
+              10748.36
+            ]
+          }
+        },
+        "elastic": {
+          "build_s": 20.128749362000008,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 4.99795,
+            "p95_ms": 9.84856,
+            "p99_ms": 12.99936,
+            "qps": 181.23
+          },
+          "documents_s": 4968.018539134114,
+          "engine": "elastic",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 6.23911,
+            "p95_ms": 11.13646,
+            "p99_ms": 19.20638,
+            "qps": 145.43
+          },
+          "init_s": 21.704191992000005,
+          "mixed": {
+            "append_s": 1.9612066490000188,
+            "appended": 2048,
+            "n": 344,
+            "p50_ms": 4.99149,
+            "p95_ms": 10.75984,
+            "p99_ms": 17.83887,
+            "qps": 175.39
+          },
+          "n": 100000,
+          "notes": "Body only, whitespace analyzer, BM25 OR, no request cache, one shard, zero replicas. Entire data directory including _source, metadata and translog.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 24.305018314999984,
+          "resources": {
+            "host_output_bytes": 577998848,
+            "idle_rss": 2774786048,
+            "sampled_peak_rss": 2702376960,
+            "write_to_input": 4.027030036854783
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1338.79494,
+            "index_bytes": null,
+            "input_to_store": 1.0720820919744438,
+            "total_bytes": 133879494
+          },
+          "version": "8.17.6",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 3.52008,
+            "p95_ms": 7.39279,
+            "p99_ms": 9.37001,
+            "qps": 256.61,
+            "runs": [
+              207.05,
+              256.61,
+              289.7
+            ]
+          }
+        },
+        "lucene": {
+          "build_s": 15.622208672999989,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 3.24454,
+            "p95_ms": 6.43161,
+            "p99_ms": 8.2057,
+            "qps": 260.07
+          },
+          "documents_s": 6401.143531825365,
+          "engine": "lucene",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 5.9175,
+            "p95_ms": 13.73057,
+            "p99_ms": 21.31865,
+            "qps": 145.07
+          },
+          "init_s": 4.12119676399999,
+          "mixed": {
+            "append_s": 2.336377550999998,
+            "appended": 2048,
+            "n": 330,
+            "p50_ms": 7.33528,
+            "p95_ms": 12.37166,
+            "p99_ms": 16.04686,
+            "qps": 141.1
+          },
+          "n": 100000,
+          "notes": "Lucene Core, BM25 body OR, whitespace analysis, Lucene912 BEST_COMPRESSION, keyword ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. For noncompound indexes the proxy subtracts .fdt/.fdx/.fdm and includes IDs and metadata.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.535476473000017,
+          "resources": {
+            "host_output_bytes": 214847488,
+            "idle_rss": 267722752,
+            "sampled_peak_rss": 449331200,
+            "write_to_input": 1.4968841036838842
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1071.52293,
+            "index_bytes": null,
+            "input_to_store": 1.3394935748131866,
+            "total_bytes": 107152293
+          },
+          "version": "9.12.3",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 2.64222,
+            "p95_ms": 7.48309,
+            "p99_ms": 11.18443,
+            "qps": 276.38,
+            "runs": [
+              209.78,
+              276.38,
+              360.2
+            ]
+          }
+        },
+        "mapped": {
+          "build_s": 26.515920514000072,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.17344,
+            "p95_ms": 0.58371,
+            "p99_ms": 0.91664,
+            "qps": 4752.9
+          },
+          "documents_s": 3771.319194715539,
+          "engine": "mapped",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.50212,
+            "p95_ms": 1.09955,
+            "p99_ms": 1.23959,
+            "qps": 1779.94
+          },
+          "init_s": 0.0006113940000886942,
+          "mixed": {
+            "append_s": 1.076339125000004,
+            "appended": 2048,
+            "n": 768,
+            "p50_ms": 0.39104,
+            "p95_ms": 5.39934,
+            "p99_ms": 8.53439,
+            "qps": 713.12
+          },
+          "n": 100000,
+          "notes": "Immutable mapped snapshot, full display, snapshot bytes included. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.0029004450000229554,
+          "resources": {
+            "host_output_bytes": 1316855808,
+            "idle_rss": 102748160,
+            "sampled_peak_rss": 247336960,
+            "write_to_input": 9.174789727301802
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1627.21792,
+            "index_bytes": 47587328,
+            "input_to_store": 0.8820564611284517,
+            "live_database_bytes": 148508672,
+            "main_file_bytes": 148508672,
+            "total_bytes": 162721792
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.14632,
+            "p95_ms": 0.56148,
+            "p99_ms": 0.82759,
+            "qps": 5532.85,
+            "runs": [
+              5526.93,
+              5532.85,
+              5578.17
+            ]
+          }
+        },
+        "meili": {
+          "build_s": 223.23357900600007,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2263,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 4.21599,
+            "p95_ms": 4.80704,
+            "p99_ms": 5.01564,
+            "qps": 234.57
+          },
+          "documents_s": 447.9612809384389,
+          "engine": "meili",
+          "first": {
+            "hits": 2263,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 4.00558,
+            "p95_ms": 4.45067,
+            "p99_ms": 4.67224,
+            "qps": 247.91
+          },
+          "init_s": 0.12215411900001527,
+          "mixed": {
+            "append_s": 16.10741007899992,
+            "appended": 2048,
+            "n": 2274,
+            "p50_ms": 6.99803,
+            "p95_ms": 12.64333,
+            "p99_ms": 14.80529,
+            "qps": 141.14
+          },
+          "n": 100000,
+          "notes": "Body only, native Unicode tokenization, prefix and typo matching off. One federated query per term in one request, best-hit union, not BM25. All persistent data files including task DB and stored fields.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.2290865869999834,
+          "resources": {
+            "host_output_bytes": 7594930176,
+            "idle_rss": 558448640,
+            "sampled_peak_rss": 2047201280,
+            "write_to_input": 52.91535104680137
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 19914.13894,
+            "index_bytes": null,
+            "input_to_store": 0.07207432288809772,
+            "total_bytes": 1991413894
+          },
+          "version": "1.15.2",
+          "warm": {
+            "hits": 2263,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 4.01905,
+            "p95_ms": 4.44916,
+            "p99_ms": 4.64221,
+            "qps": 246.7,
+            "runs": [
+              250.85,
+              246.25,
+              246.7
+            ]
+          }
+        },
+        "pisa": {
+          "build_s": 15.360291642999982,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.05772,
+            "p95_ms": 0.21463,
+            "p99_ms": 0.39045,
+            "qps": 12715.59
+          },
+          "documents_s": 6510.293054596536,
+          "engine": "pisa",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.03874,
+            "p95_ms": 0.19149,
+            "p99_ms": 0.38563,
+            "qps": 15918.61
+          },
+          "init_s": 0.0024078680000911845,
+          "mixed": null,
+          "n": 100000,
+          "notes": "Static nonpositional SIMD-BP128, raw Block-Max WAND 128, BM25 k1=0.9 b=0.4, whitespace tokens. Index includes lexicon and WAND data. SQLite display store separate. PISA warms its mappings on open.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.02100000500013266,
+          "resources": {
+            "host_output_bytes": 578994176,
+            "idle_rss": 79503360,
+            "sampled_peak_rss": 214646784,
+            "write_to_input": 4.033964680005703
+          },
+          "storage": {
+            "bits_per_pair": 31.199671799582074,
+            "bits_per_token": 17.749097172967314,
+            "bytes_per_doc": 1209.18774,
+            "fields_bytes": 71733248,
+            "index_bytes": 49185526,
+            "input_to_store": 1.1869935763655692,
+            "lexicon_bytes": 9820999,
+            "postings_bytes": 22349507,
+            "total_bytes": 120918774,
+            "wand_bytes": 17015020
+          },
+          "version": "pisa-engine/pisa@180d5a8fecd2f69b93229c467440385577e9eb98",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.03496,
+            "p95_ms": 0.18507,
+            "p99_ms": 0.37177,
+            "qps": 17071.02,
+            "runs": [
+              17038.04,
+              17195.01,
+              17071.02
+            ]
+          }
+        },
+        "sift": {
+          "build_s": 26.410490465000066,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.1773,
+            "p95_ms": 0.58089,
+            "p99_ms": 0.90886,
+            "qps": 4720.6
+          },
+          "documents_s": 3786.3742111310976,
+          "engine": "sift",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.56381,
+            "p95_ms": 1.15828,
+            "p99_ms": 1.65579,
+            "qps": 1654.95
+          },
+          "init_s": 0.0005852169999798207,
+          "mixed": {
+            "append_s": 0.8714543890000641,
+            "appended": 2048,
+            "n": 624,
+            "p50_ms": 0.28707,
+            "p95_ms": 5.23077,
+            "p99_ms": 6.91806,
+            "qps": 715.41
+          },
+          "n": 100000,
+          "notes": "Default codec, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.002981136000016704,
+          "resources": {
+            "host_output_bytes": 1302675456,
+            "idle_rss": 126054400,
+            "sampled_peak_rss": 247427072,
+            "write_to_input": 9.0759924656208
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1485.4144,
+            "index_bytes": 47587328,
+            "input_to_store": 0.9662610514614642,
+            "live_database_bytes": 148508672,
+            "main_file_bytes": 148508672,
+            "total_bytes": 148541440
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.14785,
+            "p95_ms": 0.55491,
+            "p99_ms": 0.83692,
+            "qps": 5512.07,
+            "runs": [
+              5470.15,
+              5512.07,
+              5529.49
+            ]
+          }
+        },
+        "sift09": {
+          "build_s": 26.25921780599998,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.44782,
+            "p95_ms": 0.91092,
+            "p99_ms": 1.30941,
+            "qps": 2119.04
+          },
+          "documents_s": 3808.186547626371,
+          "engine": "sift09",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.62829,
+            "p95_ms": 1.2103,
+            "p99_ms": 1.69728,
+            "qps": 1507.58
+          },
+          "init_s": 0.0022577760000217495,
+          "mixed": {
+            "append_s": 0.8267148990000237,
+            "appended": 2048,
+            "n": 328,
+            "p50_ms": 1.35903,
+            "p95_ms": 7.62549,
+            "p99_ms": 9.03606,
+            "qps": 396.17
+          },
+          "n": 100000,
+          "notes": "Release 0.9.0 with benchmark adapter, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.002710746999980529,
+          "resources": {
+            "host_output_bytes": 1449930752,
+            "idle_rss": 137363456,
+            "sampled_peak_rss": 242008064,
+            "write_to_input": 10.101948662817135
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1510.27712,
+            "index_bytes": 47587328,
+            "input_to_store": 0.950354117792634,
+            "live_database_bytes": 150994944,
+            "main_file_bytes": 150994944,
+            "total_bytes": 151027712
+          },
+          "version": "0.9.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.42051,
+            "p95_ms": 0.8924,
+            "p99_ms": 1.26772,
+            "qps": 2228.66,
+            "runs": [
+              2221.09,
+              2228.66,
+              2252.66
+            ]
+          }
+        },
+        "sift10": {
+          "build_s": 26.357868534000033,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.44215,
+            "p95_ms": 0.9027,
+            "p99_ms": 1.29635,
+            "qps": 2121.25
+          },
+          "documents_s": 3793.9334840753963,
+          "engine": "sift10",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.63049,
+            "p95_ms": 1.21301,
+            "p99_ms": 1.66528,
+            "qps": 1519.01
+          },
+          "init_s": 0.0005991020000237768,
+          "mixed": {
+            "append_s": 0.8542192890000138,
+            "appended": 2048,
+            "n": 332,
+            "p50_ms": 1.55726,
+            "p95_ms": 7.32164,
+            "p99_ms": 9.20995,
+            "qps": 388.63
+          },
+          "n": 100000,
+          "notes": "Release 0.10.0, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.0025641039999868553,
+          "resources": {
+            "host_output_bytes": 1450029056,
+            "idle_rss": 136720384,
+            "sampled_peak_rss": 242384896,
+            "write_to_input": 10.102633565844386
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1511.99744,
+            "index_bytes": 47587328,
+            "input_to_store": 0.9492728241656282,
+            "live_database_bytes": 151166976,
+            "main_file_bytes": 151166976,
+            "total_bytes": 151199744
+          },
+          "version": "0.10.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.41073,
+            "p95_ms": 0.86128,
+            "p99_ms": 1.24451,
+            "qps": 2283.49,
+            "runs": [
+              2283.49,
+              2294.77,
+              2269.49
+            ]
+          }
+        },
+        "sqlite": {
+          "build_s": 15.236142537000006,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 2.40017,
+            "p95_ms": 31.32199,
+            "p99_ms": 54.91503,
+            "qps": 148.49
+          },
+          "documents_s": 6563.3410659657675,
+          "engine": "sqlite",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 2.42795,
+            "p95_ms": 31.24572,
+            "p99_ms": 55.31721,
+            "qps": 148.48
+          },
+          "init_s": 0.00031030200000259356,
+          "mixed": {
+            "append_s": 3.817652286999987,
+            "appended": 2048,
+            "n": 310,
+            "p50_ms": 4.44538,
+            "p95_ms": 55.85796,
+            "p99_ms": 96.73205,
+            "qps": 81.17
+          },
+          "n": 100000,
+          "notes": "SQLite FTS5 unicode61, external content, positional body only. Native rank BM25, optimize and VACUUM. Index includes FTS shadow B-trees, total includes WAL/SHM if present. Python sqlite3 client.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.003800028000000566,
+          "resources": {
+            "host_output_bytes": 1776963584,
+            "idle_rss": 420868096,
+            "sampled_peak_rss": 562610176,
+            "write_to_input": 12.380449808725446
+          },
+          "storage": {
+            "bits_per_pair": 40.201955532776196,
+            "bits_per_token": 22.87038209498453,
+            "bytes_per_doc": 2468.49536,
+            "index_bytes": 63377408,
+            "input_to_store": 0.5814465375377493,
+            "live_database_bytes": 246816768,
+            "main_file_bytes": 246816768,
+            "total_bytes": 246849536
+          },
+          "version": "3.45.1",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 2.41979,
+            "p95_ms": 31.30375,
+            "p99_ms": 54.78098,
+            "qps": 148.7,
+            "runs": [
+              148.93,
+              148.7,
+              148.68
+            ]
+          }
+        },
+        "tantivy": {
+          "build_s": 3.7183918570000287,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.15411,
+            "p95_ms": 0.35835,
+            "p99_ms": 0.49515,
+            "qps": 5854.39
+          },
+          "documents_s": 26893.346329743545,
+          "engine": "tantivy",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.16467,
+            "p95_ms": 0.3709,
+            "p99_ms": 0.49944,
+            "qps": 5481.36
+          },
+          "init_s": 0.004058181000004879,
+          "mixed": {
+            "append_s": 0.1534318189999908,
+            "appended": 2048,
+            "n": 465,
+            "p50_ms": 0.16067,
+            "p95_ms": 1.25827,
+            "p99_ms": 2.99164,
+            "qps": 3028.7
+          },
+          "n": 100000,
+          "notes": "Rust Tantivy, BM25 body OR, whitespace analysis, default compressed store, numeric ID for lookup. All persistent files. Separate commit process, reader refresh and stored ID fetch included. Index proxy subtracts .store and includes IDs and metadata.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.00263553199999933,
+          "resources": {
+            "host_output_bytes": 140275712,
+            "idle_rss": 131641344,
+            "sampled_peak_rss": 204701696,
+            "write_to_input": 0.9773280822614909
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 1401.96474,
+            "index_bytes": null,
+            "index_proxy_bytes": 58176387,
+            "input_to_store": 1.0237761614461145,
+            "positions_bytes": 25308859,
+            "stored_fields_bytes": 82020087,
+            "total_bytes": 140196474
+          },
+          "version": "0.24.2",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.13871,
+            "p95_ms": 0.33685,
+            "p99_ms": 0.50675,
+            "qps": 6427.73,
+            "runs": [
+              6383.12,
+              6427.73,
+              6448.74
+            ]
+          }
+        },
+        "tokens": {
+          "build_s": 34.53009346399995,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.19692,
+            "p95_ms": 0.6243,
+            "p99_ms": 1.01096,
+            "qps": 2975.18
+          },
+          "documents_s": 2896.0245967552055,
+          "engine": "tokens",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.52566,
+            "p95_ms": 1.09684,
+            "p99_ms": 1.59235,
+            "qps": 1735.41
+          },
+          "init_s": 0.0006230679998679989,
+          "mixed": {
+            "append_s": 1.256248338999967,
+            "appended": 2048,
+            "n": 1026,
+            "p50_ms": 0.23706,
+            "p95_ms": 5.08688,
+            "p99_ms": 8.12979,
+            "qps": 816.3
+          },
+          "n": 100000,
+          "notes": "Token codec enabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.0026707600000008824,
+          "resources": {
+            "host_output_bytes": 1252306944,
+            "idle_rss": 153452544,
+            "sampled_peak_rss": 248053760,
+            "write_to_input": 8.725065277032908
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1302.15936,
+            "index_bytes": 47587328,
+            "input_to_store": 1.1022445670551413,
+            "live_database_bytes": 130183168,
+            "main_file_bytes": 130183168,
+            "total_bytes": 130215936
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.14824,
+            "p95_ms": 0.56343,
+            "p99_ms": 0.83398,
+            "qps": 5516.46,
+            "runs": [
+              5479.16,
+              5516.46,
+              5528.53
+            ]
+          }
+        },
+        "typesense": {
+          "build_s": 19.21653461799997,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 1.5737,
+            "p95_ms": 9.00392,
+            "p99_ms": 16.14467,
+            "qps": 376.39
+          },
+          "documents_s": 5203.851890461604,
+          "engine": "typesense",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 1.44156,
+            "p95_ms": 8.55728,
+            "p99_ms": 15.78512,
+            "qps": 393.26
+          },
+          "init_s": 3.337572487999978,
+          "mixed": {
+            "append_s": 0.36328746000003775,
+            "appended": 2048,
+            "n": 46,
+            "p50_ms": 2.94399,
+            "p95_ms": 28.23492,
+            "p99_ms": 72.05426,
+            "qps": 126.47
+          },
+          "n": 100000,
+          "notes": "Body only, native Unicode analysis. Typos, prefixes and split/join off. Native union across individual terms, text-match ordering, not BM25. All persisted data including RocksDB, Raft and stored fields. The in-memory search index is rebuilt on restart.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 19.856470410000043,
+          "resources": {
+            "host_output_bytes": 5777436672,
+            "idle_rss": 333795328,
+            "sampled_peak_rss": 328757248,
+            "write_to_input": 40.25252142746544
+          },
+          "storage": {
+            "bits_per_pair": null,
+            "bits_per_token": null,
+            "bytes_per_doc": 3050.28817,
+            "index_bytes": null,
+            "input_to_store": 0.47054507640174864,
+            "total_bytes": 305028817
+          },
+          "version": "30.2",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 1.4368,
+            "p95_ms": 8.72864,
+            "p99_ms": 15.72772,
+            "qps": 399.41,
+            "runs": [
+              404.8,
+              399.41,
+              396.45
+            ]
+          }
+        },
+        "uncached": {
+          "build_s": 26.81242416400005,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.45495,
+            "p95_ms": 0.90879,
+            "p99_ms": 1.32449,
+            "qps": 2074.4
+          },
+          "documents_s": 3729.6142783786754,
+          "engine": "uncached",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 0.63221,
+            "p95_ms": 1.21131,
+            "p99_ms": 1.72442,
+            "qps": 1498.35
+          },
+          "init_s": 0.0006308969998372049,
+          "mixed": {
+            "append_s": 0.846772516999863,
+            "appended": 2048,
+            "n": 325,
+            "p50_ms": 1.12613,
+            "p95_ms": 8.28191,
+            "p99_ms": 9.9422,
+            "qps": 383.85
+          },
+          "n": 100000,
+          "notes": "Verified segment cache disabled, full display. Title and URL also indexed (host for sparse pages). Native TSV batches of 512, packed BM25 via persistent JSON pipes. Mixed writes use full lexical Search while pending postings exist. Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 0.0029001679999964836,
+          "resources": {
+            "host_output_bytes": 1302675456,
+            "idle_rss": 139685888,
+            "sampled_peak_rss": 249892864,
+            "write_to_input": 9.0759924656208
+          },
+          "storage": {
+            "bits_per_pair": 30.185892805518893,
+            "bits_per_token": 17.17237117427327,
+            "bytes_per_doc": 1485.4144,
+            "index_bytes": 47587328,
+            "input_to_store": 0.9662610514614642,
+            "live_database_bytes": 148508672,
+            "main_file_bytes": 148508672,
+            "total_bytes": 148541440
+          },
+          "version": "0.11.0",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 0.41671,
+            "p95_ms": 0.87532,
+            "p99_ms": 1.28016,
+            "qps": 2256.81,
+            "runs": [
+              2264.55,
+              2256.81,
+              2245.37
+            ]
+          }
+        },
+        "vespa": {
+          "build_s": 232.6779872610001,
+          "check": {
+            "exact": 66,
+            "tested": 66
+          },
+          "cpu": 0,
+          "dataset": "web",
+          "display": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 9.59222,
+            "p95_ms": 19.00458,
+            "p99_ms": 24.43134,
+            "qps": 85.96
+          },
+          "documents_s": 429.77851569528906,
+          "engine": "vespa",
+          "first": {
+            "hits": 2258,
+            "n": 240,
+            "nonempty": 240,
+            "p50_ms": 13.61614,
+            "p95_ms": 36.25654,
+            "p99_ms": 46.07306,
+            "qps": 59.84
+          },
+          "init_s": 72.05523904999995,
+          "mixed": {
+            "append_s": 10.88374117100011,
+            "appended": 2048,
+            "n": 587,
+            "p50_ms": 14.40705,
+            "p95_ms": 48.52161,
+            "p99_ms": 75.32733,
+            "qps": 53.93
+          },
+          "n": 100000,
+          "notes": "Single-node Vespa, no replicas, indexed body only. BM25, grammar:any, native tokenization, no stemming or normalization. Eight feed workers, synchronous Proton flush. Logical lengths under var/db/vespa including document summaries and transaction logs, excluding deployment files. Index subtotal is Proton's ready index directory. Restart retains OS caches.",
+          "quality": null,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "raw": {
+            "body_bytes": 139352018,
+            "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+            "input_bytes": 143529808,
+            "term_doc_pairs": 12611806,
+            "tokens": 22169252
+          },
+          "reopen_s": 71.26401303000011,
+          "resources": {
+            "host_output_bytes": 1877286912,
+            "idle_rss": 3211431936,
+            "sampled_peak_rss": 3531030528,
+            "write_to_input": 13.079421885661548
+          },
+          "storage": {
+            "bits_per_pair": 75.53138384780102,
+            "bits_per_token": 42.9688453178303,
+            "bytes_per_doc": 3010.90181,
+            "index_bytes": 119073395,
+            "input_to_store": 0.47670039429150296,
+            "total_bytes": 301090181
+          },
+          "version": "8.733.3",
+          "warm": {
+            "hits": 2258,
+            "n": 720,
+            "nonempty": 240,
+            "p50_ms": 6.52689,
+            "p95_ms": 16.00835,
+            "p99_ms": 23.95968,
+            "qps": 133.84,
+            "runs": [
+              110.87,
+              133.84,
+              140.65
+            ]
+          }
+        }
+      },
+      "steady": {
+        "balanced": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "balanced",
+          "n": 100000,
+          "qps": 3786.6170961472767,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22644,
+              "p95_ms": 0.75362,
+              "p99_ms": 1.10058,
+              "qps": 3765.2384022367155
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22427,
+              "p95_ms": 0.75229,
+              "p99_ms": 1.09917,
+              "qps": 3772.2637473892873
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22584,
+              "p95_ms": 0.76002,
+              "p99_ms": 1.10269,
+              "qps": 3770.716647196698
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.2224,
+              "p95_ms": 0.74638,
+              "p99_ms": 1.10743,
+              "qps": 3820.7838901062396
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.2264,
+              "p95_ms": 0.75011,
+              "p99_ms": 1.10305,
+              "qps": 3752.310508649345
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22428,
+              "p95_ms": 0.75433,
+              "p99_ms": 1.11775,
+              "qps": 3798.591920219059
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.2223,
+              "p95_ms": 0.74975,
+              "p99_ms": 1.10217,
+              "qps": 3809.355302993887
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.2265,
+              "p95_ms": 0.74374,
+              "p99_ms": 1.1016,
+              "qps": 3739.6724154794424
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22309,
+              "p95_ms": 0.745,
+              "p99_ms": 1.10621,
+              "qps": 3810.3904737658795
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22407,
+              "p95_ms": 0.75358,
+              "p99_ms": 1.12558,
+              "qps": 3752.010632146136
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22585,
+              "p95_ms": 0.74973,
+              "p99_ms": 1.10643,
+              "qps": 3789.8650336508476
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22449,
+              "p95_ms": 0.74864,
+              "p99_ms": 1.10346,
+              "qps": 3786.6170961472767
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22294,
+              "p95_ms": 0.74369,
+              "p99_ms": 1.09919,
+              "qps": 3819.788527148382
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.22453,
+            "p95_ms": 0.75103,
+            "p99_ms": 1.10613
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "direct": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "direct",
+          "n": 100000,
+          "qps": 3668.3359521128446,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23167,
+              "p95_ms": 0.76168,
+              "p99_ms": 1.13853,
+              "qps": 3698.379110769546
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23467,
+              "p95_ms": 0.76044,
+              "p99_ms": 1.13198,
+              "qps": 3665.5308092882196
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23147,
+              "p95_ms": 0.76882,
+              "p99_ms": 1.13836,
+              "qps": 3663.44333211686
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23158,
+              "p95_ms": 0.76178,
+              "p99_ms": 1.15006,
+              "qps": 3668.3359521128446
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23489,
+              "p95_ms": 0.76819,
+              "p99_ms": 1.13245,
+              "qps": 3645.4683592924016
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23218,
+              "p95_ms": 0.77196,
+              "p99_ms": 1.13255,
+              "qps": 3664.2265147141093
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22655,
+              "p95_ms": 0.76239,
+              "p99_ms": 1.13943,
+              "qps": 3697.3337795898196
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23338,
+              "p95_ms": 0.76591,
+              "p99_ms": 1.13678,
+              "qps": 3644.8944566136765
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23068,
+              "p95_ms": 0.7668,
+              "p99_ms": 1.13444,
+              "qps": 3688.162844117037
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23276,
+              "p95_ms": 0.76902,
+              "p99_ms": 1.13606,
+              "qps": 3675.26259337801
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23605,
+              "p95_ms": 0.76178,
+              "p99_ms": 1.15744,
+              "qps": 3603.7934033893193
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23164,
+              "p95_ms": 0.76806,
+              "p99_ms": 1.13965,
+              "qps": 3674.3709059062285
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22673,
+              "p95_ms": 0.76358,
+              "p99_ms": 1.12952,
+              "qps": 3710.017523741663
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.23242,
+            "p95_ms": 0.7668,
+            "p99_ms": 1.13843
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "discovery": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "discovery",
+          "n": 100000,
+          "qps": 6652.037358290351,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12356,
+              "p95_ms": 0.33695,
+              "p99_ms": 0.46233,
+              "qps": 6650.695722907592
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12615,
+              "p95_ms": 0.34459,
+              "p99_ms": 0.44781,
+              "qps": 6579.641224772765
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12696,
+              "p95_ms": 0.33852,
+              "p99_ms": 0.45577,
+              "qps": 6542.636952902189
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12708,
+              "p95_ms": 0.33898,
+              "p99_ms": 0.44478,
+              "qps": 6573.267186256414
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12185,
+              "p95_ms": 0.33489,
+              "p99_ms": 0.45189,
+              "qps": 6723.884307279987
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12427,
+              "p95_ms": 0.33793,
+              "p99_ms": 0.44569,
+              "qps": 6683.844220575021
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12646,
+              "p95_ms": 0.34298,
+              "p99_ms": 0.45118,
+              "qps": 6652.037358290351
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12105,
+              "p95_ms": 0.33838,
+              "p99_ms": 0.44745,
+              "qps": 6735.330744313472
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12502,
+              "p95_ms": 0.3357,
+              "p99_ms": 0.44673,
+              "qps": 6690.159570842214
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12834,
+              "p95_ms": 0.34409,
+              "p99_ms": 0.44708,
+              "qps": 6551.103562055053
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12526,
+              "p95_ms": 0.33665,
+              "p99_ms": 0.44275,
+              "qps": 6672.18693759804
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12379,
+              "p95_ms": 0.33957,
+              "p99_ms": 0.44651,
+              "qps": 6681.622178706255
+            },
+            {
+              "hits": 10925,
+              "n": 1200,
+              "p50_ms": 0.12496,
+              "p95_ms": 0.34482,
+              "p99_ms": 0.44888,
+              "qps": 6564.958931012387
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.12498,
+            "p95_ms": 0.34033,
+            "p99_ms": 0.44888
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "lucene": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "lucene",
+          "n": 100000,
+          "qps": 427.42292257057045,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.43952,
+              "p95_ms": 2.78682,
+              "p99_ms": 3.10989,
+              "qps": 428.03425536459457
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.47138,
+              "p95_ms": 2.8298,
+              "p99_ms": 3.10866,
+              "qps": 422.5818326083004
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.45165,
+              "p95_ms": 2.80285,
+              "p99_ms": 3.10738,
+              "qps": 425.3564182655145
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.428,
+              "p95_ms": 2.77614,
+              "p99_ms": 3.06106,
+              "qps": 430.47861271511005
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.44918,
+              "p95_ms": 2.8088,
+              "p99_ms": 3.07969,
+              "qps": 426.65227805563825
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.43587,
+              "p95_ms": 2.83707,
+              "p99_ms": 3.51386,
+              "qps": 424.6144753916682
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.44124,
+              "p95_ms": 2.80271,
+              "p99_ms": 3.0911,
+              "qps": 426.8939797801507
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.42978,
+              "p95_ms": 2.7818,
+              "p99_ms": 3.05836,
+              "qps": 430.3511435739289
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.44443,
+              "p95_ms": 2.78355,
+              "p99_ms": 3.09708,
+              "qps": 428.1172612921661
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.44568,
+              "p95_ms": 2.79781,
+              "p99_ms": 3.08488,
+              "qps": 427.42292257057045
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.43311,
+              "p95_ms": 2.7855,
+              "p99_ms": 3.06774,
+              "qps": 429.47486899154404
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.43268,
+              "p95_ms": 2.7892,
+              "p99_ms": 3.04484,
+              "qps": 429.2844217013774
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 2.45,
+              "p95_ms": 2.79711,
+              "p99_ms": 3.06348,
+              "qps": 427.020768229771
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 2.44188,
+            "p95_ms": 2.80076,
+            "p99_ms": 3.09708
+          },
+          "version": "9.12.3",
+          "warmup": 10080
+        },
+        "mapped": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "mapped",
+          "n": 100000,
+          "qps": 3744.720494108874,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22321,
+              "p95_ms": 0.76338,
+              "p99_ms": 1.12741,
+              "qps": 3752.2318744227555
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22856,
+              "p95_ms": 0.76728,
+              "p99_ms": 1.1358,
+              "qps": 3735.473025564858
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22647,
+              "p95_ms": 0.76541,
+              "p99_ms": 1.12721,
+              "qps": 3744.720494108874
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22693,
+              "p95_ms": 0.77045,
+              "p99_ms": 1.12056,
+              "qps": 3717.022495112152
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22641,
+              "p95_ms": 0.76556,
+              "p99_ms": 1.1332,
+              "qps": 3713.5311397883543
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22853,
+              "p95_ms": 0.7683,
+              "p99_ms": 1.1206,
+              "qps": 3736.9259674544037
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22308,
+              "p95_ms": 0.76811,
+              "p99_ms": 1.11742,
+              "qps": 3772.7408438765788
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22478,
+              "p95_ms": 0.76779,
+              "p99_ms": 1.1312,
+              "qps": 3738.7337814080497
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22369,
+              "p95_ms": 0.76399,
+              "p99_ms": 1.13017,
+              "qps": 3770.29687481165
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22442,
+              "p95_ms": 0.76845,
+              "p99_ms": 1.12122,
+              "qps": 3747.224044717765
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22614,
+              "p95_ms": 0.76333,
+              "p99_ms": 1.13246,
+              "qps": 3747.7950433449755
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22985,
+              "p95_ms": 0.76691,
+              "p99_ms": 1.12577,
+              "qps": 3717.131819455884
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22176,
+              "p95_ms": 0.76109,
+              "p99_ms": 1.12862,
+              "qps": 3805.437060058861
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.2258,
+            "p95_ms": 0.76603,
+            "p99_ms": 1.1312
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "pisa": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "pisa",
+          "n": 100000,
+          "qps": 11253.117430022981,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05841,
+              "p95_ms": 0.27057,
+              "p99_ms": 0.52591,
+              "qps": 11170.335713932078
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05827,
+              "p95_ms": 0.27316,
+              "p99_ms": 0.51279,
+              "qps": 11164.103596249937
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05821,
+              "p95_ms": 0.26887,
+              "p99_ms": 0.51027,
+              "qps": 11310.156566776046
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05824,
+              "p95_ms": 0.26084,
+              "p99_ms": 0.51564,
+              "qps": 11214.960712726786
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05696,
+              "p95_ms": 0.2617,
+              "p99_ms": 0.52333,
+              "qps": 11289.615295342139
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05776,
+              "p95_ms": 0.25976,
+              "p99_ms": 0.51229,
+              "qps": 11224.172407639011
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05788,
+              "p95_ms": 0.27048,
+              "p99_ms": 0.5183,
+              "qps": 11253.117430022981
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05786,
+              "p95_ms": 0.27258,
+              "p99_ms": 0.51228,
+              "qps": 11299.26883749347
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05807,
+              "p95_ms": 0.27379,
+              "p99_ms": 0.51572,
+              "qps": 11167.951330050164
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05816,
+              "p95_ms": 0.26808,
+              "p99_ms": 0.51325,
+              "qps": 11166.35208881598
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.0567,
+              "p95_ms": 0.2686,
+              "p99_ms": 0.51224,
+              "qps": 11328.912816745566
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05815,
+              "p95_ms": 0.26206,
+              "p99_ms": 0.51618,
+              "qps": 11258.537172834029
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.05899,
+              "p95_ms": 0.26901,
+              "p99_ms": 0.51179,
+              "qps": 11254.257872628887
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.05808,
+            "p95_ms": 0.26901,
+            "p99_ms": 0.51564
+          },
+          "version": "pisa-engine/pisa@180d5a8fecd2f69b93229c467440385577e9eb98",
+          "warmup": 10080
+        },
+        "sift": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "sift",
+          "n": 100000,
+          "qps": 3709.356866606651,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22713,
+              "p95_ms": 0.76995,
+              "p99_ms": 1.12426,
+              "qps": 3709.356866606651
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23291,
+              "p95_ms": 0.77343,
+              "p99_ms": 1.12832,
+              "qps": 3665.5099610348316
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23125,
+              "p95_ms": 0.77217,
+              "p99_ms": 1.15194,
+              "qps": 3664.194570980229
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.2322,
+              "p95_ms": 0.77232,
+              "p99_ms": 1.13382,
+              "qps": 3689.417856440894
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22566,
+              "p95_ms": 0.76691,
+              "p99_ms": 1.12894,
+              "qps": 3742.629756178328
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22808,
+              "p95_ms": 0.76817,
+              "p99_ms": 1.12373,
+              "qps": 3733.6871010163877
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23311,
+              "p95_ms": 0.77044,
+              "p99_ms": 1.13183,
+              "qps": 3685.090833097879
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22525,
+              "p95_ms": 0.76496,
+              "p99_ms": 1.12022,
+              "qps": 3738.7757628624195
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23374,
+              "p95_ms": 0.76746,
+              "p99_ms": 1.13358,
+              "qps": 3714.4116991703045
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23086,
+              "p95_ms": 0.77789,
+              "p99_ms": 1.12751,
+              "qps": 3694.424324627674
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23078,
+              "p95_ms": 0.77392,
+              "p99_ms": 1.13916,
+              "qps": 3688.2636190606177
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22874,
+              "p95_ms": 0.76633,
+              "p99_ms": 1.15597,
+              "qps": 3736.0295029538506
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22748,
+              "p95_ms": 0.76328,
+              "p99_ms": 1.13477,
+              "qps": 3714.0660856405407
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.22986,
+            "p95_ms": 0.77098,
+            "p99_ms": 1.13477
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "sift09": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "sift09",
+          "n": 100000,
+          "qps": 1444.6740579962611,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65881,
+              "p95_ms": 1.31328,
+              "p99_ms": 1.72129,
+              "qps": 1445.780519673398
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67407,
+              "p95_ms": 1.34122,
+              "p99_ms": 1.71772,
+              "qps": 1425.4118928111084
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.68003,
+              "p95_ms": 1.33912,
+              "p99_ms": 1.74049,
+              "qps": 1415.4630443773426
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66663,
+              "p95_ms": 1.33032,
+              "p99_ms": 1.73207,
+              "qps": 1440.9800958691715
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66457,
+              "p95_ms": 1.32392,
+              "p99_ms": 1.7229,
+              "qps": 1440.8738358046787
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6594,
+              "p95_ms": 1.3287,
+              "p99_ms": 1.73331,
+              "qps": 1449.8846833611362
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65009,
+              "p95_ms": 1.302,
+              "p99_ms": 1.70545,
+              "qps": 1473.7346660306494
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6539,
+              "p95_ms": 1.30032,
+              "p99_ms": 1.70988,
+              "qps": 1469.759098436576
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67092,
+              "p95_ms": 1.32665,
+              "p99_ms": 1.73516,
+              "qps": 1430.7334968241814
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66356,
+              "p95_ms": 1.32378,
+              "p99_ms": 1.69361,
+              "qps": 1447.5499492127067
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6687,
+              "p95_ms": 1.31038,
+              "p99_ms": 1.7371,
+              "qps": 1444.6740579962611
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66104,
+              "p95_ms": 1.30386,
+              "p99_ms": 1.69325,
+              "qps": 1452.6276620519388
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67095,
+              "p95_ms": 1.317,
+              "p99_ms": 1.74879,
+              "qps": 1438.8128504807967
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.66405,
+            "p95_ms": 1.32504,
+            "p99_ms": 1.72799
+          },
+          "version": "0.9.0",
+          "warmup": 10080
+        },
+        "sift10": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "sift10",
+          "n": 100000,
+          "qps": 1428.5044997347438,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67109,
+              "p95_ms": 1.3482,
+              "p99_ms": 1.74473,
+              "qps": 1424.3234483204392
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67764,
+              "p95_ms": 1.37666,
+              "p99_ms": 1.76881,
+              "qps": 1414.2562610352952
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.68068,
+              "p95_ms": 1.36398,
+              "p99_ms": 1.74944,
+              "qps": 1405.8729091898153
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66823,
+              "p95_ms": 1.33943,
+              "p99_ms": 1.74353,
+              "qps": 1428.5044997347438
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67232,
+              "p95_ms": 1.36399,
+              "p99_ms": 1.75124,
+              "qps": 1424.466900118119
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67227,
+              "p95_ms": 1.37437,
+              "p99_ms": 1.74424,
+              "qps": 1427.7455797354464
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66,
+              "p95_ms": 1.3345,
+              "p99_ms": 1.72384,
+              "qps": 1451.8128804982302
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.67738,
+              "p95_ms": 1.36622,
+              "p99_ms": 1.83432,
+              "qps": 1409.0678693367668
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65832,
+              "p95_ms": 1.31473,
+              "p99_ms": 1.75634,
+              "qps": 1441.3763743357124
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66919,
+              "p95_ms": 1.34764,
+              "p99_ms": 1.73323,
+              "qps": 1439.8177472934221
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.66224,
+              "p95_ms": 1.33756,
+              "p99_ms": 1.75975,
+              "qps": 1444.0275204061893
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65713,
+              "p95_ms": 1.33374,
+              "p99_ms": 1.74945,
+              "qps": 1450.9783552863507
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6533,
+              "p95_ms": 1.33315,
+              "p99_ms": 1.72809,
+              "qps": 1460.5155446312679
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.66871,
+            "p95_ms": 1.35114,
+            "p99_ms": 1.75373
+          },
+          "version": "0.10.0",
+          "warmup": 10080
+        },
+        "sqlite": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "sqlite",
+          "n": 100000,
+          "qps": 93.44338395412166,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.92082,
+              "p95_ms": 50.65178,
+              "p99_ms": 86.73188,
+              "qps": 93.25205141364455
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.9567,
+              "p95_ms": 50.64995,
+              "p99_ms": 85.90187,
+              "qps": 93.49247921698304
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.91389,
+              "p95_ms": 50.33991,
+              "p99_ms": 85.25761,
+              "qps": 93.67367608651007
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.90897,
+              "p95_ms": 50.42219,
+              "p99_ms": 86.7852,
+              "qps": 93.64992432270107
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.90439,
+              "p95_ms": 50.55776,
+              "p99_ms": 85.65757,
+              "qps": 93.72877230032574
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.98779,
+              "p95_ms": 50.66086,
+              "p99_ms": 87.30584,
+              "qps": 93.05636286570929
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.93411,
+              "p95_ms": 50.57203,
+              "p99_ms": 86.53634,
+              "qps": 93.64069856033241
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.93531,
+              "p95_ms": 50.76327,
+              "p99_ms": 86.12279,
+              "qps": 93.44338395412166
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.95893,
+              "p95_ms": 50.12286,
+              "p99_ms": 86.87079,
+              "qps": 93.6634634699579
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 4.00464,
+              "p95_ms": 50.61443,
+              "p99_ms": 86.76122,
+              "qps": 93.20241744826622
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.93988,
+              "p95_ms": 50.25178,
+              "p99_ms": 86.40239,
+              "qps": 93.3467386323622
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.94014,
+              "p95_ms": 50.3554,
+              "p99_ms": 87.08533,
+              "qps": 93.26902349392239
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 3.94377,
+              "p95_ms": 50.219,
+              "p99_ms": 86.71102,
+              "qps": 93.13671665886378
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 3.95715,
+            "p95_ms": 50.5911,
+            "p99_ms": 86.65697
+          },
+          "version": "3.45.1",
+          "warmup": 10080
+        },
+        "tantivy": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "tantivy",
+          "n": 100000,
+          "qps": 4617.120297453539,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18529,
+              "p95_ms": 0.49692,
+              "p99_ms": 0.75579,
+              "qps": 4699.320369406639
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.19074,
+              "p95_ms": 0.50439,
+              "p99_ms": 0.75198,
+              "qps": 4600.7544991992145
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.1874,
+              "p95_ms": 0.5054,
+              "p99_ms": 0.78377,
+              "qps": 4683.10817749193
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18857,
+              "p95_ms": 0.52324,
+              "p99_ms": 0.81436,
+              "qps": 4575.911971535938
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18782,
+              "p95_ms": 0.52129,
+              "p99_ms": 0.75866,
+              "qps": 4616.88975696261
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18611,
+              "p95_ms": 0.51537,
+              "p99_ms": 0.75622,
+              "qps": 4629.056498142908
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18912,
+              "p95_ms": 0.50576,
+              "p99_ms": 0.79542,
+              "qps": 4617.120297453539
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18604,
+              "p95_ms": 0.49375,
+              "p99_ms": 0.75016,
+              "qps": 4722.990394744051
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18999,
+              "p95_ms": 0.52993,
+              "p99_ms": 0.80748,
+              "qps": 4543.1672500442955
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.1907,
+              "p95_ms": 0.52402,
+              "p99_ms": 0.77909,
+              "qps": 4548.654954959455
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18578,
+              "p95_ms": 0.50229,
+              "p99_ms": 0.76267,
+              "qps": 4651.88294905817
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18911,
+              "p95_ms": 0.51237,
+              "p99_ms": 0.81717,
+              "qps": 4575.030296708633
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.18808,
+              "p95_ms": 0.51684,
+              "p99_ms": 0.79295,
+              "qps": 4636.269905735741
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.1882,
+            "p95_ms": 0.51163,
+            "p99_ms": 0.78636
+          },
+          "version": "0.24.2",
+          "warmup": 10080
+        },
+        "tokens": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "tokens",
+          "n": 100000,
+          "qps": 3722.973654470296,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22953,
+              "p95_ms": 0.76464,
+              "p99_ms": 1.13625,
+              "qps": 3732.141330518199
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22919,
+              "p95_ms": 0.76397,
+              "p99_ms": 1.1466,
+              "qps": 3722.329470632591
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23113,
+              "p95_ms": 0.76928,
+              "p99_ms": 1.13367,
+              "qps": 3683.597469067266
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22812,
+              "p95_ms": 0.77407,
+              "p99_ms": 1.12966,
+              "qps": 3704.3960827717437
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22913,
+              "p95_ms": 0.76088,
+              "p99_ms": 1.12257,
+              "qps": 3758.1032221686078
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22367,
+              "p95_ms": 0.76412,
+              "p99_ms": 1.11862,
+              "qps": 3760.9748301331656
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22987,
+              "p95_ms": 0.76799,
+              "p99_ms": 1.13242,
+              "qps": 3689.071570622405
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22837,
+              "p95_ms": 0.7683,
+              "p99_ms": 1.1213,
+              "qps": 3743.927209668545
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22942,
+              "p95_ms": 0.76721,
+              "p99_ms": 1.13077,
+              "qps": 3727.1188678523545
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.23083,
+              "p95_ms": 0.77187,
+              "p99_ms": 1.125,
+              "qps": 3701.24236610672
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22832,
+              "p95_ms": 0.75831,
+              "p99_ms": 1.14434,
+              "qps": 3722.973654470296
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22747,
+              "p95_ms": 0.77448,
+              "p99_ms": 1.11977,
+              "qps": 3737.5349122735133
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.22883,
+              "p95_ms": 0.76569,
+              "p99_ms": 1.1298,
+              "qps": 3710.231042178066
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.22899,
+            "p95_ms": 0.76779,
+            "p99_ms": 1.13242
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        },
+        "uncached": {
+          "cpu": 0,
+          "docs_sha256": "c745958f5e516a286cd48235d7331c34c52ec7cff30193243431a073e9d0a35e",
+          "engine": "uncached",
+          "n": 100000,
+          "qps": 1468.300676821002,
+          "queries": 240,
+          "queries_sha256": "604e17a14d93fd28b67ff06f7a342f256ac376d16801c77a72c37dc6da633808",
+          "runs": [
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6476,
+              "p95_ms": 1.34502,
+              "p99_ms": 1.74261,
+              "qps": 1468.300676821002
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65678,
+              "p95_ms": 1.34138,
+              "p99_ms": 1.74546,
+              "qps": 1464.6421936367215
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65845,
+              "p95_ms": 1.32289,
+              "p99_ms": 1.76394,
+              "qps": 1446.3489860757054
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65685,
+              "p95_ms": 1.29968,
+              "p99_ms": 1.74868,
+              "qps": 1466.596361296163
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65378,
+              "p95_ms": 1.3171,
+              "p99_ms": 1.73949,
+              "qps": 1463.1135111113467
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.6432,
+              "p95_ms": 1.32339,
+              "p99_ms": 1.73307,
+              "qps": 1480.2819761008072
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.62634,
+              "p95_ms": 1.2742,
+              "p99_ms": 1.72537,
+              "qps": 1519.803433892415
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65762,
+              "p95_ms": 1.30459,
+              "p99_ms": 1.77721,
+              "qps": 1452.1852996284517
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.64217,
+              "p95_ms": 1.27359,
+              "p99_ms": 1.73447,
+              "qps": 1487.2490129565188
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.64726,
+              "p95_ms": 1.29081,
+              "p99_ms": 1.72807,
+              "qps": 1475.0098357650309
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.64098,
+              "p95_ms": 1.28993,
+              "p99_ms": 1.74327,
+              "qps": 1476.2412624046626
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.65604,
+              "p95_ms": 1.36787,
+              "p99_ms": 1.83437,
+              "qps": 1454.9987351517123
+            },
+            {
+              "hits": 11290,
+              "n": 1200,
+              "p50_ms": 0.63628,
+              "p95_ms": 1.31752,
+              "p99_ms": 1.71308,
+              "qps": 1503.183673498013
+            }
+          ],
+          "timings": {
+            "n": 15600,
+            "p50_ms": 0.64721,
+            "p95_ms": 1.32612,
+            "p99_ms": 1.75226
+          },
+          "version": "0.11.0",
+          "warmup": 10080
+        }
+      },
+      "steady_host": [
+        "Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux",
+        "Architecture: x86_64",
+        "CPU(s): 4",
+        "Model name: AMD EPYC 9V74 80-Core Processor",
+        "CANDIDATE 49467264431 6457c1762fc2893f1642695c74b18c90e3c68bf9",
+        "Harness revision: 02d628cb49fa33a9ea426f41ec354582fd3b9fec",
+        "Workflow: 49466407595",
+        "Job: 152275821590"
+      ]
+    }
+  },
+  "schema": 2
+}

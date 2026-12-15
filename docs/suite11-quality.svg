@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 933" width="960" height="933" role="img" aria-labelledby="t d">
+<title id="t">How high did a relevant passage rank?</title><desc id="d">nDCG at 10  ·  300 science claims and 240 Arabic questions  ·  both scales run from 0 to 1 Higher is better. These adapted tests use shortened queries and passages. Small differences can reflect ties.</desc>
+<rect width="960" height="933" rx="18" fill="#0d192e"/>
+<g font-family="system-ui,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="28" y="42" fill="#eff5ff" font-size="26" font-weight="700" text-anchor="start">How high did a relevant passage rank?</text>
+<text x="28" y="71" fill="#b9cae4" font-size="16" font-weight="510" text-anchor="start">nDCG at 10  ·  300 science claims and 240 Arabic questions  ·  both scales run from 0 to 1</text>
+<text x="226" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">SciFact  ·  English</text>
+<text x="595" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">XQuAD  ·  Arabic</text>
+<path d="M28 122H932" stroke="#2b405c"/>
+<text x="28" y="143" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">SIFT RELEASES</text>
+<text x="28" y="171" fill="#9fb0c8" font-size="16" font-weight="650" text-anchor="start">SIFT 0.9</text>
+<rect x="226" y="158" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="158" width="148.06" height="16" rx="3" fill="#9fb0c8"/>
+<text x="561" y="171" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="158" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="158" width="200.95" height="16" rx="3" fill="#9fb0c8"/>
+<text x="930" y="171" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="204" fill="#9fb0c8" font-size="16" font-weight="650" text-anchor="start">SIFT 0.10</text>
+<rect x="226" y="191" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="191" width="148.06" height="16" rx="3" fill="#9fb0c8"/>
+<text x="561" y="204" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="191" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="191" width="200.95" height="16" rx="3" fill="#9fb0c8"/>
+<text x="930" y="204" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="237" fill="#56dcc4" font-size="16" font-weight="650" text-anchor="start">SIFT 0.11</text>
+<rect x="226" y="224" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="224" width="148.06" height="16" rx="3" fill="#56dcc4"/>
+<text x="561" y="237" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="224" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="224" width="200.95" height="16" rx="3" fill="#56dcc4"/>
+<text x="930" y="237" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<path d="M28 255H932" stroke="#2b405c"/>
+<text x="28" y="276" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">FULL COVERAGE OPTIONS</text>
+<text x="28" y="304" fill="#56dcc4" font-size="16" font-weight="650" text-anchor="start">SIFT + tokens</text>
+<rect x="226" y="291" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="291" width="148.06" height="16" rx="3" fill="#56dcc4"/>
+<text x="561" y="304" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="291" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="291" width="200.95" height="16" rx="3" fill="#56dcc4"/>
+<text x="930" y="304" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="337" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Direct packing</text>
+<rect x="226" y="324" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="324" width="148.06" height="16" rx="3" fill="#51dec1"/>
+<text x="561" y="337" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="324" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="324" width="200.95" height="16" rx="3" fill="#51dec1"/>
+<text x="930" y="337" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="370" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Cache disabled</text>
+<rect x="226" y="357" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="357" width="148.06" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="370" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="357" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="357" width="200.95" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="370" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="403" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Mapped snapshot</text>
+<rect x="226" y="390" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="390" width="148.06" height="16" rx="3" fill="#51dec1"/>
+<text x="561" y="403" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="390" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="390" width="200.95" height="16" rx="3" fill="#51dec1"/>
+<text x="930" y="403" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<path d="M28 421H932" stroke="#2b405c"/>
+<text x="28" y="442" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">LOCAL READERS</text>
+<text x="28" y="470" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">SQLite FTS5</text>
+<rect x="226" y="457" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="457" width="148.00" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="470" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.609</text>
+<rect x="595" y="457" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="457" width="200.50" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="470" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.825</text>
+<text x="28" y="503" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Lucene</text>
+<rect x="226" y="490" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="490" width="147.52" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="503" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.607</text>
+<rect x="595" y="490" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="490" width="200.14" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="503" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.824</text>
+<text x="28" y="536" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Tantivy</text>
+<rect x="226" y="523" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="523" width="147.52" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="536" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.607</text>
+<rect x="595" y="523" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="523" width="200.14" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="536" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.824</text>
+<path d="M28 554H932" stroke="#2b405c"/>
+<text x="28" y="575" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">STATIC, NO POSITIONS</text>
+<text x="28" y="603" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">PISA + fields</text>
+<rect x="226" y="590" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="590" width="147.09" height="16" rx="3" fill="#c1b3ff"/>
+<text x="561" y="603" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.605</text>
+<rect x="595" y="590" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="590" width="201.18" height="16" rx="3" fill="#c1b3ff"/>
+<text x="930" y="603" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.828</text>
+<path d="M28 621H932" stroke="#2b405c"/>
+<text x="28" y="642" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">LOOPBACK HTTP</text>
+<text x="28" y="670" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Elasticsearch</text>
+<rect x="226" y="657" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="657" width="147.52" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="670" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.607</text>
+<rect x="595" y="657" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="657" width="200.14" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="670" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.824</text>
+<text x="28" y="703" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Meilisearch</text>
+<rect x="226" y="690" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="690" width="32.91" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="703" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.135</text>
+<rect x="595" y="690" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="690" width="122.12" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="703" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.503</text>
+<text x="28" y="736" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Typesense</text>
+<rect x="226" y="723" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="723" width="42.07" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="736" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.173</text>
+<rect x="595" y="723" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="723" width="79.08" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="736" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.325</text>
+<text x="28" y="769" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Vespa</text>
+<rect x="226" y="756" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="756" width="148.26" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="769" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.610</text>
+<rect x="595" y="756" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="756" width="200.13" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="769" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.824</text>
+<path d="M28 787H932" stroke="#2b405c"/>
+<text x="28" y="808" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">SPARSE COVERAGE</text>
+<text x="28" y="836" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">SIFT balanced</text>
+<rect x="226" y="823" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="823" width="131.20" height="16" rx="3" fill="#ffd999"/>
+<text x="561" y="836" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.540</text>
+<rect x="595" y="823" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="823" width="200.95" height="16" rx="3" fill="#ffd999"/>
+<text x="930" y="836" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.827</text>
+<text x="28" y="869" fill="#ffc478" font-size="16" font-weight="650" text-anchor="start">SIFT discovery</text>
+<rect x="226" y="856" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="856" width="68.49" height="16" rx="3" fill="#ffc478"/>
+<text x="561" y="869" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.282</text>
+<rect x="595" y="856" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="856" width="113.68" height="16" rx="3" fill="#ffc478"/>
+<text x="930" y="869" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.468</text>
+<text x="28" y="911" fill="#b9cae4" font-size="15" font-weight="510" text-anchor="start">Higher is better. These adapted tests use shortened queries and passages. Small differences can reflect ties.</text>
+</g></svg>

@@ -1,9 +1,9 @@
 name: Check benchmark measurements
 on:
   push:
-    paths: ['benchmarks/suite/**', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+    paths: ['benchmarks/suite/**', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
   pull_request:
-    paths: ['benchmarks/suite/**', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
+    paths: ['benchmarks/suite/**', 'docs/measurements-0.11*.json', 'docs/comparison11.md', 'docs/suite11-*.svg', 'docs/measurements-suite.json', 'docs/comparison.md', 'docs/suite-*.svg', '.github/workflows/check-suite.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,5 +21,11 @@ jobs:
           set -euo pipefail
           python3 -I benchmarks/suite/report.py docs/measurements-suite.json "$RUNNER_TEMP/check"
           for path in "$RUNNER_TEMP"/check/*; do
+            cmp "$path" "docs/$(basename "$path")"
+          done
+
+          python3 -I benchmarks/suite/report11.py docs/measurements-0.11.json "$RUNNER_TEMP/current"
+          python3 -I benchmarks/suite/storage11.py docs/measurements-0.11-replay.json "$RUNNER_TEMP/current"
+          for path in "$RUNNER_TEMP"/current/*; do
             cmp "$path" "docs/$(basename "$path")"
           done

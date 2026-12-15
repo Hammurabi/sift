@@ -1,6 +1,6 @@
 # Reproducing the search comparison
 
-The comparison measures local lexical retrieval over short passages. The [runner](run.py) gives each engine the same input files, query order and CPU affinity for a given corpus. It measures the client path through ranked IDs and, in a separate pass, access to the first stored document. Crawling, JavaScript rendering, model inference and snippet generation are outside the workload.
+The [0.11 comparison](../../docs/comparison11.md) measures local lexical retrieval over short passages. The [runner](run.py) gives each engine the same input files, query order and CPU affinity for a given corpus. It measures the client path through ranked IDs and, in a separate pass, access to the first stored document. Crawling, JavaScript rendering, model inference and snippet generation are outside the workload.
 
 ## Run the suite
 
@@ -52,6 +52,7 @@ GITHUB_WORKSPACE="$work" bash "$suite/sift10.sh"
 GITHUB_WORKSPACE="$work" bash "$suite/sift09.sh"
 python3 -I "$suite/smoke.py" sift09
 python3 -I "$suite/smoke.py" sift10
+python3 -I "$suite/parity11.py"
 ```
 
 The optional service scripts pull images pinned by digest. The adapters start and remove their own disposable containers on loopback. Reserve space for Docker images and volumes on the daemon's filesystem.
@@ -81,6 +82,7 @@ The report requires all three inputs, seventeen configurations, three warm passe
 
 ```bash
 python3 -I "$suite/test_suite.py"
+python3 -I "$suite/report11.py" docs/measurements-0.11.json "$work/current"
 python3 -I "$suite/report.py" docs/measurements-suite.json "$work/rebuilt"
 ```
 
@@ -115,7 +117,7 @@ Questions retain up to eight distinct filtered terms. For labeled sets the runne
 
 ### How the published data was collected
 
-The [0.11 run](https://github.com/Hammurabi/sift/actions/runs/49466407595) compared 17 configurations on each of three corpora. Each corpus had its own machine. A fourth machine ran the rotated replay. The matched harness was `02d628c`. It used previously built [0.9, 0.10, Lucene and Tantivy readers](https://github.com/Hammurabi/sift/actions/runs/49459305940), the [PISA adapter](https://github.com/Hammurabi/sift/actions/runs/49459893552) and the [tested 0.11 binary](https://github.com/Hammurabi/sift/actions/runs/49467264431) at `6457c17`. The 0.10 reader came from the earlier benchmark build, before the README and measurements commit. Current reproduction scripts pin the release checkout. Server images use the repository digest pins.
+The [0.11 run](https://github.com/Hammurabi/sift/actions/runs/49466407595) compared 17 configurations on each of three corpora. Each corpus had its own machine. A fourth machine ran the rotated replay. The matched harness was `02d628c`. It used previously built [0.9, 0.10, Lucene and Tantivy readers](https://github.com/Hammurabi/sift/actions/runs/49459305940), the [PISA adapter](https://github.com/Hammurabi/sift/actions/runs/49459893552) and the [tested 0.11 binary](https://github.com/Hammurabi/sift/actions/runs/49467264431) at `6457c17`. The 0.10 reader came from the earlier benchmark build, before the README and measurements commit. The Cargo files, reader source, engine sources and tokenizer data match the 0.10 release tree. Current reproduction scripts pin the release checkout. Server images use the repository digest pins.
 
 The sequential test ran the older readers and external engines first, then the 0.11 variants. The order can affect short timings. The rotated run addresses that limitation for local readers. JVM warm-up, background compaction and OS caching can still affect results. [The 0.11 storage tests](../../docs/release11.md) use complete WET pages in a separate workload.
 

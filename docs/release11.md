@@ -1,6 +1,6 @@
 # SIFT 0.11
 
-[WET, graph and replay measurements](measurements-0.11-replay.json) · [Previous release](storage10.md)
+[Comparison across nine engines](comparison11.md) · [WET, graph and replay measurements](measurements-0.11-replay.json) · [Previous release](storage10.md)
 
 The default still indexes every token position. Shorter display fields are possible with any retention setting. The two sparse writers, Balanced and Discovery, can discard searchable positions. Choose one only if the source can be fetched again or incomplete coverage is acceptable.
 
@@ -49,7 +49,7 @@ The table reports live SQLite bytes, final file lengths per page, Linux process 
 
 ![Whole-page storage and top-ten overlap](suite11-retention.svg)
 
-Overlap compares the top-ten URL sets for each query against staged 0.11 with full postings. Strict search requires supporting text. It had 81 baseline results. All three full-index configurations returned identical ordered lists in both passes. The corpus has no human relevance labels. The [separate judged tests](../benchmarks/suite/protocol.md#inputs-and-judgments) measure ranking quality.
+Overlap compares the top-ten URL sets for each query against staged 0.11 with full postings. Strict search requires supporting text. It had 81 baseline results. All three full-index configurations returned identical ordered lists in both passes. The corpus has no human relevance labels. [The separate judged tests](comparison11.md#ranking) measure ranking quality.
 
 Of 20,955 WET pages, 16,886 reached the 0.8 capture-quality threshold. Only nine Discovery and twelve Balanced pages earned complete premium storage. The writer stops promotion when its measured average exceeds the target. The 3% allocation is a ceiling on estimated bytes, with no guarantee on page counts.
 

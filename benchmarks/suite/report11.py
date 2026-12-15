@@ -37,7 +37,7 @@ def main():
             raise ValueError(f"unexpected {name} version")
     for corpus in data.values():
         results = corpus["results"]
-        for name in ("uncached", "mapped", "tokens"):
+        for name in ("uncached", "mapped", "tokens", "direct"):
             if (results[name]["quality"] != results["sift"]["quality"] or
                     results[name]["warm"]["hits"] != results["sift"]["warm"]["hits"]):
                 raise ValueError(f"check score parity for {name}")
@@ -48,11 +48,17 @@ def main():
                .replace("Discovery omits", "Sparse coverage omits")
                .replace("all eight", "all thirteen").replace("across eight", "across thirteen")
                .replace("9,600 calls", "15,600 calls")
-               .replace("## Web storage", "The 0.11 options change one policy per run. Direct uses 4,096-row "
+               .replace("## Web storage", "The 0.11 rows include several writer and reader configurations. Direct uses 4,096-row "
                         "batches instead of 512. Mapped includes the extra snapshot in total bytes. Cache disabled "
                         "means only the immutable segment cache. [Configuration details](release11.md)\n\n## Web storage"))
     if "steady" in data["web"]:
         steady = data["web"]["steady"]
+        host = data["web"].get("steady_host", data["web"]["host"])
+        model = next((line.partition(":")[2].strip() for line in host if line.startswith("Model name:")), None)
+        if model:
+            summary += f"- Long warm-up ran on {model}.\n"
+        summary = summary.replace("An independent replay keeps",
+                                  "![Long warm-up](suite11-steady.svg)\n\nThe rotation keeps")
         groups = base.GROUPS
         base.GROUPS = {k:v for k,v in groups.items() if k != "Loopback HTTP"}
         charts["suite11-steady.svg"] = base.chart(
