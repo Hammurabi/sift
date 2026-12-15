@@ -93,6 +93,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t len, off64_t offset) {
 }
 
 int fsync(int fd) {
+    if (match(fd, "/.sift-reservation-21/payload", "reserve-kill")) return fault(0);
+    if (match(fd, "/atlas.sft", "append-kill")) return fault(0);
     if (match(fd, "/atlas.sft", "sync")) return fault(EIO);
     if (match(fd, "/atlas.sft", "worker-kill")) return fault(0);
     if (match(fd, "/0000", "directory")) return fault(EIO);

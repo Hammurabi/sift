@@ -45,6 +45,16 @@ jobs:
       - name: Check publication over half of a 20 MB budget
         if: runner.os == 'Linux'
         run: python -I tests/elastic20.py ${{ matrix.binary }}
+      - name: Exercise rolling WET publication across 33,001 generated pages
+        if: runner.os == 'Linux'
+        run: python3 -I tests/windows21.py ${{ matrix.binary }}
+      - name: Exercise interrupted allocation, WAL pressure and isolated readers
+        if: runner.os == 'Linux'
+        run: |
+          python3 -I tests/fault21.py ${{ matrix.binary }}
+          python3 -I tests/allocation21.py ${{ matrix.binary }}
+          python3 -I tests/volume21.py ${{ matrix.binary }}
+          python3 -I tests/wal21.py ${{ matrix.binary }}
       - name: Verify delta publication, masking and compaction
         run: python -I tests/deltas17.py ${{ matrix.binary }}
       - name: Verify compressed retrieval against exhaustive scoring
