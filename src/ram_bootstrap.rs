@@ -71,11 +71,25 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     })?;
     ensure!(docs.len() == n, "missing RAM input document");
     drop(stage);
-    let snapshot = atlas16::encode_draft(&docs, &digests, &signals)?;
+    let shards = atlas16::encode_shards(&docs, &digests, &signals)?;
     let ledger = docs.into_iter().zip(&ids).zip(digests)
         .map(|((d,&id),hash)| (id,d.url,hash,d.timestamp)).collect::<Vec<_>>();
-    let bytes = snapshot.len() as u64;
-    let tag = blake3::hash(&snapshot).to_hex().to_string();
+    // A generation per physical shard lets a later compaction retire only
+    // the changed ranges. Slice the actual IDs, including any gaps left by
+    // replacements and duplicate-body withdrawals during staging.
+    let files = shards.len();
+    let mut prepared = Vec::with_capacity(files);
+    let mut next = 0usize;
+    let mut bytes = 0u64;
+    for (count, data) in shards {
+        ensure!(count > 0 && count <= n-next && !data.is_empty(), "invalid RAM snapshot shard");
+        let tag = blake3::hash(&data).to_hex().to_string();
+        let size = u64::try_from(data.len())?;
+        bytes = bytes.checked_add(size).context("oversized RAM snapshot")?;
+        prepared.push((ids[next..next+count].to_vec(), data, size, tag));
+        next += count;
+    }
+    ensure!(next == n, "incomplete RAM snapshot coverage");
 
     // Hold the real writer lock only for the durable write and manifest
     // switch. A concurrent block, withdrawal or URL insertion invalidates
@@ -86,25 +100,33 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     let cap = half(&tx)?;
     ensure!(cap == store.budget/2 && store::file_bytes(&store.dir)?.saturating_add(bytes)
             <= workspace(cap), "RAM snapshot exceeds draft budget");
-    let name: String = tx.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))", [], |r|r.get(0))?;
-    let path = root.join(&name);
-    let part = Part { file:format!("{name}/0000/atlas.sft"), ids, bytes, ..Part::default() };
     let written = (|| -> Result<u64> {
-        fs::create_dir(&path)?;
-        File::create_new(path.join(".sift-stage"))?;
-        let folder = path.join("0000");
-        fs::create_dir(&folder)?;
-        {
-            let mut file = File::create_new(folder.join("atlas.sft"))?;
-            file.write_all(&snapshot)?;
-            file.sync_all()?;
+        // A failed sync or checksum rolls the entire manifest back. No
+        // reader can observe a subset of the new files or ledger entries.
+        if files > 1 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS draft_rolling(
+                id INTEGER PRIMARY KEY CHECK(id=1))")?;
         }
-        sync_dir(&folder)?;
-        sync_dir(&path)?;
+        for (ids, data, size, tag) in prepared {
+            let name: String = tx.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))", [], |r|r.get(0))?;
+            let path = root.join(&name);
+            let part = Part { file:format!("{name}/0000/atlas.sft"), ids, bytes:size, ..Part::default() };
+            fs::create_dir(&path)?;
+            File::create_new(path.join(".sift-stage"))?;
+            let folder = path.join("0000");
+            fs::create_dir(&folder)?;
+            {
+                let mut file = File::create_new(folder.join("atlas.sft"))?;
+                file.write_all(&data)?;
+                file.sync_all()?;
+            }
+            sync_dir(&folder)?;
+            sync_dir(&path)?;
+            validate_file(&root, &part.file, size, Some(&tag))?;
+            install(&tx, &part, &tag)?;
+        }
         sync_dir(&root)?;
-        validate_file(&root, &part.file, bytes, Some(&tag))?;
         draft_keys::insert(&tx, &ledger)?;
-        install(&tx, &part, &tag)?;
         tx.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('docs',?)", [sequence])?;
         tx.execute("UPDATE atlas_clock SET published=1,rev=rev+1,bytes=? WHERE id=1",
                    [i64::try_from(bytes)?])?;
@@ -127,9 +149,9 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     let peak = bytes + sql.max(store::file_bytes(&store.dir).unwrap_or_default());
     let _ = store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     result["bootstrap"] = json!({"seconds":started.elapsed().as_secs_f64(),
-        "report":{"compiled_documents":n, "documents":n, "files":1, "bytes":bytes,
+        "report":{"compiled_documents":n, "documents":n, "files":files, "bytes":bytes,
                   "capture_bytes":capture_bytes, "expanded_bytes":expanded,
-                  "publication_peak_bytes":peak,"rebuilt_buckets":1,"compacted_buckets":0,
+                  "publication_peak_bytes":peak,"rebuilt_buckets":files,"compacted_buckets":0,
                   "worker_starts":0,"worker_reuses":0,"parallel_workers":1}});
     Ok(result)
 }

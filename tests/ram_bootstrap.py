@@ -31,7 +31,7 @@ def exercise(binary, root):
                        capture("north#ref", "Estuary observation channel", 2026),
                        capture("north", "Oldest capture, ignored", 2023)])
     wet = ("--balanced", "--snapshot-swap", "--staged", "import", "-", "--format", "wet")
-    ram = (*wet, "--ram-bootstrap")
+    ram = ("--ram-bootstrap", *wet)
     # The entire failed import must disappear even after complete batches.
     batch = b"".join(capture(str(i), f"Private report {i}") for i in range(1600))
     call("ram", *ram, data=batch + b"malformed\r\n", fail=True)

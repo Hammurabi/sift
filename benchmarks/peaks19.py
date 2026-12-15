@@ -46,9 +46,18 @@ def audit_peaks(web):
 
     # All old files survive until the single new file is durable. Summing
     # every old and new file would be wrong for rolling or shared snapshots.
-    if swap["report"]["compacted_buckets"] != 1 or swap["settled"]["files"] != 1:
-        raise ValueError("full-swap overlap requires a single replacement")
+    if swap["report"]["compacted_buckets"] != 1:
+        raise ValueError("overlap calculation requires a single replacement")
     floor = swap["before"]["snapshot_bytes"] + swap["settled"]["snapshot_bytes"]
+    if swap["report"].get("rolling"):
+        shared = swap["shared_bytes"]
+        if not (0 < shared < min(swap[k]["snapshot_bytes"] for k in ("before", "settled"))
+                and swap["shared_files"] + 1 == swap["settled"]["files"]
+                and floor - shared == swap["report"]["max_snapshot_overlap_bytes"]):
+            raise ValueError("invalid rolling generation overlap")
+        floor -= shared
+    elif swap["settled"]["files"] != 1:
+        raise ValueError("incomplete full replacement")
     if swap["snapshot_overlap_lower_bound"] != floor:
         raise ValueError("inconsistent overlap floor")
     record("swap", swap["monitor"], m, floor, swap["report"])

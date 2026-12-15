@@ -39,6 +39,9 @@ SAMPLED = {
 }
 
 
+POSITIONAL_PHRASES = "c507be3a403509ccfab456569b3c27bd3e0292711f13b2f2d41a476ba62a65a1"
+
+
 def database(store):
     path = (store / "sift.sqlite3").as_uri()
     return closing(sqlite3.connect(path + "?mode=ro", uri=True))
@@ -215,6 +218,7 @@ def audit_rankings(root, engines, questions, count):
     results = {}
     details = {group: {} for group in SAMPLED}
     groups = {"ordinary": questions, "strict": questions}
+    reference_text = []
     for name, (binary, flags) in engines.items():
         with serve(binary, root/name, flags) as get:
             if flags:
@@ -228,6 +232,7 @@ def audit_rankings(root, engines, questions, count):
                 results.setdefault(group, {})[name] = rows, profile
                 if name == "full" and group == "ordinary":
                     groups.update(sampled_queries(snippets))
+                    reference_text = [s.lower() for s in snippets]
     audit = {}
     for group, rows in results.items():
         ref = "full" if group in PASSAGES else "prior"
@@ -244,11 +249,19 @@ def audit_rankings(root, engines, questions, count):
             hits, expected = SAMPLED[group]
             require(audit[group]["agreement"]["baseline_hits"] == hits and
                     rows[ref][1]["ordered_sha256"] == expected, "sampled reference drift")
+            positional = POSITIONAL_PHRASES if group == "phrases" else expected
+            require(rows["full"][1]["ordered_sha256"] == positional,
+                    "positional sample drift")
             probes = audit[group]["probes"] = []
             for i, query in enumerate(groups[group]):
                 base, got = rows[ref][0][i], observed[i]
                 info = {name: data[i] for name, data in details[group].items()}
-                probes.append(dict(index=i,
+                literal = query.strip('"')
+                origins = [(s, s.index(literal)) for s in reference_text if literal in s]
+                probes.append(dict(index=i, snippet_count=len(origins),
+                    snippet_at_edge=any(pos<=2 or len(s)-pos-len(literal)<=2 for s,pos in origins),
+                    whole_in_snippet=any(re.search(r"(?<!\w)"+re.escape(literal)+r"(?!\w)",s) for s,_ in origins),
+                    non_ascii=not literal.isascii(),
                     full_hits=len(rows["full"][0][i]),
                     prior_vs_full=len(set(base)&set(rows["full"][0][i])),
                     current_vs_full=len(set(got)&set(rows["full"][0][i])),
@@ -383,7 +396,7 @@ def update(root, name, engine, count):
     return stats
 
 
-def swap(root, engine, count, questions):
+def swap(root, engine, count, questions, old_binary, audit):
     """Rebuild the reduced collection under live readers and recheck all lists."""
     binary, flags = engine
     store = root/"current"
@@ -397,9 +410,20 @@ def swap(root, engine, count, questions):
     def paths():
         return {p.relative_to(store).as_posix() for p in store.rglob("atlas.sft")}
 
+    # Regenerate the same probes from the *unchanged* positional index.
+    # An edit must preserve the terms and phrases too, including partial lists.
+    snippets = []
+    with serve(old_binary, root/"full", ()) as get:
+        for query in questions:
+            snippets.extend(hit["snippet"] for hit in search(get, query)["results"])
+    groups = {"ordinary": questions, "strict": questions, **sampled_queries(snippets)}
+    for group in SAMPLED:
+        require(sha256(json.dumps(groups[group]).encode()).hexdigest() == audit[group]["query_sha256"],
+                "swap query drift")
+
     def read(get):
-        return {mode: rankings(get, questions, source, strict=mode == "strict")[1]["ordered_sha256"]
-                for mode in PASSAGES}
+        return {mode: rankings(get, queries, source, strict=mode == "strict")[1]["ordered_sha256"]
+                for mode, queries in groups.items()}
 
     with serve(binary, store, flags) as get:
         generation = ready(get, count)["atlas"]["publication"]
@@ -428,18 +452,34 @@ def swap(root, engine, count, questions):
         require(current > generation and report["documents"] == count, "reader swap not observed")
         after = read(get)
         online = storage(store, count, binary)
-        require(before == after, "compaction changed ordinary or strict top tens")
+        require(before == after, "compaction changed top tens")
     check = call(binary, store, "check")
     final = storage(store, count, binary)
     require(check["integrity"] == "ok" and check["draft_documents"] == count
             and check["draft_identity"] == restored.hexdigest(), "rebuilt identity mismatch")
-    require(check["draft_files"] == final["files"] == 1 and not (old_paths & paths()),
-            "did not retire original generation")
+    new_paths = paths()
+    shared = new_paths & old_paths
+    require(check["draft_files"] == final["files"] == len(new_paths) and
+            old_paths - new_paths and new_paths - old_paths, "generation did not change")
+    shared_bytes = sum((store/path).stat().st_size for path in shared)
+    overlap = old["snapshot_bytes"] + final["snapshot_bytes"] - shared_bytes
+    if report.get("rolling"):
+        # This edit affects one original shard plus the one-row delta.
+        # Neither path may remain, and the other shards must be unchanged.
+        require(report["compacted_buckets"] == 1 and len(old_paths - new_paths) == 2
+                and len(new_paths - old_paths) == 1 and shared
+                and report["max_snapshot_overlap_bytes"] == overlap,
+                "unexpected rolling replacement extent")
+        with database(store) as db:
+            require(db.execute("SELECT COUNT(*) FROM draft_dead").fetchone()[0] == 0,
+                    "tombstones survived forced compaction")
+    else:
+        require(not shared and final["files"] == 1, "full swap kept previous files")
     return dict(report=report, seconds=elapsed, visible_s=visible,
                 previous_publication=generation, publication=current,
                 samples=len(latencies), maximum_reader_ms=max(latencies),
                 before=old, serving=online, settled=final, monitor=peak,
-                snapshot_overlap_lower_bound=old["snapshot_bytes"]+final["snapshot_bytes"],
+                snapshot_overlap_lower_bound=overlap, shared_bytes=shared_bytes, shared_files=len(shared),
                 before_ordered_sha256=before, after_ordered_sha256=after,
                 expanded_sha256=restored.hexdigest())
 
@@ -485,7 +525,7 @@ def finish(root, engines, result, save):
         if name == "current":
             out["workspace"]["recrawl_and_removal"] = peak
         save()
-    out["swap"] = swap(root, engines["current"], out["documents"]-1, PROBES)
+    out["swap"] = swap(root, engines["current"], out["documents"]-1, PROBES, old, out["audit"])
     save()
     fixture = result["multilingual"]["engines"]
     audit = out["audit"]
@@ -512,9 +552,13 @@ def finish(root, engines, result, save):
         graded_retained=all(c[m] >= p[m] for c, p in zip(fixture["current"]["samples"],
             fixture["prior"]["samples"], strict=True) for m in ("ndcg10", "mrr10")),
         timing_matches_full=not out["tests"]["extended"]["differences"]["current"],
-        live_recrawl_restart_remove=True, full_swap_preserved_results=True)
+        live_recrawl_restart_remove=True, compaction_preserved_results=True)
     result["diagnostics"] = {k + "_match_prior": not audit[k]["differences"]
                              for k in ("terms", "phrases")}
+    for group in SAMPLED:
+        result["diagnostics"][group + "_match_positional"] = (
+            audit[group]["engines"]["current"]["ordered_sha256"] ==
+            audit[group]["engines"]["full"]["ordered_sha256"])
     result["diagnostics"]["strict_match_prior"] = (
         audit["strict"]["prior_vs_current"]["identical_lists"] == len(PROBES))
     result["comparison"] = comparison(out)

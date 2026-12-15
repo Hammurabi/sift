@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
 type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
-const MAX_TERMS: usize = 36_864;
+const MAX_TERMS: usize = 21_504;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
 const MAX_CANDIDATES: usize = 1_700_000;
-const HEAD: usize = 15_360;
+const HEAD: usize = 6_144;
 const ARABIC: usize = 12_288;
-const PHRASES: usize = 3_072;
+const PHRASES: usize = 1_536;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
 
 struct Tape {
@@ -255,7 +255,7 @@ fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32]))
 // A word or adjacent pair whose occurrences are all visible can be
 // answered from the document frame. Spend the supplement where an exposed
 // lexical feature has support outside that frame. No query log is needed.
-fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
+fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>])->Columns {
     let n=vocab.len()+1;
     let mut labels=vec!["";n];
     let mut info=vec![0usize;n];
@@ -266,9 +266,15 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
             info[i]=w.text.chars().count();
         }
     }
+    // Source snippets can begin or end inside a compound. If a
+    // boundary fragment is itself a vocabulary word, count only the
+    // *standalone* occurrences, never the fragment as a match.
+    let lexicon=vocab.iter().filter(|w|info[w.code as usize]>=5)
+        .map(|w|(w.text.as_str(),w.code)).collect::<HashMap<_,_>>();
+    let mut fragments=HashMap::<u32,(Vec<u32>,Vec<u32>)>::new();
     let mut presence=vec![0u8;n];
     let mut pairs=HashMap::<[u32;2],u8>::new();
-    let chosen=salient(tape,vocab,head);
+
     let mut at=0;
     for (f,&end) in tape.ends.iter().enumerate() {
         if f%3==0 {
@@ -280,8 +286,28 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
                 for &word in slice {
                     let k=word as usize;
                     presence[k]|=1;
-                    if info[k]>=5 && info[last]>=5 && pairs.len()<160_000 {
+                    if info[k]>5 && info[k]<=32 && !fragments.contains_key(&word) {
+                        let mut parts=(vec![],vec![]);
+                        for (i,_) in labels[k].char_indices().skip(1) {
+                            if let Some(&v)=lexicon.get(&labels[k][..i]) {
+                                presence[v as usize]|=1;
+                                parts.0.push(v);
+                            }
+                            if let Some(&v)=lexicon.get(&labels[k][i..]) {
+                                presence[v as usize]|=1;
+                                parts.1.push(v);
+                            }
+                        }
+                        fragments.insert(word,parts);
+                    }
+                    if info[k]>=5 && info[last]>=5 && pairs.len()<350_000 {
                         pairs.entry([last as u32,word]).or_default();
+                        if let Some((prefixes,_))=fragments.get(&word) {
+                            for &v in prefixes {pairs.entry([last as u32,v]).or_default();}
+                        }
+                        if let Some((_,suffixes))=fragments.get(&(last as u32)) {
+                            for &v in suffixes {pairs.entry([v,word]).or_default();}
+                        }
                     }
                     last=k;
                 }
@@ -289,11 +315,13 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
         }
         at=end;
     }
+    drop(fragments);
+    drop(lexicon);
     // A word is worth a column here if it is both visible and missing
     // elsewhere. Retain uncommon long content words across scripts.
     let mut singles=HashMap::<u32,Rows>::new();
     for i in 1..n {
-        if head[i]==0 && presence[i]==3 && info[i]>=8 {singles.insert(i as u32,vec![]);}
+        if head[i]==0 && presence[i]==3 && info[i]>=9 {singles.insert(i as u32,vec![]);}
     }
     let mut support=HashMap::<[u32;2],Rows>::new();
     at=0;
@@ -325,7 +353,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
     out
 }
 
-pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
+pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
@@ -336,7 +364,9 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
         words
     } else {alphabet(words)};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
-    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map)).unwrap_or_default();
+    let chosen=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
+    let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen)).unwrap_or_default();
+    let salient=chosen.iter().map(|a|!a.is_empty()).collect();
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
     for code in &mut tape.tokens { *code=map[*code as usize]; }
@@ -372,7 +402,7 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
         ensure!(rows.len()==w.df as usize,"invalid Atlas word support");
         out.insert(w.text,rows);
     }
-    Ok((tape.lengths,out))
+    Ok((tape.lengths,out,salient))
 }
 
 #[cfg(test)]
@@ -393,7 +423,7 @@ mod tests {
                 ..Document::default()
             },
         ];
-        let (lens, cols) = columns(&docs)?;
+        let (lens, cols, _) = columns(&docs)?;
         assert_eq!(lens, [10, 2]);
         assert_eq!(cols["orbit"], [(0, 42), (1, 5)]);
         assert_eq!(cols["مدار"], [(1, 5)]);

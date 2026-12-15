@@ -7,6 +7,13 @@ use crate::{atlas_source,store,draft_keys};
 pub(crate) mod ram_bootstrap;
 
 const LIMIT:usize=32_768;
+pub(crate) const ROLLING_LIMIT:usize=3_072;
+
+// The RAM bootstrap installs this marker together with its first shard set.
+// Both the supervisor and any newly spawned workers must agree after restart.
+fn rolling(db:&Connection)->Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_rolling'")?.exists([])?)
+}
 
 pub(crate) fn enabled(db:&Connection)->Result<bool> {
     Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_files'")?.exists([])?)
@@ -59,7 +66,8 @@ pub(crate) fn status(db:&Connection)->Result<Value> {
     let cap=half(db)?;
     Ok(json!({"publication":seq,"invalidations":invalid,"bytes":bytes,
         "pending_ranges":queue,"published_ranges":n,"active_slot_bytes":cap,
-        "draft_slot_bytes":cap,"draft_reserved_bytes":reserved(db)?,"snapshot_swap":true}))
+        "draft_slot_bytes":cap,"draft_reserved_bytes":reserved(db)?,"snapshot_swap":true,
+        "rolling":rolling(db)?}))
 }
 
 type Runs=Vec<(String,Vec<i64>)>;
@@ -134,27 +142,38 @@ pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
     let identity=hash.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>();
     let cap=half(db)?;
     Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":rows.len(),
-        "draft_files":runs.len(),"active_slot_bytes":cap,"draft_slot_bytes":cap}))
+        "draft_files":runs.len(),"active_slot_bytes":cap,"draft_slot_bytes":cap,
+        "rolling":rolling(db)?}))
 }
 
 // Combine contiguous runs only. A sparse replacement has a new id at the
 // tail, so old readers can always mask stale versions without renumbering.
-fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool)->std::ops::Range<usize> {
+fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool)->std::ops::Range<usize> {
+    let limit=if rolling {ROLLING_LIMIT} else {LIMIT};
     // Defer rewriting a large base until the tail carries comparable
     // weight or enough old rows are reclaimable.
-    let mut start=if tail && runs.len()>=3 && runs[0].1.len()>4096
+    let mut start=if !rolling && tail && runs.len()>=3 && runs[0].1.len()>4096
         && dead.len()<runs[0].1.len()/4
         && runs[1..].iter().map(|r|r.1.len()).sum::<usize>()<runs[0].1.len()/2 {1} else {0};
     while start<runs.len() {
-        let (mut n,mut end,mut dirty)=(0,start,false);
+        let (mut n,mut end,mut retired)=(0,start,0);
         while end<runs.len() {
             let ids=&runs[end].1;
+            // Count all input rows in a rolling replacement, including
+            // tombstones. Always consume the first file, even if a legacy
+            // file exceeds the new target. It can only be rewritten alone.
             let live=ids.iter().filter(|id|!dead.contains(*id)).count();
-            if n+live>LIMIT {break;}
-            dirty|=live!=ids.len();
-            n+=live;
+            let rows=if rolling {ids.len()} else {live};
+            if end>start && n+rows>limit {break;}
+            retired+=ids.len()-live;
+            n+=rows;
             end+=1;
         }
+        // A rolling base can naturally have many files. Their count alone
+        // must never trigger repeated rewrites of a clean single shard.
+        // Background work defers sparse withdrawals until a quarter of the
+        // rows can be reclaimed. Explicit compaction drains every tombstone.
+        let dirty=retired>0 && (!rolling || !tail || retired*4>=n);
         if dirty || end>start+1 {return start..end;}
         start=end;
     }
@@ -163,6 +182,7 @@ fn group(runs:&Runs,dead:&BTreeSet<i64>,tail:bool)->std::ops::Range<usize> {
 pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Value> {
     let s=Store::reader(dir)?;
     let tx=s.db.unchecked_transaction()?;
+    let rolling=rolling(&tx)?;
     let invalidated=tx.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
     let (ids,data)=if bucket==-1 {
         let mut ids=Vec::<i64>::new();
@@ -171,7 +191,8 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         {
             let mut stmt=tx.prepare("SELECT d.id,d.digest,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0),d.size
                 FROM docs d LEFT JOIN ranks r ON r.id=d.id ORDER BY d.id LIMIT ?")?;
-            let mut rows=stmt.query([LIMIT as i64])?;
+            let limit=if rolling {ROLLING_LIMIT} else {LIMIT};
+            let mut rows=stmt.query([limit as i64])?;
             let mut size=0u64;
             while let Some(row)=rows.next()? {
                 size+=u64::try_from(row.get::<_,i64>(4)?)?;
@@ -207,7 +228,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         let runs=files(&tx)?;
         let dead=withdrawn(&tx)?;
         let mut parts=Vec::new();
-        for (name,ids) in &runs[group(&runs,&dead,bucket==-3)] {
+        for (name,ids) in &runs[group(&runs,&dead,bucket==-3,rolling)] {
             let (bytes,tag)=metadata(&tx,name)?;
             validate_file(&dir.join(ROOT),name,bytes,Some(&tag))?;
             parts.push((dir.join(ROOT).join(name),ids.clone()));
@@ -299,9 +320,11 @@ fn cleanup(db:&Connection,root:&Path)->Result<()> {
 }
 pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBool,compact:bool,maintenance:bool)->Result<Value> {
     let db=&s.db;
+    let rolling=rolling(db)?;
     let high:i64=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
     let starts=slot.starts;
     let mut publication_peak_bytes=0u64;
+    let mut max_snapshot_overlap_bytes=0u64;
     let (mut compiled,mut rebuilt,mut compacted)=(0,0usize,0);
     for (name,_) in files(db)? {validate_file(root,&name,metadata(db,&name)?.0,None)?;}
     cleanup(db,root)?;
@@ -323,7 +346,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             if maintenance && compacted>0 {break;}
             let runs=files(db)?;
             if compact || pressure || (maintenance && runs.len()>=10) {
-                for (name,_) in &runs[group(&runs,&withdrawn(db)?,tail)] {
+                for (name,_) in &runs[group(&runs,&withdrawn(db)?,tail,rolling)] {
                     freed+=metadata(db,name)?.0;
                     replacing.push(name.clone());
                 }
@@ -389,16 +412,20 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             tx.commit()?;
             // Observe the overlap even if the polling interval misses it.
             // file_bytes counts SQL and its sidecars, not the Atlas files.
+            let overlap=active.saturating_add(m.bytes);
+            max_snapshot_overlap_bytes=max_snapshot_overlap_bytes.max(overlap);
             publication_peak_bytes=publication_peak_bytes.max(sidecars.max(store::file_bytes(&s.dir).unwrap_or_default())
-                .saturating_add(active).saturating_add(m.bytes));
+                .saturating_add(overlap));
             compiled+=out.compiled;
             rebuilt+=1;
             if !append {compacted+=1;}
             Ok(())
         })();
+        // Reclaim each prior shard before reserving space for the next one.
         cleanup(db,root)?;
         publish?;
         if append {reclaim(db,stop)?;}
+        else if rolling {let _=db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");}
     }
     let tx=db.unchecked_transaction()?;
     if tx.execute("DELETE FROM atlas_pending WHERE bucket=-1",[])?!=0 {
@@ -407,8 +434,63 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
     tx.commit()?;
     let started=slot.starts-starts;
     let n:i64=db.query_row("SELECT count(*) FROM draft_files",[],|r|r.get(0))?;
-    Ok(json!({"publication_peak_bytes":publication_peak_bytes,"rebuilt_buckets":rebuilt,"files":n,"documents":draft_keys::count(db)?,
+    Ok(json!({"publication_peak_bytes":publication_peak_bytes,"max_snapshot_overlap_bytes":max_snapshot_overlap_bytes,
+        "rolling":rolling,"rebuilt_buckets":rebuilt,"files":n,"documents":draft_keys::count(db)?,
         "worker_starts":started,"worker_reuses":rebuilt.saturating_sub(started),
         "compiled_documents":compiled,"compacted_buckets":compacted,
         "parallel_workers":usize::from(rebuilt!=0),"bytes":atlas_feed::published_bytes(db)?}))
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+
+    fn runs(sizes:&[usize])->Runs {
+        let mut next=1i64;
+        sizes.iter().enumerate().map(|(i,&n)|{
+            let first=next;
+            next+=n as i64;
+            (format!("shard-{i}"),(first..next).collect())
+        }).collect()
+    }
+
+    #[test]
+    fn rolling_work_drains_dirty_files_and_stops() {
+        let n=ROLLING_LIMIT;
+        let files=runs(&[n,n,n,17,5]);
+        let mut dead=BTreeSet::from([1i64,2*n as i64+1]);
+        assert_eq!(group(&files,&dead,false,true),0..1);
+        dead.remove(&1);
+        assert_eq!(group(&files,&dead,false,true),2..3);
+        dead.clear();
+        assert_eq!(group(&files,&dead,false,true),3..5);
+        assert_eq!(group(&runs(&[n-1,n,n-1,22]),&dead,false,true),0..0);
+        assert_eq!(group(&files,&dead,false,false),0..5);
+    }
+
+    #[test]
+    fn rolling_merges_bound_inputs_and_handle_oversized_files() {
+        let n=ROLLING_LIMIT;
+        let empty=BTreeSet::new();
+        assert_eq!(group(&runs(&[n+1,n-1,1]),&empty,false,true),1..3);
+        let dead=BTreeSet::from([1i64]);
+        assert_eq!(group(&runs(&[n+1,1]),&dead,false,true),0..1);
+        assert_eq!(group(&runs(&[n,1]),&dead,false,true),0..1);
+        assert_eq!(group(&runs(&[n-1,1,1]),&dead,false,true),0..2);
+        assert_eq!(group(&runs(&[n;12]),&dead,true,true),0..0);
+        let dense=(1..=(n/4) as i64).collect();
+        assert_eq!(group(&runs(&[n;12]),&dense,true,true),0..1);
+    }
+
+    #[test]
+    fn rolling_policy_persists_with_its_manifest()->Result<()> {
+        let temp=tempfile::tempdir()?;
+        let path=temp.path().join("store");
+        let db=Connection::open(&path)?;
+        assert!(!rolling(&db)?);
+        db.execute_batch("CREATE TABLE draft_rolling(id INTEGER PRIMARY KEY CHECK(id=1))")?;
+        drop(db);
+        assert!(rolling(&Connection::open(&path)?)?);
+        Ok(())
+    }
 }

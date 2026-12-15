@@ -110,15 +110,60 @@ fn digest(text: &str) -> [u8;32] {
 pub(crate) fn encode_draft(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<Vec<u8>> {
+    let (pages,columns,complete)=prepare(docs,digests,signals)?;
+    encode(pages,columns,complete)
+}
+
+// Select terms, count frequencies, and choose phrase evidence ONCE. Local
+// top-k selection can lose a term just outside a shard's vocabulary even
+// when that term is globally important. Partition only after scoring.
+pub(crate) fn encode_shards(
+    docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
+) -> Result<Vec<(usize,Vec<u8>)>> {
+    let (pages,columns,complete)=prepare(docs,digests,signals)?;
+    let n=pages.len();
+    let groups=n.div_ceil(crate::draft19::ROLLING_LIMIT);
+    if groups==1 {return Ok(vec![(n,encode(pages,columns,complete)?)]);}
+    let mut input=pages.into_iter();
+    let mut output=Vec::with_capacity(groups);
+    for shard in 0..groups {
+        let start=shard*n/groups;
+        let end=(shard+1)*n/groups;
+        let local=input.by_ref().take(end-start).collect::<Vec<_>>();
+        let mut slice=Columns::new();
+        for (key,rows) in &columns {
+            let a=rows.partition_point(|r|r.0<start as u32);
+            let b=rows.partition_point(|r|r.0<end as u32);
+            if a!=b {
+                slice.insert(key.clone(),rows[a..b].iter().map(|&(i,w)|(i-start as u32,w)).collect());
+            }
+        }
+        let bytes=encode(local,slice,complete)?;
+        output.push((end-start,bytes));
+    }
+    Ok(output)
+}
+
+fn prepare(
+    docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
+) -> Result<(Vec<Doc>,Columns,bool)> {
     ensure!((1..=LIMIT).contains(&docs.len()) && digests.len()==docs.len()
             && signals.len()==docs.len(), "invalid Atlas draft extent");
-    let (lens, columns) = crate::draft_words::columns(docs)?;
+    let (lens, columns, salient) = crate::draft_words::columns(docs)?;
     ensure!(lens.len()==docs.len(), "missing draft norms");
     let tokens = lens.iter().map(|&len| u64::from(len)).sum::<u64>();
     let mut pages = Vec::with_capacity(docs.len());
     let mut bytes = 0usize;
     for (i,d) in docs.iter().enumerate() {
-        let (tier, text) = retained(d);
+        let (mut tier, mut text) = retained(d);
+        // Keep the full eligible prefix on topical pages. Other pages
+        // still supply their leading passage and selected full scores.
+        if salient.get(i)==Some(&false) && text.len()>640 {
+            let mut end=640;
+            while !text.is_char_boundary(end) {end-=1;}
+            text=text[..end].trim_end_matches(boundary);
+            tier="passage";
+        }
         bytes += d.url.len() + d.title.len() + d.lang.len() + text.len() + 96;
         ensure!(bytes <= MAX_RAW, "split large draft document plane");
         ensure!(digest(&d.text)==digests[i], "draft body identity mismatch");
@@ -131,7 +176,7 @@ pub(crate) fn encode_draft(
             timestamp:d.timestamp, digest:digests[i], quality:d.quality, seo, pagerank,
         });
     }
-    encode(pages, columns, tokens <= 65_535)
+    Ok((pages,columns,tokens <= 65_535))
 }
 
 // Keep the wire format independently readable by Atlas. The row permutation

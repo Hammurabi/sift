@@ -40,6 +40,16 @@ class PeakTests(TestCase):
         self.assertEqual(audit["stages"]["swap"]["bytes"], 2100)
         self.assertFalse(audit["checks"]["sampled_updates_below_1000"])
 
+    def test_rolling_counts_only_shared_paths_once(self):
+        swap = self.web["swap"]
+        swap.update(shared_bytes=700, shared_files=2, snapshot_overlap_lower_bound=1270)
+        swap["report"].update(rolling=True, max_snapshot_overlap_bytes=1270)
+        swap["settled"]["files"] = 3
+        self.assertEqual(audit_peaks(self.web)["stages"]["swap"]["bytes"], 1270)
+        swap["shared_bytes"] += 1
+        with self.assertRaises(ValueError):
+            audit_peaks(self.web)
+
     def test_fail_incomplete_rebuild(self):
         self.web["swap"]["report"]["compacted_buckets"] = 2
         with self.assertRaises(ValueError):

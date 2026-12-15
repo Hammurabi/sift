@@ -22,7 +22,7 @@ pub(crate) use rank::{draft_identity,search_draft};
 
 #[path = "draft_codec.rs"]
 mod draft_codec;
-pub(crate) use draft_codec::{encode_draft,merge_drafts,retained};
+pub(crate) use draft_codec::{encode_draft,encode_shards,merge_drafts,retained};
 
 type Rows = Vec<(u32,u32)>;
 type Columns = BTreeMap<String,Rows>;
