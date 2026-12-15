@@ -1,0 +1,58 @@
+name: Extend matched comparisons
+on:
+  push:
+    paths: ['.github/workflows/replay-bench.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  previous:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Replay all six orders using the validated binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 49459305907 --name sift-Linux-X64 -D "$RUNNER_TEMP/sift"
+          gh run download 49459305940 --name suite-lucene -D "$RUNNER_TEMP"
+          tar xzf "$RUNNER_TEMP/lucene.tar.gz"
+          exe=$(find "$RUNNER_TEMP/sift" -type f -name sift -print -quit)
+          chmod +x "$exe"
+          lscpu | head -25
+          python3 -I benchmarks/engines.py "$exe" target/suite/lucene/lucene-core.jar
+  steady:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare local readers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          lscpu | head -25
+          sudo apt-get update -qq && sudo apt-get install -y libtbb12
+          for name in lucene tantivy sift pisa; do
+            run=49459305940
+            if [[ $name == pisa ]]; then run=49459893552; fi
+            gh run download "$run" --name "suite-$name" -D "$RUNNER_TEMP/engines"
+            tar xzf "$RUNNER_TEMP/engines/$name.tar.gz"
+          done
+          python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/corpus"
+      - name: Reversed build order, 10080 warmups, rotating measurement order
+        run: python3 -I benchmarks/suite/steady.py "$RUNNER_TEMP/corpus"

@@ -235,7 +235,7 @@ def verify_fields(engine, checks, sparse):
     same = 0
     for key, row in checks.items():
         url,title,text = engine.get(key)
-        if url!=row[0] or title!=row[1] or text not in row[2]:
+        if url!=row[0] or title!=row[1] or not text or text not in row[2]:
             raise ValueError(f"stored field mismatch at {key}")
         same += text==row[2]
     if not sparse and same!=len(checks):
