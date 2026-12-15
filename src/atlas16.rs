@@ -1,0 +1,735 @@
+//! A sealed lexical search file. Open reconstructs resident score columns
+//! from checked compressed frames. No SQLite store is consulted by search.
+use super::{Candidate, Plan, Search, WINDOW, evidence, order_prefix};
+use crate::{blocks15, columns, compile15, edges16, matcher, packed, passage,
+            placement16, proofs, reference::Corpus, store::{self, Store}};
+use anyhow::{bail, ensure, Context, Result};
+use clap::{Subcommand, ValueEnum};
+use ring::digest::{Context as Hash, SHA256};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+type Rows = Vec<(u32,u32)>;
+type Columns = BTreeMap<String,Rows>;
+const MAGIC: &[u8] = b"SIFT-ATLAS\x01";
+const MAX_DOCS:usize = 100_000;
+const MAX_ROWS:usize = 50_000_000;
+const MAX_KEYS:usize = 500_000;
+const MAX_RAW:usize = 256 << 20;
+const MAX_FILE:usize = 512 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+#[repr(u8)]
+pub enum Profile { Complete, Balanced, Compact, Dense }
+
+#[derive(Subcommand,Debug)]
+pub enum Command {
+    /// Source must be a clean streaming compile with current score columns.
+    Build {
+        source: PathBuf,
+        #[arg(long,value_enum,default_value="complete")]
+        profile: Profile,
+    },
+    Check,
+    Search {
+        query:String,
+        #[arg(long,default_value_t=10)]
+        limit:usize,
+        #[arg(long)]
+        evidence_only:bool,
+    },
+    /// Score ordinary and strict results for each line in one resident process.
+    Audit {
+        questions:PathBuf,
+        #[arg(long,default_value_t=10)]
+        limit:usize,
+    },
+}
+
+#[derive(Debug,PartialEq)]
+struct Doc {
+    url:String, title:String, lang:String, tier:String,
+    digest:[u8;32], timestamp:i64, len:u32,
+    quality:f64, seo:f64, pagerank:f64,
+    display:String,
+    quotes:Vec<(usize,String)>,
+}
+
+struct Atlas {
+    docs:Vec<Doc>, columns:Columns, lens:Vec<u32>, avg:f64, profile:Profile,
+}
+
+fn sha(docs:&[Doc])->String {
+    let mut hash=Hash::new(&SHA256);
+    for (i,d) in docs.iter().enumerate() {
+        hash.update(&((i+1) as u64).to_le_bytes());
+        hash.update(d.url.as_bytes()); hash.update(&[0]); hash.update(&d.digest);
+    }
+    hex(hash.finish().as_ref())
+}
+
+fn hex(bs:&[u8])->String {
+    use std::fmt::Write;
+    let mut s=String::new();
+    for x in bs {write!(&mut s,"{x:02x}").unwrap();}
+    s
+}
+
+fn read_docs(db:&Connection,model:&Corpus)->Result<Vec<Doc>> {
+    let (_,join,signals)=super::layout(db)?;
+    let sql=format!("SELECT d.id,d.url,d.title,d.lang,d.tier,d.body,d.description,d.digest,
+                     d.timestamp,{signals} FROM docs d {join} ORDER BY d.id");
+    let mut q=db.prepare(&store::urls::expand(db,&sql)?)?;
+    let mut rows=q.query([])?;
+    let mut reader=columns::Reader::default();
+    let mut docs=Vec::new();
+    let mut total=0usize;
+    while let Some(r)=rows.next()? {
+        let id:i64=r.get(0)?;
+        ensure!(id as usize==docs.len()+1,"atlas requires contiguous source IDs");
+        let url:String=r.get(1)?;
+        let packed=r.get_ref(5)?.as_blob()?;
+        let (title,display):(String,String)=if packed.is_empty() {(r.get(2)?,r.get(6)?)}
+            else {reader.decode(db,id,packed,r.get_ref(2)?.as_str()?,&url)?};
+        let quotes=proofs::read(db,id)?;
+        total+=url.len()+title.len()+display.len()+quotes.iter().map(|x|x.1.len()).sum::<usize>();
+        ensure!(total<=MAX_RAW,"split oversized documents into smaller stores");
+        docs.push(Doc{url,title,lang:r.get(3)?,tier:r.get(4)?,digest:r.get_ref(7)?.as_blob()?.try_into()?,
+            timestamp:r.get(8)?,len:model.len(id)?,quality:model.quality(id)?,
+            seo:r.get::<_,f64>(9)?.clamp(0.,1.),pagerank:r.get::<_,f64>(10)?.clamp(0.,1.),
+            display,quotes});
+    }
+    ensure!(docs.len() as u64==model.total && docs.len()+1==model.lens.len(),"missing documents");
+    Ok(docs)
+}
+
+// Word lists, field lists and adjacent phrases are all decoded back to
+// exact typed rows. Never derive rare memberships from a hash or a prefix.
+fn read_keys(db:&Connection,model:&Corpus,gen:i64)->Result<(Columns,BTreeSet<String>)> {
+    let max=model.total as u32;
+    let mut q=db.prepare("SELECT term FROM packed_champions WHERE generation=? AND universe=? ORDER BY term")?;
+    let mut keys=q.query(rusqlite::params![gen,max])?;
+    let mut out=Columns::new();
+    let mut main=BTreeSet::new();
+    let mut count=0usize;
+    let mut add=|key:String,bytes:&[u8]|->Result<()> {
+        let rows=blocks15::decode(bytes,model)?;
+        count+=rows.len();
+        ensure!(count<=MAX_ROWS && out.len()<MAX_KEYS && !rows.is_empty(),"excessive or empty column");
+        ensure!(out.insert(key,rows).is_none(),"repeated source key");
+        Ok(())
+    };
+    while let Some(r)=keys.next()? {
+        let key:String=r.get(0)?;
+        if key.is_empty() || key.starts_with(['!','@']) {continue;}
+        let data=compile15::stored_column(db,max,gen,&key)?.context("missing source operand")?;
+        if key.starts_with('~') {
+            let frame=zstd::bulk::decompress(&data,1<<20)?;
+            let mut s=frame.as_slice();
+            let mut first=true;
+            while let Some((&n,rest))=s.split_first() {
+                let n=n as usize;
+                ensure!((1..=128).contains(&n) && rest.len()>=n+2,"truncated pooled word");
+                let w=std::str::from_utf8(&rest[..n])?;
+                ensure!(!first || key[1..]==*w,"misplaced tail block");
+                first=false;
+                let len=u16::from_le_bytes(rest[n..n+2].try_into()?) as usize;
+                ensure!(rest.len()>=n+2+len,"truncated pooled column");
+                add(w.to_owned(),&rest[n+2..n+2+len])?;
+                s=&rest[n+2+len..];
+            }
+            ensure!(!first,"empty word block");
+        } else {
+            if !key.starts_with(['^',':']) { main.insert(key.clone()); }
+            add(key,&data)?;
+        }
+    }
+    ensure!(!main.is_empty(),"no main vocabulary");
+    Ok((out,main))
+}
+
+
+// Cost policy only sees source terms and the available display intervals.
+// A decision to skip a key is reported at query time and can never
+// establish the truth of a negative condition.
+fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<String>)->Value {
+    let count=keys.len();
+    let mut budget=match profile {
+        Profile::Dense => (12_000usize, 1_600usize),
+        Profile::Compact => (36_000,4_800),
+        _ => (MAX_KEYS,MAX_KEYS),
+    };
+    let mut order=keys.iter().filter(|(k,_)|!head.contains(*k) && !k.starts_with(':'))
+        .map(|(key,rows)|{
+            // Corpus-only marginal gain. Tilt toward script coverage and
+            // reusable, short literal phrases without giving IDs to queries.
+            let n=rows.len() as u64;
+            let utility=if key.starts_with('^') {
+                (1+n)*if key.matches(' ').count()==1 {3} else {1}
+            } else {
+                (n+1)*if key.is_ascii(){1}else{15}*
+                    if key.chars().all(char::is_alphabetic){3}else{1}
+            };
+            (std::cmp::Reverse(utility),key.len(),key.as_str())
+        }).collect::<Vec<_>>();
+    order.sort_unstable();
+    let mut kept=BTreeSet::<String>::new();
+    for (_,_,k) in order {
+        let n=if k.starts_with('^') {&mut budget.1} else {&mut budget.0};
+        if *n>0 {*n-=1; kept.insert(k.to_owned());}
+    }
+    keys.retain(|k,_|head.contains(k)||k.starts_with(':')||kept.contains(k));
+    let before=docs.iter().map(|d| d.display.len()+d.quotes.iter().map(|x|x.1.len()).sum::<usize>()).sum::<usize>();
+    if profile!=Profile::Complete {
+        let mut wanted=vec![Vec::<&str>::new();docs.len()];
+        let avg=docs.iter().map(|d|u64::from(d.len)).sum::<u64>() as f64/docs.len() as f64;
+        let mut choices=0usize;
+        for (k,rows) in keys.iter() {
+            if k.starts_with(':') {continue;}
+            let word=k.strip_prefix('^').unwrap_or(k);
+            let phrase=k.starts_with('^');
+            let depth=match (profile,phrase) {
+                (Profile::Balanced,true)=>512, (Profile::Balanced,false)=>100,
+                (Profile::Compact,true)=>256, (Profile::Compact,false)=>64,
+                (_,true)=>96, (_,false)=>36,
+            };
+            let mut candidates=rows.iter().filter_map(|&(id,weight)|{
+                let d=&docs[id as usize];
+                if d.quotes.is_empty() {return None;}
+                let norm=1.2*(0.25+0.75*d.len as f64/avg);
+                Some((id,packed::saturation(weight,norm)))
+            }).collect::<Vec<_>>();
+            if candidates.len()>depth {
+                candidates.select_nth_unstable_by(depth,|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                candidates.truncate(depth);
+            }
+            for (id,_) in candidates {
+                if choices<8_000_000 {wanted[id as usize].push(word);choices+=1;}
+            }
+        }
+        let radius=match profile {Profile::Balanced=>32,Profile::Compact=>12,_=>4};
+        for (d,needs) in docs.iter_mut().zip(wanted) {
+            let mut out=Vec::new();
+            for (offset,s) in std::mem::take(&mut d.quotes) {
+                let folded=s.to_ascii_lowercase();
+                let mut ranges=Vec::<(usize,usize)>::new();
+                for term in &needs {
+                    let Some((at,_))=folded.match_indices(*term).find(|(i,_)|{
+                        !s[..*i].chars().next_back().is_some_and(boundary) &&
+                        !s[*i+term.len()..].chars().next().is_some_and(boundary)
+                    }) else {continue};
+                    let end=at+term.len();
+                    // Only cut at whitespace or a known source boundary.
+                    let start=s[..at].char_indices().rev().take_while(|(i,_)|at-*i<=radius)
+                        .filter(|(_,c)|c.is_whitespace()).map(|(i,c)|i+c.len_utf8()).last().unwrap_or(at);
+                    let stop=s[end..].char_indices().take_while(|(i,_)|*i<=radius)
+                        .filter(|(_,c)|c.is_whitespace()).map(|(i,_)|end+i).last().unwrap_or(end);
+                    ranges.push((start,stop));
+                }
+                ranges.sort_unstable();
+                let mut union=Vec::<(usize,usize)>::new();
+                for (a,b) in ranges {
+                    if let Some(prev)=union.last_mut().filter(|p|p.1+8>=a) {
+                        prev.1=prev.1.max(b);
+                    } else {union.push((a,b));}
+                }
+                for (a,b) in union {out.push((offset+a,s[a..b].to_owned()));}
+            }
+            d.quotes=out;
+            if d.tier=="compact" && profile!=Profile::Balanced {d.display.clear();}
+        }
+    }
+    let after=docs.iter().map(|d|d.display.len()+d.quotes.iter().map(|x|x.1.len()).sum::<usize>()).sum::<usize>();
+    json!({"input_keys":count,"retained_keys":keys.len(),"display_input_bytes":before,
+           "display_retained_bytes":after,"primary_keys":head.len()})
+}
+
+fn boundary(c:char)->bool {
+    c.is_alphanumeric()||matches!(c,'\u{0300}'..='\u{036f}'|'\u{064b}'..='\u{065f}'|'\u{0670}')
+}
+
+fn put(out:&mut Vec<u8>,mut x:usize) {
+    while x>=128 {out.push((x as u8)|128);x>>=7;}
+    out.push(x as u8);
+}
+fn blob(out:&mut Vec<u8>,s:&[u8]) {put(out,s.len());out.extend(s);}
+
+struct Input<'a>(&'a [u8]);
+impl<'a> Input<'a> {
+    fn take(&mut self,n:usize)->Result<&'a [u8]> {
+        ensure!(n<=self.0.len(),"truncated atlas");
+        let (a,b)=self.0.split_at(n); self.0=b; Ok(a)
+    }
+    fn byte(&mut self)->Result<u8> {Ok(self.take(1)?[0])}
+    fn num(&mut self,limit:usize)->Result<usize> {
+        let mut n=0u64;
+        for shift in (0..35).step_by(7) {
+            let x=self.byte()?;
+            n|=u64::from(x&127)<<shift;
+            if x<128 {
+                ensure!(n<=limit as u64 && (shift==0 || x!=0),"invalid atlas integer");
+                return Ok(n as usize);
+            }
+        }
+        bail!("long atlas integer")
+    }
+    fn blob(&mut self,limit:usize)->Result<&'a [u8]> {
+        let len=self.num(limit)?;
+        self.take(len)
+    }
+    fn string(&mut self,limit:usize)->Result<String> {
+        Ok(std::str::from_utf8(self.blob(limit)?)?.to_owned())
+    }
+    fn score(&mut self)->Result<f64> {
+        let x=f64::from_le_bytes(self.take(8)?.try_into()?);
+        ensure!((0.0..=1.0).contains(&x),"invalid rank signal");
+        Ok(x)
+    }
+    fn frame(&mut self)->Result<Vec<u8>> {
+        let n=self.num(MAX_RAW)?;
+        let bytes=zstd::bulk::decompress(self.blob(MAX_FILE)?,n)?;
+        ensure!(bytes.len()==n,"atlas frame size mismatch");
+        Ok(bytes)
+    }
+    fn done(self)->Result<()> {ensure!(self.0.is_empty(),"trailing atlas bytes");Ok(())}
+}
+
+fn frame(data:&[u8])->Result<Vec<u8>> {
+    ensure!(data.len()<=MAX_RAW,"split large atlas frame");
+    let mut out=Vec::new();
+    put(&mut out,data.len());
+    blob(&mut out,&zstd::bulk::compress(data,9)?);
+    Ok(out)
+}
+
+fn feature(kind:u8,key:&str)->u64 {
+    let mut h=blake3::Hasher::new();
+    h.update(&[kind]).update(key.as_bytes());
+    u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap())
+}
+
+fn plan_layout(docs:&[Doc],columns:&Columns)->Vec<usize> {
+    let mut fs=docs.iter().map(|d|{
+        let mut f=vec![feature(1,d.url.split('/').nth(2).unwrap_or_default())];
+        f.extend(d.title.split_whitespace().take(6).map(|w|feature(2,&w.to_lowercase())));
+        for (_,s) in &d.quotes {
+            f.extend(s.split_whitespace().take(2).map(|w|feature(3,w)));
+        }
+        f
+    }).collect::<Vec<_>>();
+    for (key,list) in columns {
+        if !(2..=128).contains(&list.len()) {continue;}
+        let h=feature(if key.starts_with('^'){4}else{5},key);
+        for &(d,_) in list {
+            let row=&mut fs[d as usize];
+            if row.len()<160 {row.push(h);}
+        }
+    }
+    placement16::order(&fs)
+}
+
+fn doc_frame(docs:&[Doc],order:&[usize])->Result<Vec<u8>> {
+    let mut raw=Vec::new();
+    // A common frame permits prefix and substring reuse. Group digests
+    // separately so their entropy cannot break repeated text matches.
+    for &i in order {
+        let d=&docs[i];
+        put(&mut raw,i);put(&mut raw,d.len as usize);
+        raw.extend(d.timestamp.to_le_bytes());
+        for v in [d.quality,d.seo,d.pagerank] {raw.extend(v.to_le_bytes());}
+        for s in [&d.url,&d.title,&d.lang,&d.tier,&d.display] {blob(&mut raw,s.as_bytes());}
+        put(&mut raw,d.quotes.len());
+        for (off,s) in &d.quotes {put(&mut raw,*off);blob(&mut raw,s.as_bytes());}
+        ensure!(raw.len()<=MAX_RAW,"atlas documents overflow");
+    }
+    for d in docs {raw.extend(d.digest);}
+    frame(&raw)
+}
+
+fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
+    let mut r=Input(raw);
+    let mut out=Vec::with_capacity(n);
+    let mut seen=vec![false;n];
+    for _ in 0..n {
+        let i=r.num(n-1)?;
+        ensure!(!seen[i],"duplicate atlas document");
+        seen[i]=true;
+        let len=r.num(4<<20)? as u32;
+        ensure!(len>0,"empty document norm");
+        let timestamp=i64::from_le_bytes(r.take(8)?.try_into()?);
+        let (quality,seo,pagerank)=(r.score()?,r.score()?,r.score()?);
+        let url=r.string(65536)?;
+        let title=r.string(2<<20)?;
+        let lang=r.string(4096)?;
+        let tier=r.string(16)?;
+        ensure!(matches!(tier.as_str(),"full"|"compact"|"passage"),"invalid tier");
+        let display=r.string(2<<20)?;
+        let mut quotes=Vec::new();
+        let mut end=0;
+        for _ in 0..r.num(1024)? {
+            let offset=r.num(2<<20)?;
+            let s=r.string(16384)?;
+            ensure!(!s.is_empty() && offset>=end,"invalid quotation");
+            end=offset+s.len();quotes.push((offset,s));
+        }
+        out.push((i,Doc{url,title,lang,tier,display,digest:[0;32],timestamp,len,quality,seo,pagerank,quotes}));
+    }
+    out.sort_unstable_by_key(|x|x.0);
+    let mut docs=Vec::with_capacity(n);
+    for (_,mut d) in out {d.digest=r.take(32)?.try_into()?;docs.push(d);}
+    r.done()?;
+    Ok(docs)
+}
+
+
+// The predictor need not reproduce the original tokenizer. The writer
+// measures and verifies exact corrections. Each interval is tokenized
+// independently, and hash collisions never decide document membership.
+fn predictions(docs:&[Doc])->Result<HashMap<String,Rows>> {
+    let mut index=HashMap::<String,Rows>::new();
+    let mut count=0usize;
+    for (i,d) in docs.iter().enumerate() {
+        for (s,c) in std::iter::once((d.title.as_str(),25u32))
+            .chain(std::iter::once((d.url.as_str(),2u32)))
+            .chain(std::iter::once((d.display.as_str(),5u32)))
+            .chain(d.quotes.iter().map(|(_,q)|(q.as_str(),5u32))) {
+            for word in s.split(|x:char|!x.is_alphanumeric()).filter(|w|!w.is_empty() && w.len()<=128) {
+                let key=word.to_ascii_lowercase();
+                let rows=index.entry(key).or_default();
+                if let Some((_,w))=rows.last_mut().filter(|x|x.0==i as u32) {*w+=c;}
+                else {rows.push((i as u32,c));count+=1;}
+            }
+        }
+        ensure!(index.len()<=2_000_000 && count<=16_000_000,"oversized predictor");
+    }
+    Ok(index)
+}
+
+fn height(key:&str,bytes:&[u8],depth:&BTreeMap<String,usize>)->Result<usize> {
+    let mut h=0;
+    for k in edges16::parents(key,bytes)? {
+        h=h.max(1+depth.get(k).copied().context("missing or forward reference")?);
+    }
+    ensure!(h<=3,"atlas dependency depth exceeded");
+    Ok(h)
+}
+
+fn pack_columns(docs:&[Doc],columns:&Columns)->Result<(Vec<u8>,Value)> {
+    let n=docs.len() as u32;
+    let mut predictor=predictions(docs)?;
+    let mut prior=Columns::new();
+    let mut depth=BTreeMap::<String,usize>::new();
+    let mut nearest=vec![None::<&str>;docs.len()];
+    let mut modes=BTreeMap::<u8,usize>::new();
+    let mut sizes=BTreeMap::<u8,usize>::new();
+    let mut keys=columns.keys().collect::<Vec<_>>();
+    // Sort only by group with an explicit lexical tie-break for prefix coding.
+    keys.sort_unstable_by(|a,b|a.starts_with([':', '^']).cmp(&b.starts_with([':', '^'])).then(a.cmp(b)));
+    let mut prefix:&str="";
+    let mut raw=Vec::new();
+    let mut delta=0usize;
+    let mut postings=0usize;
+    put(&mut raw,keys.len());
+    for name in keys {
+        let key=name.as_str();
+        let rows=&columns[key];
+        postings+=rows.len();
+        let mut choices=vec![""];
+        if rows.len()>=4 {
+            for &(i,_) in rows.iter().take(12) {
+                if let Some(k)=nearest[i as usize] {
+                    if !choices.contains(&k) && prior[k].len()<=rows.len()*3 {
+                        choices.push(k);
+                        if choices.len()>=4 {break;}
+                    }
+                }
+            }
+        }
+        prior.remove("");
+        if let Some(base)=predictor.remove(key) {prior.insert(String::new(),base);}
+        let data=edges16::encode(key,rows,n,&prior,&choices)?;
+        let h=height(key,&data,&depth)?;
+        if data[0]!=0 {
+            let direct=crate::codec16::encode(rows,n)?;
+            delta+=(1+direct.len()).saturating_sub(data.len());
+        }
+        if h<2 && rows.len()>=4 && !key.starts_with([':', '^']) {
+            for &(i,_) in rows.iter().take(24) {nearest[i as usize]=Some(key);}
+        }
+        *modes.entry(data[0]).or_default()+=1;
+        *sizes.entry(data[0]).or_default()+=data.len();
+        let same=key.bytes().zip(prefix.bytes()).take_while(|(a,b)|a==b).count();
+        put(&mut raw,same);
+        blob(&mut raw,&key.as_bytes()[same..]);
+        blob(&mut raw,&data);
+        ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
+        prefix=key;
+        prior.insert(name.clone(),rows.clone());
+        depth.insert(name.clone(),h);
+    }
+    let bytes=frame(&raw)?;
+    Ok((bytes,json!({"modes":modes,"mode_payload_bytes":sizes,"max_depth":depth.values().max(),
+        "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
+}
+
+fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
+    let mut predictor=predictions(docs)?;
+    let mut input=Input(raw);
+    let mut out=Columns::new();
+    let mut depth=BTreeMap::new();
+    let mut last=Vec::new();
+    let mut total=0usize;
+    let count=input.num(MAX_KEYS)?;
+    ensure!(count>0,"empty atlas");
+    for _ in 0..count {
+        let prefix=input.num(last.len())?;
+        last.truncate(prefix);
+        last.extend_from_slice(input.blob(512)?);
+        ensure!(!last.is_empty() && last.len()<=512,"invalid key");
+        let key=std::str::from_utf8(&last)?;
+        ensure!(!out.contains_key(key),"duplicate column");
+        let bytes=input.blob(32<<20)?;
+        let h=height(key,bytes,&depth)?;
+        out.remove("");
+        if let Some(base)=predictor.remove(key) {out.insert(String::new(),base);}
+        let list=edges16::decode(key,bytes,docs.len() as u32,&out)?;
+        total+=list.len();
+        ensure!(!list.is_empty() && total<=MAX_ROWS,"invalid atlas postings");
+        out.insert(key.to_owned(),list);
+        depth.insert(key.to_owned(),h);
+    }
+    input.done()?;
+    out.remove("");
+    Ok(out)
+}
+
+impl Atlas {
+    fn load(bytes:&[u8])->Result<Self> {
+        ensure!(bytes.len()>=MAGIC.len()+33 && bytes.len()<=MAX_FILE,"invalid atlas length");
+        let (body,digest)=bytes.split_at(bytes.len()-32);
+        ensure!(digest==blake3::hash(body).as_bytes(),"corrupt atlas snapshot");
+        let mut input=Input(body);
+        ensure!(input.take(MAGIC.len())?==MAGIC,"unknown atlas version");
+        let profile=match input.byte()? {
+            0=>Profile::Complete,1=>Profile::Balanced,2=>Profile::Compact,3=>Profile::Dense,
+            _=>bail!("unknown atlas profile")
+        };
+        let n=input.num(MAX_DOCS)?;
+        ensure!(n>0,"empty atlas");
+        let docs=unpack_docs(&input.frame()?,n)?;
+        let columns=unpack_columns(&input.frame()?,&docs)?;
+        input.done()?;
+        let lens=docs.iter().map(|d|d.len).collect::<Vec<_>>();
+        let avg=lens.iter().map(|&len|u64::from(len)).sum::<u64>() as f64/n as f64;
+        Ok(Self{docs,columns,lens,avg,profile})
+    }
+}
+
+fn read_file(path:&Path,limit:usize)->Result<Vec<u8>> {
+    let file=fs::File::open(path)?;
+    ensure!(file.metadata()?.len()<=limit as u64,"file exceeds atlas limit");
+    let mut data=Vec::new();
+    file.take(limit as u64+1).read_to_end(&mut data)?;
+    ensure!(data.len()<=limit,"file changed size");
+    Ok(data)
+}
+
+fn build(dir:&Path,source:&Path,profile:Profile)->Result<Value> {
+    ensure!(!dir.try_exists()?,"atlas build requires a new directory");
+    let db=Store::reader(source)?;
+    let tx=db.db.unchecked_transaction()?;
+    let (max,gen,header):(u32,i64,Vec<u8>)=tx.query_row(
+        "SELECT universe,generation,payload FROM packed_champions c JOIN sift_mutation m
+        ON m.id=1 AND m.visible=c.generation WHERE c.term=''",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+        .context("compile a fresh source store before building atlas")?;
+    ensure!((1..=MAX_DOCS).contains(&(max as usize)),"split atlas at 100k documents");
+    let model=Corpus::decode(max as usize,header.strip_prefix(b"SD15").context("requires streaming compile")?)?;
+    let mut docs=read_docs(&tx,&model)?;
+    let (mut columns,head)=read_keys(&tx,&model,gen)?;
+    tx.commit()?;
+    drop(db);
+    let identity=sha(&docs);
+    let policy=select(profile,&mut docs,&mut columns,&head);
+    let order=plan_layout(&docs,&columns);
+    ensure!(order.len()==docs.len() && order.iter().all(|&i|i<docs.len()),"invalid placement");
+    let source_frame=doc_frame(&docs,&(0..docs.len()).collect::<Vec<_>>())?;
+    let trial=doc_frame(&docs,&order)?;
+    let (baseline,geometric)=(source_frame.len(),trial.len());
+    let pages=if geometric<baseline {trial} else {source_frame};
+    let (scores,stats)=pack_columns(&docs,&columns)?;
+    let mut data=MAGIC.to_vec();
+    data.push(profile as u8);
+    put(&mut data,docs.len());
+    data.extend_from_slice(&pages);
+    data.extend_from_slice(&scores);
+    let tag=blake3::hash(&data);
+    data.extend_from_slice(tag.as_bytes());
+    ensure!(data.len()<=MAX_FILE,"atlas size limit exceeded");
+    // Match every column and every byte of metadata before publication.
+    let check=Atlas::load(&data)?;
+    ensure!(check.docs==docs && check.columns==columns,"atlas round trip mismatch");
+    drop(check);
+    let name=dir.file_name().context("invalid destination name")?.to_string_lossy();
+    let parent=dir.parent().context("missing parent")?;
+    fs::create_dir_all(parent)?;
+    let stage=parent.join(format!(".{name}.atlas-{}",std::process::id()));
+    fs::create_dir(&stage)?;
+    let publish=(||->Result<()>{
+        let mut f=fs::OpenOptions::new().create_new(true).write(true).open(stage.join("atlas.sft"))?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        drop(f);
+        ensure!(!dir.try_exists()?,"destination appeared during atlas build");
+        fs::rename(&stage,dir)?;
+        Ok(())
+    })();
+    if publish.is_err() {let _=fs::remove_dir_all(&stage);}
+    publish?;
+    Ok(json!({"profile":format!("{profile:?}"),"bytes":data.len(),"documents":docs.len(),
+        "docs_sha256":identity,"bytes_per_document":data.len() as f64/docs.len() as f64,
+        "document_bytes":pages.len(),"posting_bytes":scores.len(),"policy":policy,"coding":stats,
+        "source_frame_bytes":baseline,"geometric_frame_bytes":geometric,"geometry_selected":geometric<baseline,
+        "verified_operands":columns.len(),"verified_documents":docs.len()}))
+}
+
+
+impl Atlas {
+    fn rank(&self,plan:&Plan)->Result<(Vec<Candidate>,Vec<String>)> {
+        let expr=plan.expression.as_ref().context("missing lexical query")?;
+        ensure!(plan.filters.is_empty() && !plan.recent,"atlas requires unfiltered lexical terms");
+        let atoms=plan.atoms()?;
+        let mut missing=BTreeSet::<String>::new();
+        let evaluation=matcher::evaluate_with(&atoms,expr,&self.lens,
+            |_,_|bail!("unexpected position lookup"),|a|{
+                ensure!(!a.prefix,"atlas does not store prefix expansions");
+                let key=compile15::key(&a.terms,a.field).context("unsupported atlas field or phrase length")?;
+                if let Some(list)=self.columns.get(&key) {return Ok(Some(list.clone()));}
+                missing.insert(key);
+                Ok(Some(Vec::new()))
+            })?;
+        let missing=missing.into_iter().collect::<Vec<_>>();
+        // Never interpret absent coverage as proof of absence.
+        if plan.has_exclusions && !missing.is_empty() {return Ok((Vec::new(),missing));}
+        let mut ranked=Vec::with_capacity(evaluation.hits.len());
+        let idf=evaluation.df.into_iter().map(|df|packed::inverse_frequency(self.docs.len() as u64,
+            u64::from(df))).collect::<Vec<_>>();
+        for hit in evaluation.hits {
+            let d=&self.docs[hit.doc as usize];
+            let norm=1.2*(0.25+0.75*d.len as f64/self.avg);
+            let bm25=hit.frequencies.iter().map(|&(i,w)|idf[i]*packed::saturation(w,norm)).sum::<f64>();
+            ranked.push(Candidate{id:i64::from(hit.doc)+1,bm25,score:bm25,timestamp:d.timestamp,
+                quality:d.quality,pagerank:d.pagerank,seo:d.seo,..Candidate::default()});
+        }
+        order_prefix(&mut ranked,WINDOW);
+        ranked.truncate(WINDOW);
+        let now=store::now();
+        for row in &mut ranked {row.score=row.bm25*row.boost(now);}
+        let n=ranked.len();
+        order_prefix(&mut ranked,n);
+        Ok((ranked,missing))
+    }
+
+    fn result(&self,question:&str,limit:usize,report:bool,strict_only:bool)->Result<Value> {
+        ensure!(question.len()<=2048 && (1..=100).contains(&limit),"invalid atlas query size or limit");
+        let plan=Plan::parse(&Search{q:question.to_owned(),lexical:true,..Search::default()})?;
+        let (ranked,missing)=self.rank(&plan)?;
+        let mut anchors=plan.terms.clone();
+        anchors.sort_by_key(|s|std::cmp::Reverse(s.len()));
+        let mut urls=Vec::new();
+        let mut strict=Vec::new();
+        let mut hits=Vec::new();
+        for c in &ranked {
+            let d=&self.docs[c.id as usize-1];
+            if urls.len()<limit {urls.push(&d.url);}
+            let mut proof=None;
+            let mut snippet=String::new();
+            if report || strict_only {
+                let digest=hex(&d.digest);
+                let range=passage::excerpt_range(&d.display,&anchors);
+                if let Some(e)=evidence::inspect(&plan,range.clone(),&d.title,&d.url,&d.display,
+                    &d.tier,digest.clone(),true) {
+                    proof=Some(e);
+                    if !report {snippet=passage::render(&d.display,range);}
+                } else {
+                    for (offset,quote) in &d.quotes {
+                        let range=passage::excerpt_range(quote,&anchors);
+                        if let Some(mut e)=evidence::inspect(&plan,range.clone(),&d.title,&d.url,quote,
+                            "full",digest.clone(),true) {
+                            e.rebase(*offset);
+                            proof=Some(e);
+                            if !report {snippet=passage::render(quote,range);}
+                            break;
+                        }
+                    }
+                }
+                if proof.is_some() {strict.push(&d.url);}
+            } else {
+                snippet=passage::excerpt(&d.display,&anchors);
+                if snippet.is_empty() {
+                    if let Some((_,s))=d.quotes.first() {snippet=passage::excerpt(s,&anchors);}
+                }
+            }
+            if !report && (!strict_only || proof.is_some()) {
+                hits.push(json!({"id":c.id,"url":d.url,"title":d.title,"lang":d.lang,
+                    "timestamp":d.timestamp,"score":c.score,"snippet":snippet,"evidence":proof}));
+            }
+            if (report && strict.len()==limit) || (!report && hits.len()==limit) {break;}
+        }
+        if report {Ok(json!({"urls":urls,"strict":strict,"missing":missing}))}
+        else {Ok(json!({"results":hits,"candidates":ranked.len(),"partial":!missing.is_empty(),
+            "missing":missing,"evidence_only":strict_only}))}
+    }
+}
+
+pub fn run(dir:&Path,command:&Command)->Result<Value> {
+    if let Command::Build{source,profile}=command {return build(dir,source,*profile);}
+    let start=Instant::now();
+    let data=read_file(&dir.join("atlas.sft"),MAX_FILE)?;
+    let len=data.len();
+    let atlas=Atlas::load(&data)?;
+    drop(data);
+    let load_ms=start.elapsed().as_secs_f64()*1000.;
+    match command {
+        Command::Check=>Ok(json!({"integrity":"ok","docs_sha256":sha(&atlas.docs),
+            "documents":atlas.docs.len(),"columns":atlas.columns.len(),"bytes":len,
+            "profile":format!("{:?}",atlas.profile),"load_ms":load_ms})),
+        Command::Search{query,limit,evidence_only}=>atlas.result(query,*limit,false,*evidence_only),
+        Command::Audit{questions,limit}=>{
+            let input=String::from_utf8(read_file(questions,4<<20)?)?;
+            let mut results=Vec::new();
+            let mut ms=Vec::new();
+            for line in input.lines() {
+                ensure!(results.len()<4096 && !line.trim().is_empty(),"invalid audit query list");
+                let timer=Instant::now();
+                results.push(atlas.result(line,*limit,true,false)?);
+                ms.push(timer.elapsed().as_secs_f64()*1000.);
+            }
+            ensure!(!ms.is_empty(),"no audit queries");
+            ms.sort_by(f64::total_cmp);
+            Ok(json!({"load_ms":load_ms,"queries":ms.len(),"lookup_ms":ms.iter().sum::<f64>(),
+                "median_ms":ms[(ms.len()-1)/2],"p95_ms":ms[(ms.len()*95).div_ceil(100)-1],
+                "results":results}))
+        }
+        Command::Build{..}=>unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuses_corrupt_frames_and_overlong_integers() {
+        let mut tmp=Vec::new();
+        for n in [0,1,127,128,255,1_000_000] {put(&mut tmp,n);}
+        let mut r=Input(&tmp);
+        for n in [0,1,127,128,255,1_000_000] {assert_eq!(r.num(1_000_000).unwrap(),n);}
+        assert!(Input(&[128,0]).num(255).is_err());
+        assert!(Input(&[0xff;9]).num(MAX_FILE).is_err());
+        assert!(Atlas::load(&[0;80]).is_err());
+    }
+}

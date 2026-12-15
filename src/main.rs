@@ -72,6 +72,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Build, check or search an independent compiled lexical snapshot.
+    Atlas {
+        #[command(subcommand)]
+        command: sift::atlas16::Command,
+    },
     /// Build or search a separate immutable, reversible body index.
     Tensor {
         #[command(subcommand)]
@@ -305,6 +310,12 @@ fn run() -> Result<Value> {
     let Some(action) = args.action else {
         return runtime::run(&dir, args.budget_bytes, args.auto);
     };
+    if let Action::Atlas { command } = &action {
+        ensure!(args.budget_bytes.is_none() && !args.discovery && !args.balanced && !args.impact
+            && args.display_budget_bytes.is_none() && !args.token_compression,
+            "atlas has its own profile and storage settings");
+        return sift::atlas16::run(&dir, command);
+    }
     if let Action::Compile(opts) = &action {
         ensure!(args.impact,"compile requires --impact");
         return sift::compile15::run(&dir,args.budget_bytes,opts);
@@ -341,7 +352,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
-        Action::Compile(_) | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
+        Action::Compile(_) | Action::Atlas { .. } | Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
         Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;

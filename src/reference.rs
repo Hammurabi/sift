@@ -98,7 +98,7 @@ impl Corpus {
         out.extend(zstd::bulk::compress(&bytes,6)?);
         Ok(seal(out))
     }
-    fn decode(max:usize,data:&[u8])->Result<Self> {
+    pub(crate) fn decode(max:usize,data:&[u8])->Result<Self> {
         ensure!((1..=MAX_ID).contains(&max),"invalid reference universe");
         let size=12*(max+1);
         let raw=zstd::bulk::decompress(checked(data,b"RCL1")?,size)?;

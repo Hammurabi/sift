@@ -260,7 +260,7 @@ pub(crate) fn rare_exact(db:&Connection,word:&str)->Result<bool> {
     Ok(false)
 }
 
-fn stored_column(db:&Connection,max:u32,gen:i64,key:&str)->Result<Option<Vec<u8>>> {
+pub(crate) fn stored_column(db:&Connection,max:u32,gen:i64,key:&str)->Result<Option<Vec<u8>>> {
     let mut stmt=db.prepare_cached(
         "SELECT payload FROM packed_champions WHERE term=? AND generation=? AND universe=?")?;
     let Some(value)=stmt.query_row(params![key,gen,max],|r|r.get::<_,Vec<u8>>(0)).optional()?

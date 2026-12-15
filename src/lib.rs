@@ -40,3 +40,7 @@ mod proofs;
 pub mod compile15;
 mod language15;
 mod blocks15;
+mod codec16;
+mod edges16;
+mod placement16;
+pub use query::atlas16;

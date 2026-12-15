@@ -17,6 +17,8 @@ mod bounds;
 mod categories;
 #[path = "evidence.rs"]
 mod evidence;
+#[path = "atlas16.rs"]
+pub mod atlas16;
 #[path = "confidence.rs"]
 mod confidence;
 #[path = "fusion.rs"]
