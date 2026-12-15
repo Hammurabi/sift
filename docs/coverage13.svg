@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="540" viewBox="0 0 1040 540" role="img" aria-labelledby="title description">
+<title id="title">SIFT 0.13 on one whole-page archive</title>
+<desc id="description">Comparison of live bytes, top-ten URL overlap, and agreement under strict evidence requirements. Each series has its own denominator.</desc>
+<rect width="1040" height="540" rx="18" fill="#0d192e"/>
+<g font-family="Segoe UI,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="32" y="44" font-size="27" fill="#f1f6ff" font-weight="700" text-anchor="start">How many of the full index’s results survive?</text>
+<text x="32" y="74" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">20,955 pages   ·   10 fixed queries   ·   Each shared URL counts once per query, regardless of rank.</text>
+<text x="32" y="125" font-size="16" fill="#b8cce4" font-weight="600" text-anchor="start">Storage policy</text>
+<text x="337" y="125" font-size="16" fill="#8fc2ff" font-weight="600" text-anchor="end">Live B/page</text>
+<text x="380" y="125" font-size="16" fill="#6de3cd" font-weight="600" text-anchor="start">Top-ten URLs   / 100</text>
+<text x="733" y="125" font-size="16" fill="#ffcc84" font-weight="600" text-anchor="start">Strict evidence URLs   / 81</text>
+<rect x="32" y="139" width="975" height="1" rx="0" fill="#36506b"/>
+<text x="32" y="175" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Full postings</text>
+<text x="337" y="175" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">4028.6</text>
+<rect x="380" y="160" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="160" width="261" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="175" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">100</text>
+<rect x="733" y="160" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="160" width="214" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="175" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">81</text>
+<text x="32" y="229" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Impact 512</text>
+<text x="337" y="229" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">715.6</text>
+<rect x="380" y="214" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="214" width="107" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="229" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">41</text>
+<rect x="733" y="214" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="214" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="229" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="32" y="283" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Score-only lists</text>
+<text x="337" y="283" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">794.2</text>
+<rect x="380" y="268" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="268" width="149" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="283" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">57</text>
+<rect x="733" y="268" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="268" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="283" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="32" y="337" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Original statistics</text>
+<text x="337" y="337" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">751.6</text>
+<rect x="380" y="322" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="322" width="219" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="337" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">84</text>
+<rect x="733" y="322" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="322" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="337" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="32" y="391" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Statistics + membership</text>
+<text x="337" y="391" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">810.6</text>
+<rect x="380" y="376" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="376" width="243" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="391" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">93</text>
+<rect x="733" y="376" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="376" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="391" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<rect x="32" y="422" width="975" height="1" rx="0" fill="#36506b"/>
+<text x="32" y="460" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">All four compact variants use the same Impact writer. List builds use the top 32 hits per selected term.</text>
+<text x="32" y="491" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">The supplement changes ordinary retrieval. Strict search still requires supporting text in the stored excerpt.</text>
+</g></svg>

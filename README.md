@@ -3,15 +3,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.12.0-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.13-tensor"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.13.0--dev-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release12.md">What changed in 0.12</a> ·
+  <a href="docs/release13.md">What changed in 0.13</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -22,6 +22,17 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+[**0.13 development branch**](docs/release13.md) · [Measured results](docs/measurements-0.13.json) · [Build a compact store](docs/release13.md#build-a-compact-store-with-reference-scores) · [Try a reversible snapshot](docs/release13.md#build-a-reversible-snapshot)
+
+On 20,955 web pages, the new optional compiler raised top-ten URL overlap from **41 to 93 out of 100** at **810.6 live bytes per page**. It uses term counts and document statistics from a matching full index. The test compares ten fixed queries against the full index. Strict evidence overlap stayed at **26/81**. See the [68 additional queries](docs/release13.md#additional-query-families) for the differences between simple and compound searches.
+
+<details>
+<summary>Compare storage, ordinary results and strict evidence</summary>
+
+![SIFT 0.13 whole-page overlap and storage](docs/coverage13.svg)
+
+</details>
 
 [**0.12 benchmarks**](#search-performance) · 5,520 warm top-ten searches/s on one logical CPU · 41.6% smaller passage stores with full postings and shorter excerpts · [All eleven changes](docs/release12.md)
 
@@ -69,7 +80,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12 or 0.13 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 
@@ -101,7 +112,7 @@ On PowerShell, set `$env:SIFT_IMPACT_POSTINGS_BYTES = '0'` before the import and
 
 **Balanced** starts with an 896-byte target. On one whole Common Crawl object in 0.11 it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
 
-Pass the flags to each writer. Readers recognize all formats automatically. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
+Pass the flags to each writer. The optional [champion supplement](docs/release13.md#build-a-compact-store-with-reference-scores) requires `SIFT_CHAMPIONS=1` in the reader. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
 ## Collect the web
 
