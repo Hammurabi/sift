@@ -1,0 +1,3444 @@
+{
+  "cpu": 0,
+  "revision": "a437ed2ecb97d74c0e2286ef5f073f3fece4b1b6",
+  "ram_mib": 4096,
+  "baseline_revision": "e8a673cd6a8189e37590d804ad401e5e83bb2b98",
+  "versions": {
+    "full": "adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104",
+    "prior": "adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104",
+    "current": "0138f58c4fea6f9412234b591f62ad32e46156347e026d1bd10527f9a849d5db"
+  },
+  "multilingual": {
+    "kind": "synthetic author-assigned grades",
+    "documents": 48,
+    "corpus_sha256": "b8643234ce18b61e40202b1ae4b2325cef4a169c4b155b34856627798622c14c",
+    "intents": [
+      "Find public library hours",
+      "Plant date palms in spring",
+      "Repair a flat bicycle tube",
+      "Find the last ferry departure",
+      "Reserve an overnight train ticket",
+      "Opening dates for the rose garden",
+      "Make bread with sourdough starter",
+      "Find the airport bus route",
+      "Reset an account password",
+      "Rent a bicycle at the station",
+      "Find museum opening hours",
+      "Where to buy a train ticket"
+    ],
+    "queries": [
+      {
+        "intent": 0,
+        "lang": "ar",
+        "q": "ساعات المكتبة",
+        "phrase": false
+      },
+      {
+        "intent": 0,
+        "lang": "ar",
+        "q": "\"المكتبة العامة\"",
+        "phrase": true
+      },
+      {
+        "intent": 1,
+        "lang": "ar",
+        "q": "زراعة النخيل",
+        "phrase": false
+      },
+      {
+        "intent": 1,
+        "lang": "ar",
+        "q": "\"زراعة النخيل\"",
+        "phrase": true
+      },
+      {
+        "intent": 2,
+        "lang": "en",
+        "q": "bicycle puncture",
+        "phrase": false
+      },
+      {
+        "intent": 2,
+        "lang": "en",
+        "q": "\"flat tire\"",
+        "phrase": true
+      },
+      {
+        "intent": 3,
+        "lang": "en",
+        "q": "ferry departure",
+        "phrase": false
+      },
+      {
+        "intent": 3,
+        "lang": "en",
+        "q": "\"last ferry\"",
+        "phrase": true
+      },
+      {
+        "intent": 4,
+        "lang": "fr",
+        "q": "train billet",
+        "phrase": false
+      },
+      {
+        "intent": 4,
+        "lang": "fr",
+        "q": "\"train de nuit\"",
+        "phrase": true
+      },
+      {
+        "intent": 5,
+        "lang": "fr",
+        "q": "jardin ouverture",
+        "phrase": false
+      },
+      {
+        "intent": 5,
+        "lang": "fr",
+        "q": "\"jardin des roses\"",
+        "phrase": true
+      },
+      {
+        "intent": 6,
+        "lang": "es",
+        "q": "pan masa",
+        "phrase": false
+      },
+      {
+        "intent": 6,
+        "lang": "es",
+        "q": "\"masa madre\"",
+        "phrase": true
+      },
+      {
+        "intent": 7,
+        "lang": "es",
+        "q": "autobús aeropuerto",
+        "phrase": false
+      },
+      {
+        "intent": 7,
+        "lang": "es",
+        "q": "\"al aeropuerto\"",
+        "phrase": true
+      },
+      {
+        "intent": 8,
+        "lang": "de",
+        "q": "passwort konto",
+        "phrase": false
+      },
+      {
+        "intent": 8,
+        "lang": "de",
+        "q": "\"passwort ändern\"",
+        "phrase": true
+      },
+      {
+        "intent": 9,
+        "lang": "de",
+        "q": "fahrrad bahnhof",
+        "phrase": false
+      },
+      {
+        "intent": 9,
+        "lang": "de",
+        "q": "\"am bahnhof\"",
+        "phrase": true
+      },
+      {
+        "intent": 10,
+        "lang": "ru",
+        "q": "музей часы",
+        "phrase": false
+      },
+      {
+        "intent": 10,
+        "lang": "ru",
+        "q": "\"часы работы\"",
+        "phrase": true
+      },
+      {
+        "intent": 11,
+        "lang": "ru",
+        "q": "билет поезд",
+        "phrase": false
+      },
+      {
+        "intent": 11,
+        "lang": "ru",
+        "q": "\"на поезд\"",
+        "phrase": true
+      }
+    ],
+    "engines": {
+      "full": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 0,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": false,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ]
+      },
+      "prior": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 24,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ],
+        "recrawl": {
+          "seconds": 0.010046168000002353,
+          "report": {
+            "bytes": 4969,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 48,
+            "files": 2,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 757,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        }
+      },
+      "current": {
+        "overall": {
+          "ndcg10": 0.5682723330138658,
+          "mrr10": 0.4236111111111111
+        },
+        "phrases": {
+          "ndcg10": 0.5840667207404742,
+          "mrr10": 0.4861111111111111
+        },
+        "by_language": {
+          "ar": {
+            "ndcg10": 0.5806329123580564,
+            "mrr10": 0.5416666666666666
+          },
+          "de": {
+            "ndcg10": 0.5544089636954598,
+            "mrr10": 0.375
+          },
+          "en": {
+            "ndcg10": 0.5642321971404012,
+            "mrr10": 0.375
+          },
+          "es": {
+            "ndcg10": 0.5613786587422269,
+            "mrr10": 0.41666666666666663
+          },
+          "fr": {
+            "ndcg10": 0.5679561405149408,
+            "mrr10": 0.4583333333333333
+          },
+          "ru": {
+            "ndcg10": 0.5810251256321097,
+            "mrr10": 0.375
+          }
+        },
+        "atlas_queries": 24,
+        "samples": [
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.7591919243197319,
+            "mrr10": 1.0
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.439797981079933,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5871244157025115,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              1,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5757102621098147,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.5741414090136012,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.6806060567602009,
+            "mrr10": 0.5
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          },
+          {
+            "grades": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "atlas": true,
+            "ndcg10": 0.547831481922746,
+            "mrr10": 0.3333333333333333
+          }
+        ],
+        "recrawl": {
+          "seconds": 0.010389060999997923,
+          "report": {
+            "bytes": 4969,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 48,
+            "files": 2,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 757,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        }
+      }
+    }
+  },
+  "web": {
+    "archive": "crawl-data/CC-MAIN-2026-47/segments/1793958855894.80/wet/CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz",
+    "documents": 20955,
+    "fanout_s": 31.03449469799999,
+    "queries": [
+      "news",
+      "information",
+      "travel",
+      "computer",
+      "contact",
+      "design",
+      "\"new york\"",
+      "science OR research",
+      "intitle:home",
+      "data -policy",
+      "water",
+      "book",
+      "government",
+      "law",
+      "election",
+      "language",
+      "music",
+      "services",
+      "bank",
+      "software",
+      "hotel",
+      "health",
+      "world",
+      "weather",
+      "sport",
+      "schools",
+      "policy",
+      "market",
+      "library",
+      "support",
+      "money",
+      "server",
+      "university",
+      "science",
+      "energy",
+      "prices",
+      "books",
+      "technology",
+      "family",
+      "mobile",
+      "download",
+      "network",
+      "privacy",
+      "english",
+      "photo",
+      "city",
+      "history",
+      "hotels",
+      "internet",
+      "school",
+      "water OR river",
+      "green OR energy",
+      "phone OR email",
+      "law OR justice",
+      "hotel OR airport",
+      "mars OR moon",
+      "science OR technology",
+      "data OR analysis",
+      "\"climate change\"",
+      "\"united states\"",
+      "\"terms of use\"",
+      "bank -loan",
+      "school district",
+      "intitle:about",
+      "inurl:blog",
+      "intitle:research",
+      "الطاقة",
+      "أخبار",
+      "العراق",
+      "جامعة",
+      "المدرسة",
+      "volkswagen",
+      "noticias",
+      "énergie",
+      "información",
+      "história",
+      "新闻",
+      "новости",
+      "art OR design",
+      "election OR government",
+      "work OR education",
+      "weather OR climate",
+      "car OR truck",
+      "software OR hardware",
+      "business OR finance",
+      "bank OR money",
+      "sports OR games",
+      "buy OR sell",
+      "new world",
+      "language school",
+      "free software",
+      "public health",
+      "home page",
+      "web site",
+      "hotel room",
+      "power supply",
+      "high school",
+      "social media",
+      "water -energy",
+      "food -health",
+      "online -store",
+      "news -sports",
+      "business -money",
+      "school -education",
+      "home -page",
+      "city -travel"
+    ],
+    "ingest": {
+      "full": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 172564,
+        "oublock_bytes": 738177024
+      },
+      "prior": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 108496,
+        "oublock_bytes": 236421120
+      },
+      "current": {
+        "submitted": 21261,
+        "indexed": 20955,
+        "updated": 0,
+        "duplicate": 306,
+        "stop": "complete",
+        "direct_pack": false,
+        "max_rss_kib": 106988,
+        "oublock_bytes": 220094464
+      }
+    },
+    "builds": {
+      "prior": {
+        "seconds": 19.859836110000003,
+        "report": {
+          "bytes": 41200605,
+          "compacted_buckets": 0,
+          "compiled_documents": 20955,
+          "documents": 20955,
+          "files": 23,
+          "parallel_workers": 1,
+          "rebuilt_buckets": 6,
+          "tokens": 21423504,
+          "worker_reuses": 5,
+          "worker_starts": 1
+        }
+      },
+      "current": {
+        "seconds": 85.61169476900002,
+        "report": {
+          "bytes": 9611017,
+          "compacted_buckets": 0,
+          "compiled_documents": 20955,
+          "documents": 20955,
+          "files": 6,
+          "parallel_workers": 1,
+          "rebuilt_buckets": 6,
+          "tokens": 21423504,
+          "worker_reuses": 5,
+          "worker_starts": 1
+        }
+      }
+    },
+    "sizes": {
+      "full": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 4,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 84418560
+        },
+        "other_bytes": 0,
+        "directory_bytes": 84451328,
+        "directory_bytes_per_page": 4030.127797661656,
+        "snapshot_bytes": 0,
+        "snapshot_bytes_per_page": 0.0,
+        "files": 0,
+        "db_bytes": 84418560,
+        "db_bytes_per_page": 4028.5640658554044,
+        "table_bytes": {
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 25219072,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 56619008,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 851968,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 16384,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 28672,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 37
+      },
+      "prior": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 40,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 78376960
+        },
+        "other_bytes": 0,
+        "directory_bytes": 119610333,
+        "directory_bytes_per_page": 5707.961488904796,
+        "snapshot_bytes": 41200605,
+        "snapshot_bytes_per_page": 1966.1467430207588,
+        "files": 23,
+        "db_bytes": 78376960,
+        "db_bytes_per_page": 3740.251014077786,
+        "table_bytes": {
+          "atlas_books": 68837376,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 126976,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 7245824,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 32768,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 48
+      },
+      "current": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 23,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 10797056
+        },
+        "other_bytes": 0,
+        "directory_bytes": 20440841,
+        "directory_bytes_per_page": 975.4636602242902,
+        "snapshot_bytes": 9611017,
+        "snapshot_bytes_per_page": 458.65029825817226,
+        "files": 6,
+        "db_bytes": 10797056,
+        "db_bytes_per_page": 515.2496301598663,
+        "table_bytes": {
+          "atlas_books": 4096,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_leaves": 3108864,
+          "atlas_pending": 4096,
+          "atlas_publications": 122880,
+          "atlas_sealed": 4096,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 5722112,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1093632,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 36864,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 50
+      }
+    },
+    "tests": {
+      "extended": {
+        "rounds": {
+          "prior": [
+            {
+              "queries_per_second": 13691.768151193182,
+              "p50_us": 59.160000000000004,
+              "p95_us": 117.756,
+              "p99_us": 164.287,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 297604,
+              "process_wall_s": 3.74,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 13566.764447628226,
+              "p50_us": 59.806999999999995,
+              "p95_us": 115.168,
+              "p99_us": 175.714,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 297744,
+              "process_wall_s": 3.71,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 13509.685023095635,
+              "p50_us": 59.728,
+              "p95_us": 117.086,
+              "p99_us": 198.45,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 297516,
+              "process_wall_s": 3.74,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 13419.218866003845,
+              "p50_us": 60.507000000000005,
+              "p95_us": 119.478,
+              "p99_us": 183.425,
+              "results_returned": 10450,
+              "atlas_queries": 1060,
+              "iterations": 1060,
+              "peak_rss_kib": 297588,
+              "process_wall_s": 3.76,
+              "changed_top_tens": 0
+            }
+          ],
+          "current": [
+            {
+              "queries_per_second": 17738.845437456832,
+              "p50_us": 41.75,
+              "p95_us": 92.108,
+              "p99_us": 163.565,
+              "results_returned": 10420,
+              "atlas_queries": 1050,
+              "iterations": 1060,
+              "peak_rss_kib": 138096,
+              "process_wall_s": 1.32,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 17794.996470043483,
+              "p50_us": 41.71,
+              "p95_us": 89.00699999999999,
+              "p99_us": 161.307,
+              "results_returned": 10420,
+              "atlas_queries": 1050,
+              "iterations": 1060,
+              "peak_rss_kib": 138416,
+              "process_wall_s": 1.32,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 17518.416193706616,
+              "p50_us": 42.369,
+              "p95_us": 90.592,
+              "p99_us": 154.471,
+              "results_returned": 10420,
+              "atlas_queries": 1050,
+              "iterations": 1060,
+              "peak_rss_kib": 138348,
+              "process_wall_s": 1.33,
+              "changed_top_tens": 0
+            },
+            {
+              "queries_per_second": 17609.908756749744,
+              "p50_us": 42.493,
+              "p95_us": 91.35,
+              "p99_us": 145.12800000000001,
+              "results_returned": 10420,
+              "atlas_queries": 1050,
+              "iterations": 1060,
+              "peak_rss_kib": 138424,
+              "process_wall_s": 1.34,
+              "changed_top_tens": 0
+            }
+          ]
+        },
+        "medians": {
+          "prior": {
+            "queries_per_second": 13538.224735361931,
+            "p50_us": 59.7675,
+            "p95_us": 117.42099999999999,
+            "p99_us": 179.5695,
+            "results_returned": 10450.0,
+            "atlas_queries": 1060.0,
+            "iterations": 1060.0,
+            "peak_rss_kib": 297596.0,
+            "process_wall_s": 3.74,
+            "changed_top_tens": 0.0
+          },
+          "current": {
+            "queries_per_second": 17674.377097103286,
+            "p50_us": 42.0595,
+            "p95_us": 90.971,
+            "p99_us": 157.889,
+            "results_returned": 10420.0,
+            "atlas_queries": 1050.0,
+            "iterations": 1060.0,
+            "peak_rss_kib": 138382.0,
+            "process_wall_s": 1.3250000000000002,
+            "changed_top_tens": 0.0
+          }
+        },
+        "agreement": {
+          "prior": {
+            "queries": 106,
+            "baseline_hits": 1045,
+            "common_hits": 1045,
+            "fraction": 1.0,
+            "identical_lists": 106,
+            "hits": 1045,
+            "queries_with_hits": 106
+          },
+          "current": {
+            "queries": 106,
+            "baseline_hits": 1045,
+            "common_hits": 1042,
+            "fraction": 0.9971291866028709,
+            "identical_lists": 105,
+            "hits": 1042,
+            "queries_with_hits": 105
+          }
+        },
+        "differences": {
+          "prior": [],
+          "current": [
+            70
+          ]
+        },
+        "prior_vs_current": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1042,
+          "fraction": 0.9971291866028709,
+          "identical_lists": 105,
+          "hits": 1042,
+          "queries_with_hits": 105
+        }
+      }
+    },
+    "updates": {
+      "prior": {
+        "idle": {
+          "seconds": 0.005655837000006159,
+          "report": {
+            "bytes": 41200605,
+            "compacted_buckets": 0,
+            "compiled_documents": 0,
+            "documents": 20955,
+            "files": 23,
+            "parallel_workers": 0,
+            "rebuilt_buckets": 0,
+            "tokens": 21423504,
+            "worker_reuses": 0,
+            "worker_starts": 0
+          }
+        },
+        "serving": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 40,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 0,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78376960
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119610333,
+          "directory_bytes_per_page": 5707.961488904796,
+          "snapshot_bytes": 41200605,
+          "snapshot_bytes_per_page": 1966.1467430207588,
+          "files": 23,
+          "db_bytes": 78376960,
+          "db_bytes_per_page": 3740.251014077786,
+          "table_bytes": {
+            "atlas_books": 68837376,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        },
+        "pending_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 40,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 107152,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78376960
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119717485,
+          "directory_bytes_per_page": 5713.074922452875,
+          "snapshot_bytes": 41200605,
+          "snapshot_bytes_per_page": 1966.1467430207588,
+          "files": 23,
+          "db_bytes": 78368768,
+          "db_bytes_per_page": 3739.8600811262227,
+          "table_bytes": {
+            "atlas_books": 68829184,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        },
+        "edit": {
+          "seconds": 0.011330304000011893,
+          "report": {
+            "bytes": 41201591,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 20955,
+            "files": 24,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 21421900,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        },
+        "serving_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 43,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 135992,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78376960
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119747311,
+          "directory_bytes_per_page": 5714.498258172274,
+          "snapshot_bytes": 41201591,
+          "snapshot_bytes_per_page": 1966.1937962300167,
+          "files": 24,
+          "db_bytes": 78368768,
+          "db_bytes_per_page": 3739.8600811262227,
+          "table_bytes": {
+            "atlas_books": 68829184,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        },
+        "after_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 43,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 135992,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78376960
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119747311,
+          "directory_bytes_per_page": 5714.498258172274,
+          "snapshot_bytes": 41201591,
+          "snapshot_bytes_per_page": 1966.1937962300167,
+          "files": 24,
+          "db_bytes": 78368768,
+          "db_bytes_per_page": 3739.8600811262227,
+          "table_bytes": {
+            "atlas_books": 68829184,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        },
+        "remove": {
+          "seconds": 0.011618096999995942,
+          "report": {
+            "bytes": 41200605,
+            "compacted_buckets": 0,
+            "compiled_documents": 0,
+            "documents": 20954,
+            "files": 23,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 21421834,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        },
+        "serving_removal": {
+          "rows": 20954,
+          "unique_keys": 20954,
+          "file_count": 40,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 98912,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78381056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119713341,
+          "directory_bytes_per_page": 5713.149804333301,
+          "snapshot_bytes": 41200605,
+          "snapshot_bytes_per_page": 1966.2405745919634,
+          "files": 23,
+          "db_bytes": 78368768,
+          "db_bytes_per_page": 3740.0385606566765,
+          "table_bytes": {
+            "atlas_books": 68829184,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        },
+        "after_removal": {
+          "rows": 20954,
+          "unique_keys": 20954,
+          "file_count": 40,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 0,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 78381056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 119614429,
+          "directory_bytes_per_page": 5708.429369094207,
+          "snapshot_bytes": 41200605,
+          "snapshot_bytes_per_page": 1966.2405745919634,
+          "files": 23,
+          "db_bytes": 78368768,
+          "db_bytes_per_page": 3740.0385606566765,
+          "table_bytes": {
+            "atlas_books": 68829184,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_pending": 4096,
+            "atlas_publications": 126976,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 7245824,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1347584,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 32768,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 48
+        }
+      },
+      "current": {
+        "idle": {
+          "seconds": 0.006150534999960655,
+          "report": {
+            "bytes": 9611017,
+            "compacted_buckets": 0,
+            "compiled_documents": 0,
+            "documents": 20955,
+            "files": 6,
+            "parallel_workers": 0,
+            "rebuilt_buckets": 0,
+            "tokens": 21423504,
+            "worker_reuses": 0,
+            "worker_starts": 0
+          }
+        },
+        "serving": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 23,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 0,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20440841,
+          "directory_bytes_per_page": 975.4636602242902,
+          "snapshot_bytes": 9611017,
+          "snapshot_bytes_per_page": 458.65029825817226,
+          "files": 6,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2496301598663,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        },
+        "pending_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 23,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 119512,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20560353,
+          "directory_bytes_per_page": 981.1669291338583,
+          "snapshot_bytes": 9611017,
+          "snapshot_bytes_per_page": 458.65029825817226,
+          "files": 6,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2496301598663,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        },
+        "edit": {
+          "seconds": 0.012860822999982702,
+          "report": {
+            "bytes": 9612003,
+            "compacted_buckets": 0,
+            "compiled_documents": 1,
+            "documents": 20955,
+            "files": 7,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 21421900,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        },
+        "serving_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 26,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 168952,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20610779,
+          "directory_bytes_per_page": 983.5733237890718,
+          "snapshot_bytes": 9612003,
+          "snapshot_bytes_per_page": 458.6973514674302,
+          "files": 7,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2496301598663,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        },
+        "after_edit": {
+          "rows": 20955,
+          "unique_keys": 20955,
+          "file_count": 26,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 168952,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20610779,
+          "directory_bytes_per_page": 983.5733237890718,
+          "snapshot_bytes": 9612003,
+          "snapshot_bytes_per_page": 458.6973514674302,
+          "files": 7,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2496301598663,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        },
+        "remove": {
+          "seconds": 0.012093234000019493,
+          "report": {
+            "bytes": 9611017,
+            "compacted_buckets": 0,
+            "compiled_documents": 0,
+            "documents": 20954,
+            "files": 6,
+            "parallel_workers": 1,
+            "rebuilt_buckets": 1,
+            "tokens": 21421834,
+            "worker_reuses": 0,
+            "worker_starts": 1
+          }
+        },
+        "serving_removal": {
+          "rows": 20954,
+          "unique_keys": 20954,
+          "file_count": 23,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 98912,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20539753,
+          "directory_bytes_per_page": 980.2306480862842,
+          "snapshot_bytes": 9611017,
+          "snapshot_bytes_per_page": 458.6721866946645,
+          "files": 6,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2742197193853,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        },
+        "after_removal": {
+          "rows": 20954,
+          "unique_keys": 20954,
+          "file_count": 23,
+          "sqlite_files": {
+            "sift.sqlite3-wal": 0,
+            "sift.sqlite3-shm": 32768,
+            "sift.sqlite3": 10797056
+          },
+          "other_bytes": 0,
+          "directory_bytes": 20440841,
+          "directory_bytes_per_page": 975.5102128471891,
+          "snapshot_bytes": 9611017,
+          "snapshot_bytes_per_page": 458.6721866946645,
+          "files": 6,
+          "db_bytes": 10797056,
+          "db_bytes_per_page": 515.2742197193853,
+          "table_bytes": {
+            "atlas_books": 4096,
+            "atlas_clock": 4096,
+            "atlas_editions": 12288,
+            "atlas_feed": 454656,
+            "atlas_feed_meta": 4096,
+            "atlas_invalidations": 4096,
+            "atlas_leaves": 3108864,
+            "atlas_pending": 4096,
+            "atlas_publications": 122880,
+            "atlas_sealed": 4096,
+            "atlas_totals": 4096,
+            "atlas_touches": 4096,
+            "atlas_versions": 4096,
+            "blocked": 4096,
+            "cci_cursor": 4096,
+            "cci_waiting": 4096,
+            "counters": 4096,
+            "density_counts": 4096,
+            "display_groups": 4096,
+            "docs": 5722112,
+            "fts_config": 4096,
+            "fts_data": 4096,
+            "fts_docsize": 4096,
+            "fts_idx": 4096,
+            "limits": 4096,
+            "link_sets": 4096,
+            "live_counts": 4096,
+            "live_removals": 4096,
+            "packed_blocks": 4096,
+            "packed_cost": 4096,
+            "packed_dead": 4096,
+            "packed_maps": 4096,
+            "packed_offsets": 4096,
+            "packed_routes": 8192,
+            "packed_segments": 8192,
+            "packed_shared": 4096,
+            "packed_state": 4096,
+            "rank_cursor": 4096,
+            "ranks": 1093632,
+            "removal_layout": 4096,
+            "sift_epoch": 4096,
+            "sift_mutation": 4096,
+            "site_seeds": 12288,
+            "skim_gate": 4096,
+            "skim_publication": 8192,
+            "skim_queue": 12288,
+            "sqlite_schema": 36864,
+            "sqlite_sequence": 4096,
+            "vector_codes": 28672,
+            "vector_meta": 4096
+          },
+          "table_count": 50
+        }
+      }
+    },
+    "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+    "expanded_sha256": "8c2d6846222b698b65d1dd68909ecd160ba5a339f11ae7db0e37c8b3a8c0e8db",
+    "before_publication": {
+      "prior": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 4,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 78254080
+        },
+        "other_bytes": 0,
+        "directory_bytes": 78286848,
+        "directory_bytes_per_page": 3735.950751610594,
+        "snapshot_bytes": 0,
+        "snapshot_bytes_per_page": 0.0,
+        "files": 0,
+        "db_bytes": 78254080,
+        "db_bytes_per_page": 3734.387019804343,
+        "table_bytes": {
+          "atlas_books": 68837376,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 4096,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 7245824,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 32768,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 48
+      },
+      "current": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 4,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 76484608
+        },
+        "other_bytes": 0,
+        "directory_bytes": 76517376,
+        "directory_bytes_per_page": 3651.5092340730134,
+        "snapshot_bytes": 0,
+        "snapshot_bytes_per_page": 0.0,
+        "files": 0,
+        "db_bytes": 76484608,
+        "db_bytes_per_page": 3649.945502266762,
+        "table_bytes": {
+          "atlas_books": 68837376,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_leaves": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 4096,
+          "atlas_sealed": 4096,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 5722112,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1093632,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 36864,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 50
+      }
+    },
+    "sealed": 20955,
+    "audit": {
+      "ordinary": {
+        "reference": "full",
+        "agreement": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1042,
+          "fraction": 0.9971291866028709,
+          "identical_lists": 105,
+          "hits": 1042,
+          "queries_with_hits": 105
+        },
+        "differences": [
+          70
+        ],
+        "engines": {
+          "full": {
+            "partial": [],
+            "atlas_queries": 0,
+            "ordered_sha256": "5a1d761545e90c127f353b199c089d3ad47f6aab754f946f21b40cb67ba45a49"
+          },
+          "prior": {
+            "partial": [
+              58
+            ],
+            "atlas_queries": 106,
+            "ordered_sha256": "5a1d761545e90c127f353b199c089d3ad47f6aab754f946f21b40cb67ba45a49"
+          },
+          "current": {
+            "partial": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              84,
+              85,
+              86,
+              87,
+              88,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94,
+              95,
+              96,
+              97,
+              98,
+              99,
+              100,
+              101,
+              102,
+              103,
+              104,
+              105
+            ],
+            "atlas_queries": 105,
+            "ordered_sha256": "c234ce8d35e05d84d2b731f69a009a8e6d1e1302e91f40093bdc2911b8262554"
+          }
+        },
+        "query_sha256": "58356ac1f0dbc334d8b867d00a1359bff8c691c2a5576c844c1255570b571ce6",
+        "full_vs_prior": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1045,
+          "fraction": 1.0,
+          "identical_lists": 106,
+          "hits": 1045,
+          "queries_with_hits": 106
+        },
+        "full_vs_current": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1042,
+          "fraction": 0.9971291866028709,
+          "identical_lists": 105,
+          "hits": 1042,
+          "queries_with_hits": 105
+        },
+        "prior_vs_current": {
+          "queries": 106,
+          "baseline_hits": 1045,
+          "common_hits": 1042,
+          "fraction": 0.9971291866028709,
+          "identical_lists": 105,
+          "hits": 1042,
+          "queries_with_hits": 105
+        }
+      },
+      "strict": {
+        "reference": "prior",
+        "agreement": {
+          "queries": 106,
+          "baseline_hits": 999,
+          "common_hits": 870,
+          "fraction": 0.8708708708708709,
+          "identical_lists": 71,
+          "hits": 945,
+          "queries_with_hits": 101
+        },
+        "differences": [
+          13,
+          14,
+          20,
+          47,
+          51,
+          52,
+          53,
+          55,
+          62,
+          66,
+          67,
+          68,
+          69,
+          70,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          88,
+          89,
+          90,
+          91,
+          92,
+          94,
+          95
+        ],
+        "engines": {
+          "full": {
+            "partial": [],
+            "atlas_queries": 0,
+            "ordered_sha256": "d2ec414fdb30f606b480dfa945bb536cd2bda80b66527ed71950dc5a522284e7"
+          },
+          "prior": {
+            "partial": [
+              58
+            ],
+            "atlas_queries": 106,
+            "ordered_sha256": "7ca3b0d6d3d2643924ce9ff9a7a7e619544edc93ccf873837c5c12ac373f3dfe"
+          },
+          "current": {
+            "partial": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              84,
+              85,
+              86,
+              87,
+              88,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94,
+              95,
+              96,
+              97,
+              98,
+              99,
+              100,
+              101,
+              102,
+              103,
+              104,
+              105
+            ],
+            "atlas_queries": 105,
+            "ordered_sha256": "f5deaa79105eae39ff22b7f710b2eccd9aaee24059a0011580d5ce1befe2a5fd"
+          }
+        },
+        "query_sha256": "58356ac1f0dbc334d8b867d00a1359bff8c691c2a5576c844c1255570b571ce6",
+        "full_vs_prior": {
+          "queries": 106,
+          "baseline_hits": 967,
+          "common_hits": 874,
+          "fraction": 0.9038262668045501,
+          "identical_lists": 56,
+          "hits": 999,
+          "queries_with_hits": 102
+        },
+        "full_vs_current": {
+          "queries": 106,
+          "baseline_hits": 967,
+          "common_hits": 802,
+          "fraction": 0.8293691830403309,
+          "identical_lists": 47,
+          "hits": 945,
+          "queries_with_hits": 101
+        },
+        "prior_vs_current": {
+          "queries": 106,
+          "baseline_hits": 999,
+          "common_hits": 870,
+          "fraction": 0.8708708708708709,
+          "identical_lists": 71,
+          "hits": 945,
+          "queries_with_hits": 101
+        }
+      },
+      "terms": {
+        "reference": "prior",
+        "agreement": {
+          "queries": 32,
+          "baseline_hits": 224,
+          "common_hits": 146,
+          "fraction": 0.6517857142857143,
+          "identical_lists": 15,
+          "hits": 146,
+          "queries_with_hits": 15
+        },
+        "differences": [
+          0,
+          3,
+          5,
+          6,
+          7,
+          8,
+          9,
+          14,
+          15,
+          16,
+          17,
+          19,
+          20,
+          21,
+          23,
+          25,
+          26
+        ],
+        "engines": {
+          "prior": {
+            "partial": [],
+            "atlas_queries": 32,
+            "ordered_sha256": "f4687472a5e988095fb26c0c89f64badce72a05a0a327c6f2164babdc775a841"
+          },
+          "current": {
+            "partial": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31
+            ],
+            "atlas_queries": 15,
+            "ordered_sha256": "59caeae30c5c2f356a749d5411a0b99d5f768f986b4d6de84e0f8de16cbb69f8"
+          }
+        },
+        "query_sha256": "ff9c600cc1b3925a4031688949c3f248100a602d77d27374886ad322578c126f"
+      },
+      "phrases": {
+        "reference": "prior",
+        "agreement": {
+          "queries": 16,
+          "baseline_hits": 28,
+          "common_hits": 4,
+          "fraction": 0.14285714285714285,
+          "identical_lists": 2,
+          "hits": 4,
+          "queries_with_hits": 3
+        },
+        "differences": [
+          0,
+          1,
+          2,
+          3,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "engines": {
+          "prior": {
+            "partial": [
+              1,
+              4
+            ],
+            "atlas_queries": 15,
+            "ordered_sha256": "ccbf37cddc4aa1a541767dbae6f0ec598721b6423f2e599692dc2b5fe27ace51"
+          },
+          "current": {
+            "partial": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ],
+            "atlas_queries": 3,
+            "ordered_sha256": "9a263fe66a9ff6d9e227f30a23b9fe8ae46e7b46385d6994a49b828a8f7bccce"
+          }
+        },
+        "query_sha256": "a55b89a68fbc9b5c425f72daf9416603d2b7dd4a369afb24ed25e105834528b0"
+      }
+    },
+    "sizes_after_search": {
+      "full": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 4,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 84418560
+        },
+        "other_bytes": 0,
+        "directory_bytes": 84451328,
+        "directory_bytes_per_page": 4030.127797661656,
+        "snapshot_bytes": 0,
+        "snapshot_bytes_per_page": 0.0,
+        "files": 0,
+        "db_bytes": 84418560,
+        "db_bytes_per_page": 4028.5640658554044,
+        "table_bytes": {
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 25219072,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 56619008,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 851968,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 16384,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 28672,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 37
+      },
+      "prior": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 40,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 78376960
+        },
+        "other_bytes": 0,
+        "directory_bytes": 119610333,
+        "directory_bytes_per_page": 5707.961488904796,
+        "snapshot_bytes": 41200605,
+        "snapshot_bytes_per_page": 1966.1467430207588,
+        "files": 23,
+        "db_bytes": 78376960,
+        "db_bytes_per_page": 3740.251014077786,
+        "table_bytes": {
+          "atlas_books": 68837376,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_pending": 4096,
+          "atlas_publications": 126976,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 7245824,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1347584,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 32768,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 48
+      },
+      "current": {
+        "rows": 20955,
+        "unique_keys": 20955,
+        "file_count": 23,
+        "sqlite_files": {
+          "sift.sqlite3-wal": 0,
+          "sift.sqlite3-shm": 32768,
+          "sift.sqlite3": 10797056
+        },
+        "other_bytes": 0,
+        "directory_bytes": 20440841,
+        "directory_bytes_per_page": 975.4636602242902,
+        "snapshot_bytes": 9611017,
+        "snapshot_bytes_per_page": 458.65029825817226,
+        "files": 6,
+        "db_bytes": 10797056,
+        "db_bytes_per_page": 515.2496301598663,
+        "table_bytes": {
+          "atlas_books": 4096,
+          "atlas_clock": 4096,
+          "atlas_editions": 12288,
+          "atlas_feed": 454656,
+          "atlas_feed_meta": 4096,
+          "atlas_invalidations": 4096,
+          "atlas_leaves": 3108864,
+          "atlas_pending": 4096,
+          "atlas_publications": 122880,
+          "atlas_sealed": 4096,
+          "atlas_totals": 4096,
+          "atlas_touches": 4096,
+          "atlas_versions": 4096,
+          "blocked": 4096,
+          "cci_cursor": 4096,
+          "cci_waiting": 4096,
+          "counters": 4096,
+          "density_counts": 4096,
+          "display_groups": 4096,
+          "docs": 5722112,
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "limits": 4096,
+          "link_sets": 4096,
+          "live_counts": 4096,
+          "live_removals": 4096,
+          "packed_blocks": 4096,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 4096,
+          "packed_offsets": 4096,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096,
+          "rank_cursor": 4096,
+          "ranks": 1093632,
+          "removal_layout": 4096,
+          "sift_epoch": 4096,
+          "sift_mutation": 4096,
+          "site_seeds": 12288,
+          "skim_gate": 4096,
+          "skim_publication": 8192,
+          "skim_queue": 12288,
+          "sqlite_schema": 36864,
+          "sqlite_sequence": 4096,
+          "vector_codes": 28672,
+          "vector_meta": 4096
+        },
+        "table_count": 50
+      }
+    }
+  },
+  "checks": {
+    "online_below_1000": true,
+    "total_below_1000": true,
+    "ordinary_matches_full": false,
+    "strict_matches_prior": false,
+    "graded_retained": true,
+    "timing_matches_full": false,
+    "live_recrawl_restart_remove": true
+  },
+  "diagnostics": {
+    "terms_match_prior": false,
+    "phrases_match_prior": false
+  },
+  "merge_eligible": false
+}
