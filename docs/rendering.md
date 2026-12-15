@@ -55,7 +55,7 @@ When the queue fills or the browser fails, Skim normally preserves a previously 
 | Browser time | 11 seconds for a job in the worker, with separate cleanup and IPC deadlines. A stable populated page can finish earlier |
 | Output | 512 KiB rendered DOM. Script, style, frame and other inactive subtrees are removed before transfer |
 | Script reuse | Up to 8 MiB of script bodies across 128 entries. Explicitly public, fresh responses only, for at most ten minutes. Never cache API data |
-| Container | 1 GiB memory, 1.5 CPUs, 128 processes, bounded temporary storage and no published ports |
+| Container | 1 GiB memory, 1.5 CPUs, 192 tasks, bounded temporary storage and no published ports |
 
 Sites that depend on third-party CDNs, cross-origin APIs, login state, POST requests, long timers, scrolling, WebAssembly or user interaction may remain incomplete. Pages with long boilerplate can exceed the selection threshold before the real content arrives. Skim does not attempt to solve challenges. The browser stage applies to live HTML, not Common Crawl WET text.
 

@@ -30,7 +30,7 @@ jobs:
           item = json.load(sys.stdin)[0]
           h = item["HostConfig"]
           assert h["ReadonlyRootfs"] and h["NetworkMode"] == "none"
-          assert h["PidsLimit"] == 128 and h["Memory"] == 2**30
+          assert h["PidsLimit"] == 192 and h["Memory"] == 2**30
           assert h["CapDrop"] == ["ALL"] and item["Config"]["User"] == "10001:10001"
           assert all(m["Destination"] in ("/tmp", "/run/sift-render") for m in item["Mounts"])
           assert any("no-new-privileges" in v for v in h["SecurityOpt"])
