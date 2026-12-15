@@ -1,4 +1,5 @@
 """Offline recovery, identity and ID continuity checks for the WET RAM importer."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -50,7 +51,7 @@ def exercise(binary, root):
     assert identity == call("normal", "check")["draft_identity"]
     call("ram", *ram, data=stream, fail=True)
     assert call("ram", "check")["draft_identity"] == identity
-    with sqlite3.connect(root/"ram"/"sift.sqlite3") as db:
+    with closing(sqlite3.connect(root/"ram"/"sift.sqlite3")) as db:
         seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='docs'").fetchone()[0]
         for table in ("docs", "atlas_books", "atlas_feed"):
             assert not db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()

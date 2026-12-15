@@ -218,7 +218,8 @@ impl Segment {
                     *w+=weight;
                 } else {list.push((i as u32,weight));}
             };
-            for (field,text,weight) in [(0,&d.display,5u32),(1,&d.title,25),(2,&d.url,2)] {
+            for (field,text,weight) in [(0,&d.display,5u32),(1,&d.title,25),(2,&d.url,2)]
+                .into_iter().chain(d.quotes.iter().filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(0,q,5))) {
                 if field==0 && exact_words {continue;}
                 draft_bag(text,|word|{
                     if field!=0 {append(extra.entry(format!(":{field}{word}")).or_default(),weight);}
@@ -873,6 +874,18 @@ impl Tape {
         }
         Ok(Self{fields,cost})
     }
+    fn append_quote(&mut self,text:&str)->Result<()> {
+        let body=&mut self.fields[0];
+        self.cost-=body.capacity();
+        // Two separators prevent a match across disjoint source intervals.
+        body.push('\0');
+        for word in crate::tokenize::stream_words(text)? {
+            body.push_str(&word);
+            body.push('\0');
+        }
+        self.cost+=body.capacity();
+        Ok(())
+    }
     fn frequency(&self,needle:&str)->u32 {
         let mut count=0;
         for (text,weight) in self.fields.iter().zip([5,25,2]) {
@@ -924,7 +937,11 @@ fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str)->R
     } else {
         let Slice::Hot(h,_,_)=seg else {anyhow::bail!("missing passage reader");};
         let d=&h.index.docs[doc as usize];
-        Tape::new(&store::Document{text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()})?
+        let mut tape=Tape::new(&store::Document{text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()})?;
+        for (at,q) in &d.quotes {
+            if *at>=d.display.len() {tape.append_quote(q)?;}
+        }
+        tape
     };
     let frequency=tape.frequency(needle);
     if tape.cost<=limit {
@@ -1689,6 +1706,17 @@ mod tests {
             observed.sort_unstable();
             assert_eq!(observed,expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn disjoint_passages_preserve_adjacency_only_inside_each_interval() -> Result<()> {
+        let mut tape=Tape::new(&store::Document{text:"north shore".into(),..Default::default()})?;
+        tape.append_quote("station radio")?;
+        tape.append_quote("telescope station")?;
+        assert_eq!(tape.frequency("\0station\0radio\0"),5);
+        assert_eq!(tape.frequency("\0shore\0station\0"),0);
+        assert_eq!(tape.frequency("\0radio\0telescope\0"),0);
         Ok(())
     }
 

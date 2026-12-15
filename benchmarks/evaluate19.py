@@ -220,6 +220,7 @@ def audit_rankings(root, engines, questions, count):
     groups = {"ordinary": questions, "strict": questions}
     reference_text = []
     intersections = {}
+    deeper = []
     for name, (binary, flags) in engines.items():
         with serve(binary, root/name, flags) as get:
             if flags:
@@ -236,6 +237,19 @@ def audit_rankings(root, engines, questions, count):
                     reference_text = [(s.lower(), j, tier) for s, j, tier in snippets]
             intersections[name] = [search(get, q.strip('"')).get('candidates')
                                    for q in groups['phrases']]
+            if name == "current":
+                # Keep the scored request at ten. Measure whether any
+                # disagreement is an omission or merely a change of rank.
+                for q in groups["phrases"]:
+                    query = urlencode(dict(q=q, lexical="true", limit=50))
+                    page = get("/api/search?" + query)
+                    require(page.get("cached") is False, "result cache active")
+                    urls = []
+                    for h in page["results"]:
+                        require(source[h["id"]][0] == h["url"], "unrecognized phrase URL")
+                        urls.append(h["url"])
+                    require(len(urls) == len(set(urls)) <= 50, "invalid diagnostic results")
+                    deeper.append(urls)
     audit = {}
     for group, rows in results.items():
         ref = "full" if group in PASSAGES else "prior"
@@ -255,6 +269,12 @@ def audit_rankings(root, engines, questions, count):
             positional = POSITIONAL_PHRASES if group == "phrases" else expected
             require(rows["full"][1]["ordered_sha256"] == positional,
                     "positional sample drift")
+            if group == "phrases":
+                require([urls[:10] for urls in deeper] == observed, "inconsistent phrase prefix")
+                audit[group]["diagnostic_depth_50"] = {
+                    name: sum(len(set(reference) & set(candidate)) for reference, candidate
+                              in zip(rows[name][0], deeper, strict=True))
+                    for name in ("full", "prior")}
             probes = audit[group]["probes"] = []
             for i, query in enumerate(groups[group]):
                 base, got = rows[ref][0][i], observed[i]
@@ -268,6 +288,7 @@ def audit_rankings(root, engines, questions, count):
                     whole_in_snippet=any(re.search(r"(?<!\w)"+re.escape(literal)+r"(?!\w)",s) for s,_ in origins),
                     non_ascii=not literal.isascii(),
                     full_hits=len(rows["full"][0][i]),
+                    prior_in_first_50=(len(set(base)&set(deeper[i])) if group=="phrases" else None),
                     prior_vs_full=len(set(base)&set(rows["full"][0][i])),
                     current_vs_full=len(set(got)&set(rows["full"][0][i])),
                     lengths=[len(t) for t in query.strip('"').split()],
@@ -496,6 +517,9 @@ def comparison(out):
         update = out["updates"][name]
         values = {key: med[key] for key in ("queries_per_second", "p50_us", "p95_us",
                                             "p99_us", "peak_rss_kib", "process_wall_s")}
+        # RSS covers the import process, including RAM staging and encoding
+        # on the combined path. It is separate from the warm reader peak.
+        values["ingest_peak_rss_kib"] = out["ingest"][name]["max_rss_kib"]
         values["initial_publish_s"] = out["builds"][name]["seconds"]
         values.update({key: update[key] for key in ("import_s", "withdraw_s")})
         for stage in ("idle", "edit", "remove"):
@@ -585,12 +609,15 @@ def finish(root, engines, result, save):
             print("\n| Check | Result |\n|---|---|", file=summary)
             for key, passed in result["checks"].items():
                 print("|", key, "|", "Pass" if passed else "Fail", "|", file=summary)
-            print("\nAgreement against 0.18a Balanced. Terms and phrases are required.", file=summary)
+            print("\nTop-ten agreement. Ordered URLs are required.", file=summary)
             print("\n| Set | Shared hits | Identical lists |\n|---|---:|---:|", file=summary)
             for group in ("ordinary", "strict", "terms", "phrases"):
-                row = audit[group].get("prior_vs_current", audit[group]["agreement"])
-                print(f"| {group} | {row['common_hits']} / {row['baseline_hits']} | "
+                row = audit[group]["agreement"]
+                print(f"| {group} ({audit[group]['reference']}) | {row['common_hits']} / {row['baseline_hits']} | "
                       f"{row['identical_lists']} / {row['queries']} |", file=summary)
+            pos = audit["phrases"]["full_vs_current"]
+            print(f"\nAdditional positional phrase comparison {pos['common_hits']} / "
+                  f"{pos['baseline_hits']} hits.", file=summary)
             print("\nWarm reader medians include process RSS and wall time measured over the "
                   "whole command. Build and update costs are single observations.", file=summary)
             print("\n| Metric | Prior | Candidate | Change | Direction |\n|---|---:|---:|---:|---|", file=summary)

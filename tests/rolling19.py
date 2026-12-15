@@ -1,5 +1,6 @@
 """Cross-shard compaction, restart, backup and URL replacement regression."""
 from pathlib import Path
+from contextlib import closing
 import json
 import runpy
 import sqlite3
@@ -64,7 +65,7 @@ def exercise(binary, root):
     assert call("check")["draft_identity"] == ident == call("check", store=spare)["draft_identity"]
     assert [query(q) for q in tests] == [query(q, spare) for q in tests] == before
     assert call("--compact-atlas", "atlas", "refresh")["compacted_buckets"] == 0
-    with sqlite3.connect(live/"sift.sqlite3") as db:
+    with closing(sqlite3.connect(live/"sift.sqlite3")) as db:
         assert db.execute("SELECT COUNT(*) FROM draft_dead").fetchone()[0] == 0
         assert db.execute("SELECT reserved FROM draft_space").fetchone()[0] == 0
     assert call("stats")["documents"] == n-2

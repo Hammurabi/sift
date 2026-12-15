@@ -186,3 +186,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sift-compact-") as directory:
         exercise(Path(sys.argv[1]).resolve(strict=True), Path(directory))
     print("Verified primary snapshots, backups, withdrawals, recrawl and generation swaps.")
+    # Run both fresh-WET entry points under the same cross-platform CI step.
+    for script in ("ram_bootstrap.py", "rolling19.py"):
+        subprocess.run([sys.executable, "-I", Path(__file__).with_name(script),
+                        Path(sys.argv[1]).resolve(strict=True)], check=True)

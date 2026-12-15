@@ -155,7 +155,9 @@ fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> 
         let term=name.strip_prefix('^').unwrap_or(name);
         let phrase=name.starts_with('^');
         if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
-        let depth=if phrase {64} else {36};
+        // Single-word leaders are a poor proxy for the winners of
+        // conjunctions. Also preserve occurrences in lower ranked rows.
+        let depth=if phrase {list.len()} else {list.len().min(1024)};
         let mut top=list.to_vec();
         if list.len()>depth {
             top.select_nth_unstable_by(depth,|&(a,x),&(b,y)|
@@ -177,7 +179,8 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
     for &term in needs {
         // Preserve the case-sensitive phrase evidence as well as a
         // folded spelling when they occur at different positions.
-        for source in [lower.as_str(),text] {
+        let phrase=term.contains(' ');
+        for source in [lower.as_str(),text].into_iter().take(if phrase {2} else {1}) {
             if let Some((at,_))=source.match_indices(term).find(|(i,_)|
                 !text[..*i].chars().next_back().is_some_and(boundary) &&
                 !text[*i+term.len()..].chars().next().is_some_and(boundary)) {
@@ -186,10 +189,19 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
             }
         }
     }
+    // unicode61 removes many accents that the strict literal matcher
+    // must keep. Preserve those original spellings with their byte offsets.
+    let mut lo=None;
+    for (i,c) in text.char_indices().chain(std::iter::once((text.len(),' '))) {
+        if boundary(c) {lo.get_or_insert(i);}
+        else if let Some(start)=lo.take() {
+            if i>prefix.len() && !text[start..i].is_ascii() {spans.push((start,i));}
+        }
+    }
     spans.sort_unstable();
     let mut joined=Vec::<(usize,usize)>::new();
     for (a,b) in spans {
-        if let Some(previous)=joined.last_mut().filter(|x|a<=x.1+12) {
+        if let Some(previous)=joined.last_mut().filter(|x|a<=x.1+2) {
             previous.1=previous.1.max(b);
         } else {joined.push((a,b));}
     }
@@ -257,8 +269,8 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     // Physical placement and the posting permutation solve different
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
-    let pages=doc_frame_at(&docs,&order,if large {16} else {5})?;
-    let (scores,_)=pack_ordered(&docs,&columns,if large {9} else {5},large)?;
+    let pages=doc_frame_at(&docs,&order,if large {18} else {5})?;
+    let (scores,_)=pack_ordered(&docs,&columns,if large {12} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());
@@ -360,7 +372,7 @@ mod tests {
         assert_eq!(quotes.len(),2);
         for (at,q) in &quotes {assert_eq!(q,&body[*at..*at+q.len()]);}
         assert_eq!(quotes[0].1,"Shore Station");
-        assert_eq!(quotes[1].1,"شمال");
+        assert_eq!(quotes[1].1,"شمال محطة");
     }
 
     fn page(id: i64, word: &str) -> store::Document {

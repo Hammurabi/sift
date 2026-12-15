@@ -99,17 +99,19 @@ fn arabic(s: &str) -> bool {
 // The global head is independent of the script reserves. The bilingual
 // reserve follows Atlas Focus. Use the existing square-root apportionment
 // for the other scripts and return any spare seats to the global ranking.
-fn alphabet(mut words: Vec<Word>) -> Vec<Word> {
+fn alphabet(vocab: &[Word]) -> Vec<Word> {
+    // Partition borrowed handles, then copy only the admitted labels.
+    let mut words = vocab.iter().collect::<Vec<_>>();
     if words.len() <= MAX_TERMS {
         // The small-delta absence certificate relies on keeping *all*
         // nonempty tokenizer outputs of at most 128 bytes in this case.
         words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
-        return words;
+        return words.into_iter().cloned().collect();
     }
     let priority = |w: &Word| w.df * if w.text.chars().all(char::is_alphabetic) {4} else {1};
     let order = |a:&Word,b:&Word| priority(b).cmp(&priority(a))
         .then(b.df.cmp(&a.df)).then(a.text.cmp(&b.text));
-    words.select_nth_unstable_by(HEAD,order);
+    words.select_nth_unstable_by(HEAD,|a,b|order(a,b));
     let mut rest = words.split_off(HEAD);
     let mut rtl = rest.iter().filter(|w| arabic(&w.text)).collect::<Vec<_>>();
     rtl.sort_unstable_by(|a,b| b.df.cmp(&a.df)
@@ -131,7 +133,7 @@ fn alphabet(mut words: Vec<Word>) -> Vec<Word> {
     });
     words.extend(rest.into_iter().take(seats));
     words.sort_unstable_by(|a,b| a.text.cmp(&b.text));
-    words
+    words.into_iter().cloned().collect()
 }
 
 fn append(rows: &mut Rows, doc: u32, weight: u32) {
@@ -281,11 +283,13 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
             let tokens=&tape.tokens[at..end];
             let visible=tape.visible[f/3];
             for &k in &tokens[shown[f/3]..] {presence[k as usize]|=2;}
-            // All opening passages can seed literal pairs. Retain the
-            // standalone rows only if an occurrence crosses the cut.
-            for pair in tokens[..tokens.len().min(64)].windows(2) {
-                if info[pair[0] as usize]>=5 && info[pair[1] as usize]>=5 && pairs.len()<450_000 {
-                    pairs.entry([pair[0],pair[1]]).or_default();
+            // A pair exposed in any source passage can also occur in
+            // the discarded suffix of a different document. Keep flags
+            // separate for topic neighborhoods and the wider vocabulary.
+            for pair in tokens[..visible].windows(2) {
+                if info[pair[0] as usize]>=5 && info[pair[1] as usize]>=5 && pairs.len()<850_000 {
+                    let flag=if head[pair[0] as usize]!=0 && head[pair[1] as usize]!=0 {4} else {0};
+                    *pairs.entry([pair[0],pair[1]]).or_default()|=flag;
                 }
             }
             windows(tokens,visible,&chosen[f/3],|slice|{
@@ -307,13 +311,13 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
                         }
                         fragments.insert(word,parts);
                     }
-                    if info[k]>=5 && info[last]>=5 && pairs.len()<450_000 {
-                        pairs.entry([last as u32,word]).or_default();
+                    if info[k]>=5 && info[last]>=5 && pairs.len()<1_000_000 {
+                        *pairs.entry([last as u32,word]).or_default()|=2;
                         if let Some((prefixes,_))=fragments.get(&word) {
-                            for &v in prefixes {pairs.entry([last as u32,v]).or_default();}
+                            for &v in prefixes {*pairs.entry([last as u32,v]).or_default()|=2;}
                         }
                         if let Some((_,suffixes))=fragments.get(&(last as u32)) {
-                            for &v in suffixes {pairs.entry([v,word]).or_default();}
+                            for &v in suffixes {*pairs.entry([v,word]).or_default()|=2;}
                         }
                     }
                     last=k;
@@ -341,7 +345,8 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
             if info[last as usize]>=4 && info[word as usize]>=4 {
                 let pair=[last,word];
                 if let Some(hidden)=pairs.get_mut(&pair) {
-                    if at+i>=exposed {*hidden=1;}
+                    if at+i>=exposed {*hidden|=1;}
+                    if f%3==0 && i>=tape.visible[f/3] {*hidden|=8;}
                     append(support.entry(pair).or_default(),doc,w);
                 }
             }
@@ -352,7 +357,8 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
     let mut out=Columns::new();
     for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
     for (pair,rows) in support {
-        if pairs[&pair]!=0 {
+        let flag=pairs[&pair];
+        if flag&1!=0 && (flag&2!=0 || flag&8!=0 || (flag&4!=0 && rows.len()>1)) {
             let [a,b]=pair;
             out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
         }
@@ -364,20 +370,19 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
 // UTF-8 bytes per character. The evidence selector adds disjoint ranges.
 pub(crate) fn display_limit(text:&str,topical:bool)->usize {
     let sample=&text.as_bytes()[..text.len().min(384)];
-    if sample.iter().filter(|c|!c.is_ascii()).count()*3>sample.len() {return text.len();}
-    if topical {704} else {288}
+    if sample.iter().filter(|c|!c.is_ascii()).count()*6>sample.len() {return text.len();}
+    if topical {256} else {144}
 }
 
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
-    let all=if tape.tokens.len()>65_535 {Some(words.clone())} else {None};
-    let words=if tape.tokens.len()<=65_535 {
+    let (words,all)=if tape.tokens.len()<=65_535 {
         let mut words=words;
         words.sort_unstable_by(|a,b|a.text.cmp(&b.text));
-        words
-    } else {alphabet(words)};
+        (words,None)
+    } else {(alphabet(&words),Some(words))};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
     let chosen=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
     let mut shown=Vec::new();
@@ -392,7 +397,7 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
         shown.push(covered);
     }
     let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen,&shown)).unwrap_or_default();
-    let salient=chosen.iter().map(|a|!a.is_empty()).collect();
+    let salient=chosen.iter().map(|a|!a.is_empty()).collect::<Vec<_>>();
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
     for code in &mut tape.tokens { *code=map[*code as usize]; }
@@ -426,6 +431,11 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
     // ordinary columns above already include their exact scoring weights.
     for (w,rows) in words.into_iter().zip(lists) {
         ensure!(rows.len()==w.df as usize,"invalid Atlas word support");
+        // Very short Latin tokens and pure counters can be reconstructed
+        // from the retained display as partial matches. They still occupy
+        // positions in the phrase tape, including in three-word literals.
+        if !salient.is_empty() && w.text.is_ascii() &&
+            (w.text.len()<3 || w.text.bytes().all(|c|c.is_ascii_digit())) {continue;}
         out.insert(w.text,rows);
     }
     Ok((tape.lengths,out,salient))
@@ -468,7 +478,7 @@ mod tests {
             text: format!("term{code}"), df: 12, code,
         }).collect::<Vec<_>>();
         words.push(Word {text: "مدار".into(), df: 1, code: MAX_TERMS as u32 + 1});
-        let retained = alphabet(words);
+        let retained = alphabet(&words);
         assert_eq!(retained.len(), MAX_TERMS);
         assert!(retained.iter().any(|w| w.text == "مدار"));
     }

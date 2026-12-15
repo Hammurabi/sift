@@ -19,8 +19,10 @@ bench = runpy.run_path(str(Path(__file__).with_name("scale18.py")))
 require, profile, runtime = (bench[k] for k in ("require", "profile", "RUNTIME"))
 
 
-def measure(binary, root, rounds, project=False):
-    base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", "128"]
+def measure(binary, root, rounds, project=False, rolling=False):
+    project = project or rolling
+    ram = 512 if rolling else 128
+    base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", str(ram)]
     if project:
         base.append("--experimental-projection")
     # Keep the longer text in the opt-in test so successive builds exercise
@@ -33,9 +35,25 @@ def measure(binary, root, rounds, project=False):
     per_round = 64
     report = dict(revision=os.getenv("GITHUB_SHA"), binary_sha256=sha256(binary.read_bytes()).hexdigest(),
                   start_docs=initial, replacements_per_round=per_round, rounds=rounds,
-                  readers=2, ram_mib=128, interval_s=1, publications=[])
+                  readers=2, ram_mib=ram, rolling=rolling, interval_s=1, publications=[])
 
     def put(ids, generation):
+        if rolling and generation == 0:
+            initial_wet = bytearray()
+            for i in ids:
+                marker = "edition0" if i == 0 else "example"
+                text = (f"Report {i}\n{marker} field{i % 17} stellar orbit visible item{i} issue0"
+                        + tail).encode()
+                header = ("WARC/1.0\r\nWARC-Type: conversion\r\n"
+                          f"WARC-Target-URI: https://d{i % 128}.test/{i}\r\n"
+                          "WARC-Date: 2023-01-01T10:20:30Z\r\n"
+                          f"Content-Length: {len(text)}\r\n\r\n")
+                initial_wet.extend(header.encode() + text + b"\r\n\r\n")
+            row = json.loads(subprocess.check_output([*base, "--staged", "--ram-bootstrap",
+                "import", "-", "--format", "wet"], input=bytes(initial_wet),
+                env=runtime["ENV"], timeout=180))
+            require(row["indexed"] == initial and row["bootstrap"]["report"]["files"] > 1, row)
+            return
         records = []
         for i in ids:
             marker = f"edition{generation}" if i == 0 else "example"
@@ -85,8 +103,11 @@ def measure(binary, root, rounds, project=False):
         if project:
             published = runtime["call"](base, "check")
             report["sealed_initial"] = published["draft_documents"]
-            require(published["integrity"] == "ok" and published["draft_files"] == 1
-                    and report["sealed_initial"] == initial, "expected one complete Atlas snapshot")
+            layout_ok = (published.get("rolling") and published["draft_files"] > 1
+                         if rolling else published["draft_files"] == 1)
+            require(published["integrity"] == "ok" and layout_ok
+                    and report["sealed_initial"] == initial, "wrong initial snapshot layout")
+            report["initial_files"] = published["draft_files"]
             db = sqlite3.connect((root/"db"/"sift.sqlite3").as_uri()+"?mode=ro", uri=True)
             try:
                 require(db.execute("SELECT COUNT(*) FROM docs").fetchone()[0] == 0,
@@ -136,10 +157,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rounds", type=int, default=30)
     parser.add_argument("--experimental-projection", action="store_true")
+    parser.add_argument("--rolling", action="store_true",
+                        help="start from a sharded WET bootstrap with a 512 MiB reader target")
     parser.add_argument("--output", type=Path, required=True)
     opt = parser.parse_args()
     require(opt.rounds > 0, "positive round count required")
     with tempfile.TemporaryDirectory() as name:
-        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds, opt.experimental_projection)
+        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds, opt.experimental_projection, opt.rolling)
     opt.output.write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    print("SOAK19" if opt.experimental_projection else "SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])
+    print("SOAK19" if opt.experimental_projection or opt.rolling else "SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])
