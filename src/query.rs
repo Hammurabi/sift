@@ -17,6 +17,8 @@ mod bounds;
 mod categories;
 #[path = "evidence.rs"]
 mod evidence;
+#[path = "fusion.rs"]
+mod fusion;
 pub use bounds::{bound_stats, reset_bound_stats};
 
 const MAX_OFFSET: usize = 1000;
@@ -72,6 +74,7 @@ struct Plan {
     structured: bool,
     recent: bool,
     has_exclusions: bool,
+    fusion: Option<fusion::Blend>,
 }
 
 impl Plan {
@@ -626,13 +629,7 @@ fn candidates(
         }
     }
     let now = store::now();
-    let rrf = |rank: usize| {
-        if rank == 0 {
-            0.0
-        } else {
-            61.0 / (60.0 + rank as f64)
-        }
-    };
+    let blend = plan.fusion.unwrap_or_default();
     for item in &mut results {
         // Explicit preference only. This widens the default [1,1.2] score
         // interval, so both lexical pruning stages above are disabled.
@@ -644,7 +641,7 @@ fn candidates(
         item.score = if browse {
             1.0 / item.lexical_rank as f64
         } else if semantic_hits > 0 {
-            (rrf(item.lexical_rank) + rrf(item.vector_rank)) * boost
+            blend.score(item.lexical_rank, item.vector_rank) * boost
         } else {
             item.bm25 * boost
         };
@@ -871,6 +868,11 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
             None
         };
     let v = options.vector.as_deref().or(embedded.as_deref());
+    // Only change how the two existing, filtered candidate sets are ranked.
+    // Load any process-local coefficients before acquiring the snapshot.
+    if v.is_some() && plan.expression.is_some() {
+        plan.fusion = fusion::select(&plan)?;
+    }
     let rerank = !options.lexical
         && options.offset < RERANK
         && !prompt.is_empty()
@@ -957,7 +959,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
             visible.push(hit);
         }
     }
-    Ok(json!({
+    let mut response = json!({
         "query": options.q, "results": visible, "limit": limit, "offset": options.offset,
         "has_more": more && options.offset + limit <= MAX_OFFSET,
         "window_limited": more && options.offset + limit > MAX_OFFSET,
@@ -965,7 +967,11 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "semantic": semantic,
         "reranked": reranked, "explore": options.explore, "warnings": warnings,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
-    }))
+    });
+    if semantic {
+        if let Some(blend) = plan.fusion { response["fusion"] = json!(blend); }
+    }
+    Ok(response)
 }
 
 /// Prefix range over the index vocabulary. Only the final word is completed.

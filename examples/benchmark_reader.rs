@@ -7,10 +7,13 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 fn ingest(store: &mut Store, path: &Path, variant: &str) -> Result<()> {
-    let sparse = matches!(variant, "discovery" | "balanced");
+    let sparse = matches!(variant, "discovery" | "balanced" | "impact" | "exact");
     sift::tokens::configure(variant == "tokens" || sparse);
     if variant == "discovery" { sift::store::density::configure(640, 3)?; }
     if variant == "balanced" { sift::store::density::configure_balanced(896, 3)?; }
+    if matches!(variant, "impact" | "exact") {
+        sift::store::density::configure_impact(800, 3)?;
+    }
     let tier = if sparse { "auto" } else { "full" };
     let direct = variant == "direct";
     let rows = if direct { 4096 } else { 512 };

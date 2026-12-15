@@ -289,7 +289,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 8, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 9, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -309,7 +309,7 @@ impl Store {
                 "--compact-urls requires a new directory or a compact URL store");
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
-        if version < 8 { tx.execute_batch("PRAGMA user_version=8;")?; }
+        if version < 9 { tx.execute_batch("PRAGMA user_version=9;")?; }
         tx.execute_batch(SCHEMA)?;
         // Legacy stores keep their full unique index without a table rewrite.
         if fresh { tx.execute_batch(include_str!("digests.sql"))?; }
@@ -386,7 +386,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1..=8),
+                && matches!(pragma(&db, "user_version")?, 1..=9),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -415,6 +415,7 @@ impl Store {
             "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
+            "vector_index":crate::vector::status(&self.db)?,
             "vectors":vectors, "budget_bytes":self.budget,
             "database_limit_bytes":self.budget*70/100,
             "database_used_bytes":live, "blocked":blocked,
@@ -599,6 +600,7 @@ impl Store {
             }
             display.finish(&tx)?;
             if source == Source::Direct { finish_direct(&tx)?; }
+            crate::vector::maintain(&tx)?;
             tx.commit()?;
             crate::wear::account_input(input);
             // Failed batches and duplicate captures never train the model.
@@ -674,6 +676,7 @@ impl Store {
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
         density::check(&tx)?;
+        crate::vector::check(&tx)?;
         crate::ranking::check(&tx)?;
         ensure!(!tx.prepare(&urls::expand(&tx,
             "SELECT 1 FROM docs d JOIN blocked b ON d.url=b.url LIMIT 1")?)?.exists([])?,
@@ -696,7 +699,9 @@ impl Store {
 
     pub fn pack(&self) -> Result<Value> {
         ensure!(!self.pressured()?, "checkpoint or free space before packing");
-        crate::packed::pack_checked(&self.db,|| self.pressured())
+        let result = crate::packed::pack_checked(&self.db,|| self.pressured())?;
+        crate::vector::seal(&self.db)?;
+        Ok(result)
     }
 
     pub fn frequent_terms(&self) -> Result<Vec<String>> {
@@ -786,7 +791,9 @@ fn signature(d: &Document, policy: Option<density::Policy>) -> [u8; 16] {
     h.update(&d.quality.to_bits().to_le_bytes());
     if matches!(d.tier.as_str(), "" | "auto") {
         if let Some(p) = policy {
-            if p.balanced {
+            if p.impact {
+                density::impact_signature(&mut h);
+            } else if p.balanced {
                 h.update(b"balanced-v1");
             } else {
                 h.update(b"discovery-v1");
@@ -1041,7 +1048,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     };
     let (tier, kept, stored_title, packed) = selected;
     let (body_terms, url_terms) = match sparse.as_deref() {
-        Some(terms) if policy.is_some_and(|p| p.balanced) => (terms, d.url.as_str()),
+        Some(terms) if policy.is_some_and(|p| p.balanced || p.impact) => (terms, d.url.as_str()),
         Some(terms) => (terms, host),
         None => (d.text.as_str(), d.url.as_str()),
     };

@@ -42,7 +42,7 @@ def exercise(path, binary, old):
     if old:
         call("init", exe=old, reject=True)
     with closing(sqlite3.connect(path/"sift.sqlite3")) as db:
-        assert db.execute("pragma user_version").fetchone()[0] == 8
+        assert db.execute("pragma user_version").fetchone()[0] == 9
         sql = "SELECT id FROM docs WHERE substr(digest,1,8)=substr(?1,1,8) AND digest=?1"
         plan = db.execute("EXPLAIN QUERY PLAN "+sql, (bytes(32),)).fetchone()[-1]
         assert "SEARCH" in plan and "INDEX" in plan, plan
