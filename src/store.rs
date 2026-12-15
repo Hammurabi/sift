@@ -401,6 +401,10 @@ impl Store {
         let applied = tx.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_,i64>(0))? as u64;
         ensure!(applied == pages, "SQLite only accepted {applied} of {pages} requested pages");
         if saved != Some(size) {
+            if swap && saved.is_some() {
+                ensure!(crate::draft19::reserved(&tx)?==0 && file_bytes(&dir)?<=size/2,
+                    "draft workspace in use or too large to resize");
+            }
             ensure!(crate::atlas_feed::published_bytes(&tx)? <= if swap {size/2} else {size/5},
                     "existing Atlas publications exceed requested slot budget");
             tx.execute(
@@ -521,6 +525,10 @@ impl Store {
     /// Physical pressure includes WAL held open by readers. The admission
     /// threshold inside the main file is deliberately a separate decision.
     pub fn pressured(&self) -> Result<bool> {
+        if crate::draft19::enabled(&self.db)? {
+            return Ok(file_bytes(&self.dir)?.saturating_add(crate::draft19::reserved(&self.db)?) >=
+                crate::draft19::workspace(self.budget/2));
+        }
         Ok(occupied(&self.db, &self.dir)? > self.budget * 9 / 10)
     }
 
@@ -529,7 +537,7 @@ impl Store {
     /// Returns physical bytes reclaimed, capped by the platform's usize.
     pub fn relieve_pressure(&mut self) -> Result<usize> {
         let before = occupied(&self.db, &self.dir)?;
-        if before > self.budget * 9 / 10 {
+        if self.pressured()? {
             self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
             if self.pressured()? {
                 return Ok(0);
@@ -634,18 +642,25 @@ impl Store {
                     crate::vector::embed_document(&d.title, &d.text)?;
             }
         }
-        let pool = if crate::draft19::enabled(&self.db)? { self.budget/2 } else {self.budget * 70 / 100};
+        let swap=crate::draft19::enabled(&self.db)?;
         let result = (|| -> Result<Vec<Outcome>> {
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             // A lengthy embedding request may have overlapped another writer.
             // Recheck under SQLite's writer lock before changing any pages.
-            if continuous {
-                let current: i64 = tx.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
-                ensure!(current == self.budget as i64, "storage budget changed; reopen store");
-                ensure!(occupied(&tx, &self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
-            }
+            let current: i64 = tx.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
+            ensure!(current == self.budget as i64, "storage budget changed; reopen store");
+            let pool=if swap {
+                let room=crate::draft19::workspace(self.budget/2).saturating_sub(crate::draft19::reserved(&tx)?);
+                ensure!(file_bytes(&self.dir)?<room,"draft space reserved for publication");
+                room
+            } else {
+                if continuous {
+                    ensure!(occupied(&tx, &self.dir)? <= self.budget * 9 / 10, "storage pressure before commit");
+                }
+                self.budget*70/100
+            };
             let mut output = Vec::with_capacity(n);
             let mut input = 0u64;
             let mut samples = Vec::new();
@@ -683,6 +698,9 @@ impl Store {
             display.finish(&tx)?;
             if source == Source::Direct && !unified { finish_direct(&tx)?; }
             crate::vector::maintain(&tx)?;
+            if swap {
+                ensure!(file_bytes(&self.dir)?.max(used(&tx)?)<=pool,"batch would consume the draft reserve");
+            }
             tx.commit()?;
             crate::wear::account_input(input);
             // Failed batches and duplicate captures never train the model.

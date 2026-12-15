@@ -94,7 +94,9 @@ def exercise(binary, root):
     with closing(sqlite3.connect(standard / "sift.sqlite3")) as db:
         assert db.execute("SELECT version FROM atlas_feed_meta").fetchone() == (2,)
         assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='atlas_sealed'").fetchone()
-    call("--balanced", "--experimental-projection", "init")
+    call("--balanced", "--snapshot-swap", "--max-storage", "3TB", "init")
+    slots = call("stats")["atlas"]
+    assert slots["active_slot_bytes"] == slots["draft_slot_bytes"] == 1_500_000_000_000
     assert put(report(i) for i in range(COUNT))["indexed"] == COUNT
     staged = sha256()
     with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
@@ -149,6 +151,9 @@ def exercise(binary, root):
     assert merged["compacted_buckets"] > 0 and merged["files"] == 1, merged
     assert not files(live).keys() & active.keys()
     assert verified(live, COUNT - 1) == identity
+    with closing(sqlite3.connect(live / "sift.sqlite3")) as db:
+        assert not db.execute("SELECT id FROM draft_dead LIMIT 1").fetchone()
+        assert db.execute("SELECT reserved FROM draft_space").fetchone() == (0,)
     for query, ranking in before.items():
         assert hits(query) == hits(query, delta) == ranking, query
     assert verified(delta, COUNT - 1) == identity

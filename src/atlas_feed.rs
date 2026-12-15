@@ -237,8 +237,8 @@ pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> 
              'atlas_feed_insert','atlas_feed_update','atlas_feed_delete')",
         [], |r| r.get(0))?;
     if count > 0 {
-        ensure!(!projection || crate::draft19::enabled(db)? || crate::seal19::enabled(db)?,
-              "experimental projection requires a separate new Balanced directory");
+        ensure!(!projection || crate::draft19::enabled(db)?,
+              "--snapshot-swap requires a separate new Balanced directory");
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
         )?.exists([if crate::draft19::enabled(db)? {4} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");

@@ -168,21 +168,30 @@ impl Segment {
     // a duplicate on-disk index and build these columns once on activation.
     pub(crate) fn open_draft(path:&Path, ids:Vec<i64>) -> Result<Self> {
         let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
-        let exact_words=atlas.columns.contains_key(":@complete");
-        let mixed=atlas.columns.contains_key(":@partial");
-        let uncertain=atlas.columns.keys().filter_map(|k|
-            k.strip_prefix(":@uncertain:").map(str::to_owned)).collect::<BTreeSet<_>>();
+        let (exact_words,mixed,mut uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
+        // The retained evidence is itself searchable. Reconstruct the
+        // missing positive columns only, and never infer an exclusion or
+        // overwrite a full weighted count from a clipped passage.
+        let mut extra=Columns::new();
         for (i,d) in atlas.docs.iter().enumerate() {
-            for (field,text,weight) in [(1,&d.title,25u32),(2,&d.url,2)] {
+            let append=|list:&mut Rows,weight:u32| {
+                if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
+                    *w+=weight;
+                } else {list.push((i as u32,weight));}
+            };
+            for (field,text,weight) in [(0,&d.display,5u32),(1,&d.title,25),(2,&d.url,2)] {
+                if field==0 && exact_words {continue;}
                 for word in crate::tokenize::stream_words(text)? {
-                    let list=atlas.columns.entry(format!(":{field}{word}")).or_default();
-                    if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
-                        *w+=weight;
-                    } else {list.push((i as u32,weight));}
+                    if field!=0 {append(atlas.columns.entry(format!(":{field}{word}")).or_default(),weight);}
+                    if !exact_words && !word.is_empty() && word.len()<=128 && !atlas.columns.contains_key(&word) {
+                        append(extra.entry(word).or_default(),weight);
+                    }
                 }
             }
         }
+        uncertain.extend(extra.keys().cloned());
+        atlas.columns.append(&mut extra);
         let mut segment=Self::new(atlas,ids)?;
         segment.draft=true;
         segment.exact_words=exact_words;
@@ -825,7 +834,7 @@ struct Tapes {
 thread_local! {
     static TAPES:std::cell::RefCell<Tapes> = std::cell::RefCell::new(Tapes::default());
 }
-fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u32> {
+fn phrase_frequency(db:Option<&Connection>,seg:Slice<'_>,doc:u32,needle:&str)->Result<u32> {
     let source=match seg {
         Slice::Hot(s,_,_)=>s.source_id,
         Slice::Cold(r)=>r.source_id,
@@ -837,7 +846,8 @@ fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u3
             .find(|(k,_)|*k==key).map(|(_,t)|t.frequency(needle))) {return Ok(count);}
     }
     let id=seg.id(doc);
-    let tape=if crate::atlas_feed::unified(db)? {
+    let tape=if let Some(db)=db {
+        if crate::atlas_feed::unified(db)? {
         let sql=crate::store::urls::expand(db,"SELECT d.body,d.url FROM docs d WHERE d.id=?")?;
         let (tag,url):(Vec<u8>,String)=db.prepare_cached(&sql)?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
         if tag==[crate::leaf19::TAG] {
@@ -849,6 +859,11 @@ fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u3
         }
     } else {
         Tape::new(&crate::atlas_source::load(db,id)?)?
+        }
+    } else {
+        let Slice::Hot(h,_,_)=seg else {anyhow::bail!("missing passage reader");};
+        let d=&h.index.docs[doc as usize];
+        Tape::new(&store::Document{text:d.display.clone(),title:d.title.clone(),url:d.url.clone(),..Default::default()})?
     };
     let frequency=tape.frequency(needle);
     if tape.cost<=limit {
@@ -867,7 +882,7 @@ fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u3
 // Short phrases have a finite dictionary budget. A missing phrase can
 // only occur where all its unigrams meet. Verify just those documents,
 // preserving overlapping matches and the compiler's field boundaries.
-fn recover_phrase(db:&Connection,seg:Slice<'_>,terms:&[String],budget:&mut usize)
+fn recover_phrase(db:Option<&Connection>,seg:Slice<'_>,terms:&[String],budget:&mut usize)
     ->Result<(Rows,bool)> {
     let mut rows=Vec::new();
     let disk=match seg {
@@ -971,13 +986,18 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 if projected_negatives { return Ok(None); }
                 if key.starts_with('^') {
                     if checks==0 && partial {continue;}
-                    let (rows,incomplete)=recover_phrase(db,seg,&atoms[j].terms,&mut checks)?;
+                    let (rows,incomplete)=recover_phrase(Some(db),seg,&atoms[j].terms,&mut checks)?;
                     partial|=incomplete;
                     df[j]+=rows.len() as u64;
                     if !rows.is_empty() {recovered.insert((i,j),rows);}
                 }
             } else if let Slice::Hot(s,_,_)=seg {
                 partial|=!s.certifies_absent(key);
+                if draft && key.starts_with('^') && !negative[j] && checks>0 {
+                    let (rows,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks)?;
+                    df[j]+=rows.len() as u64;
+                    if !rows.is_empty() {recovered.insert((i,j),rows);}
+                }
             }
         }
         if let Some(columns)=selected {
@@ -1458,6 +1478,44 @@ mod tests {
         assert_eq!(read(s,2,1)?,3);
         assert_eq!(read(s,1,1)?,1);
         assert_eq!(read(s,1,0)?,4);
+        Ok(())
+    }
+
+    #[test]
+    fn merged_phrase_certainty_is_local_to_each_key() -> Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let mut parts=Vec::new();
+        for (start,tail) in [(41,"white sand"),(51,"sand white")] {
+            let ids=vec![start,start+1];
+            let texts=[format!("station blue sky {tail}"),format!("station sky blue sand white {start}")];
+            let docs=ids.iter().zip(texts).map(|(id,text)|store::Document {
+                url:format!("https://example.test/items/{id}"),lang:"en".into(),
+                text, quality:0.5,timestamp:123,..store::Document::default()
+            }).collect::<Vec<_>>();
+            let digests=docs.iter().map(|d| {
+                let mut h=blake3::Hasher::new();
+                for word in d.text.split_whitespace() {h.update(word.as_bytes());h.update(&[0]);}
+                *h.finalize().as_bytes()
+            }).collect::<Vec<_>>();
+            let path=tmp.path().join(format!("part-{start}"));
+            std::fs::write(&path,crate::atlas16::encode_draft(&docs,&digests,&[(0.0,0.0);2])?)?;
+            parts.push((path,ids));
+        }
+        let (ids,data)=crate::atlas16::merge_drafts(&parts,&BTreeSet::new())?;
+        let path=tmp.path().join("merged");
+        std::fs::write(&path,data)?;
+        let segments=[Arc::new(Segment::open_draft(&path,ids)?)];
+        let search=|s:&str|search_draft(&segments,&[Vec::new()],4,segments[0].tokens,
+            &Search{q:s.into(),lexical:true,..Search::default()});
+        let covered=search(r#"station -"blue sky""#)?;
+        assert_eq!(covered["partial"],false);
+        assert_eq!(covered["candidates"],2);
+        let uncertain=search(r#"station -"white sand""#)?;
+        assert_eq!(uncertain["partial"],true);
+        assert_eq!(uncertain["candidates"],0);
+        let known=search(r#""white sand""#)?;
+        assert_eq!(known["partial"],true);
+        assert_eq!(known["results"][0]["id"],41);
         Ok(())
     }
 

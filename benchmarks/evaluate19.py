@@ -429,6 +429,7 @@ def finish(root, engines, result, save):
         audit["strict"]["prior_vs_current"]["identical_lists"] == len(PROBES))
     result["merge_eligible"] = all(result["checks"].values())
     print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
+    save()
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             print("## SIFT 0.19a release checks", file=summary)
@@ -441,7 +442,7 @@ def finish(root, engines, result, save):
             print("\nAdditional diagnostics against 0.18a Balanced", file=summary)
             print("\n| Set | Shared hits | Identical lists |\n|---|---:|---:|", file=summary)
             for group in ("ordinary", "strict", "terms", "phrases"):
-                row = audit[group]["prior_vs_current"]
+                row = audit[group].get("prior_vs_current", audit[group]["agreement"])
                 print(f"| {group} | {row['common_hits']} / {row['baseline_hits']} | "
                       f"{row['identical_lists']} / {row['queries']} |", file=summary)
             print("\nDirectory bytes include all collection files. Temporary staging peaks are "
@@ -467,7 +468,7 @@ def main():
     current = args.candidate.resolve(strict=True)
     previous = args.previous.resolve(strict=True)
     engines = {"full": (previous, ()), "prior": (previous, ("--balanced",)),
-               "current": (current, ("--balanced", "--experimental-projection"))}
+               "current": (current, ("--balanced", "--snapshot-swap"))}
     versions = {k: sha256(binary.read_bytes()).hexdigest() for k, (binary, _) in engines.items()}
     if not args.fixture_only:
         require(versions["prior"] != versions["current"], "identical comparison binaries")

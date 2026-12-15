@@ -3,11 +3,81 @@
 //! bytes provide both literal proofs and a predictor for frequency columns.
 //! Stable document IDs belong to the enclosing generation, not this file.
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 const LIMIT: usize = 32_768;
 const COMPLETE: &str = ":@complete";
 const PARTIAL: &str = ":@partial";
 const UNCERTAIN: &str = ":@uncertain:";
+const MASK: &str = ":@mask:";
+// 360 raw bytes become 480 ASCII bytes, leaving space for the chunk
+// number and namespace inside the Atlas 512-byte dictionary key limit.
+const MASK_BYTES: usize = 360;
+
+// Missing postings in one projected input must not turn into evidence
+// for a NOT expression after compaction. Number the union's ordinary and
+// phrase keys in BTreeMap order, independent of the wire permutation.
+// Each bit records one key with incomplete coverage. Older draft readers
+// understand PARTIAL and conservatively skip an unfamiliar bitmap.
+pub(super) fn coverage(columns:&Columns) -> Result<(bool,bool,BTreeSet<String>)> {
+    let complete = columns.contains_key(COMPLETE);
+    let partial = columns.contains_key(PARTIAL);
+    let mut unknown = columns.keys().filter_map(|s|s.strip_prefix(UNCERTAIN))
+        .map(str::to_owned).collect::<BTreeSet<_>>();
+    let mut bits = Vec::new();
+    for (i,key) in columns.keys().filter_map(|s|s.strip_prefix(MASK)).enumerate() {
+        let (part,data) = key.split_once(':').context("invalid Atlas coverage marker")?;
+        ensure!(partial && part==format!("{i:04x}") && bits.len()==i*MASK_BYTES
+            && bits.len()<MAX_KEYS.div_ceil(8), "missing Atlas coverage chunk");
+        let block = STANDARD.decode(data)?;
+        ensure!((1..=MASK_BYTES).contains(&block.len()),"invalid Atlas coverage block");
+        bits.extend(block);
+    }
+    if bits.is_empty() {return Ok((complete,partial,unknown));}
+    let mut n = 0usize;
+    for key in columns.keys().filter(|s|!s.starts_with(':')) {
+        let byte = *bits.get(n/8).context("truncated Atlas coverage")?;
+        if byte & (1 << (n%8)) != 0 {unknown.insert(key.clone());}
+        n += 1;
+    }
+    ensure!(bits.len()==n.div_ceil(8) && (n%8==0 || bits[n/8]>>(n%8)==0),
+        "invalid Atlas coverage extent");
+    Ok((complete,false,unknown))
+}
+
+fn mark_coverage(columns:&mut Columns, words:Option<&BTreeSet<String>>,
+                 phrases:Option<&BTreeSet<String>>) {
+    let mut sparse = Vec::new();
+    let mut bits = vec![0u8;columns.len().div_ceil(8)];
+    for (i,key) in columns.keys().enumerate() {
+        let common = if key.starts_with('^') {phrases} else {words};
+        if common.is_some_and(|known| !known.contains(key)) {
+            bits[i/8] |= 1 << (i%8);
+            if sparse.len()<=8 {sparse.push(format!("{UNCERTAIN}{key}"));}
+        }
+    }
+    if sparse.len()<=8 {
+        for flag in sparse {columns.insert(flag,vec![(0,1)]);}
+    } else {
+        columns.insert(PARTIAL.to_owned(),vec![(0,1)]);
+        for (i,chunk) in bits.chunks(MASK_BYTES).enumerate() {
+            columns.insert(format!("{MASK}{i:04x}:{}",STANDARD.encode(chunk)),vec![(0,1)]);
+        }
+    }
+}
+
+fn intersect(common:&mut Option<BTreeSet<String>>, columns:&Columns,
+             unknown:&BTreeSet<String>, phrases:bool) {
+    if phrases && unknown.contains("^") {
+        // Legacy mixed frames carried a single wildcard for all phrases.
+        *common = Some(BTreeSet::new());
+    } else if let Some(keys) = common {
+        keys.retain(|k| columns.contains_key(k) && !unknown.contains(k));
+    } else {
+        *common = Some(columns.keys().filter(|s| !s.starts_with(':')
+            && s.starts_with('^')==phrases && !unknown.contains(*s)).cloned().collect());
+    }
+}
 
 // Match the automatic source tier used by compile15::Tape. Replaying a
 // full capture from a draft should not upgrade its original evidence tier.
@@ -136,36 +206,29 @@ pub(crate) fn merge_drafts(
     let mut docs = (0..ids.len()).map(|_|Doc::default()).collect::<Vec<_>>();
     let mut columns = Columns::new();
     let mut complete = true;
-    let mut contributors = 0usize;
-    let mut uncertain_phrases = false;
-    let mut mixed = false;
-    let mut common: Option<BTreeSet<String>> = None;
+    let mut words = None;
+    let mut phrases = None;
     let mut bytes = 0usize;
     let mut postings = 0usize;
     for (path,map) in parts {
         let translate = map.iter().map(|id| ids.binary_search(id).ok()).collect::<Vec<_>>();
         if translate.iter().all(Option::is_none) { continue; }
-        let mut input = Atlas::load(&read_file(path,MAX_FILE)?)?;
+        let input = Atlas::load(&read_file(path,MAX_FILE)?)?;
         ensure!(input.profile==Profile::Balanced && input.docs.len()==map.len(),
                 "unexpected draft merge source");
-        contributors += 1;
-        let all_words = input.columns.remove(COMPLETE).is_some();
-        complete &= all_words;
-        mixed |= input.columns.remove(PARTIAL).is_some();
-        uncertain_phrases |= input.columns.contains_key(":@uncertain:^");
+        let (all_words,mixed,unknown) = coverage(&input.columns)?;
+        complete &= all_words && !mixed;
         // A word introduced by a small, exact delta cannot certify absence
         // on a larger projected base. Only words covered by every incomplete
         // input retain this property through the change of coordinates.
-        if !all_words && !mixed {
-            let unknown = input.columns.keys().filter_map(|s|s.strip_prefix(UNCERTAIN))
-                .collect::<BTreeSet<_>>();
-            if let Some(keys) = &mut common {
-                keys.retain(|k| input.columns.contains_key(k) && !unknown.contains(k.as_str()));
-            } else {
-                common = Some(input.columns.keys()
-                    .filter(|s| !s.starts_with([':', '^']) && !unknown.contains(s.as_str()))
-                    .cloned().collect());
-            }
+        if mixed {
+            // A legacy blanket marker did not retain any finer proof.
+            words = Some(BTreeSet::new());
+            phrases = Some(BTreeSet::new());
+        } else {
+            if !all_words {intersect(&mut words,&input.columns,&unknown,false);}
+            // Complete word coverage alone never proves phrase absence.
+            intersect(&mut phrases,&input.columns,&unknown,true);
         }
         for (i,d) in input.docs.into_iter().enumerate() {
             if let Some(dst) = translate[i] {
@@ -190,19 +253,7 @@ pub(crate) fn merge_drafts(
         ensure!(columns.len()<=MAX_KEYS, "split large draft vocabulary");
     }
     for list in columns.values_mut() { list.sort_unstable_by_key(|r| r.0); }
-    if let Some(keys) = common {
-        let unknown = columns.keys().filter(|s| !s.starts_with('^') && !keys.contains(*s))
-            .take(1025).map(|key| format!("{UNCERTAIN}{key}")).collect::<Vec<_>>();
-        mixed |= unknown.len() > 1024;
-        if !mixed {
-            for flag in unknown {columns.insert(flag,vec![(0,1)]);}
-        }
-    }
-    if mixed {
-        columns.insert(PARTIAL.to_owned(),vec![(0,1)]);
-    } else if contributors > 1 || uncertain_phrases {
-        columns.insert(":@uncertain:^".to_owned(),vec![(0,1)]);
-    }
+    mark_coverage(&mut columns,words.as_ref(),phrases.as_ref());
     Ok((ids,encode(docs,columns,complete)?))
 }
 
@@ -277,12 +328,63 @@ mod tests {
         fs::write(&parts[0].0, encode(base.docs,base.columns,false)?)?;
         let (_,mixed) = merge_drafts(&parts,&BTreeSet::new())?;
         let mixed = Atlas::load(&mixed)?;
-        assert!(!mixed.columns.contains_key(COMPLETE));
-        assert!(mixed.columns.contains_key(":@uncertain:tailword"));
-        assert!(mixed.columns.contains_key(":@uncertain:^"));
-        assert!(!mixed.columns.contains_key(":@uncertain:exposed"));
+        let (complete,blanket,unknown) = coverage(&mixed.columns)?;
+        assert!(!complete && !blanket);
+        assert!(unknown.contains("tailword"));
+        assert!(unknown.iter().any(|k|k.starts_with("^hidden ")));
+        assert!(!unknown.contains("exposed"));
         parts[0].1[1]=4;
         assert!(merge_drafts(&parts,&BTreeSet::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn large_mixed_merges_keep_proven_exclusions_across_compactions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut parts = Vec::new();
+        for (first,prefix) in [(1i64,"left"),(3,"right")] {
+            let ids = vec![first,first+1];
+            let docs = ids.iter().map(|id|Doc {
+                url: format!("https://example.test/{id}"), tier:"compact".into(),
+                len:2_000, timestamp:*id, ..Doc::default()
+            }).collect();
+            let mut columns = Columns::new();
+            columns.insert("anchor".into(),vec![(0,5),(1,5)]);
+            columns.insert("blocked".into(),vec![(0,5)]);
+            for i in 0..1_600 {
+                columns.insert(format!("{prefix}{i}"),vec![(0,5)]);
+            }
+            let path = tmp.path().join(prefix);
+            fs::write(&path,encode(docs,columns,false)?)?;
+            parts.push((path,ids));
+        }
+        let (ids,data) = merge_drafts(&parts,&BTreeSet::new())?;
+        let mut index = Atlas::load(&data)?;
+        let (complete,blanket,unknown) = coverage(&index.columns)?;
+        assert!(!complete && !blanket);
+        assert_eq!(unknown.len(),3_200);
+        assert!(unknown.contains("left0") && unknown.contains("right1599"));
+        assert!(!unknown.contains("blocked"));
+        assert_eq!(index.columns.keys().filter(|k|k.starts_with(MASK)).count(),2);
+        index.columns.retain(|k,_| !k.starts_with(":@mask:0000:"));
+        assert!(coverage(&index.columns).is_err());
+        let path = tmp.path().join("merged");
+        fs::write(&path,data)?;
+        let segments = [std::sync::Arc::new(Segment::open_draft(&path,ids.clone())?)];
+        let query = |q:&str|search_draft(&segments,&[Vec::new()],4,8_000,
+            &Search{q:q.into(),lexical:true,..Search::default()});
+        let hits = query("anchor -blocked")?;
+        assert_eq!(hits["partial"],false);
+        assert_eq!(hits["candidates"],2);
+        let unsafe_hits = query("anchor -left0")?;
+        assert_eq!(unsafe_hits["partial"],true);
+        assert_eq!(unsafe_hits["candidates"],0);
+        let (ids,data) = merge_drafts(&[(path,ids)],&BTreeSet::from([1]))?;
+        assert_eq!(ids,vec![2,3,4]);
+        let (_,blanket,unknown) = coverage(&Atlas::load(&data)?.columns)?;
+        assert!(!blanket && !unknown.contains("blocked"));
+        assert_eq!(unknown.len(),1_600);
+        assert!(unknown.contains("right1599"));
         Ok(())
     }
 }

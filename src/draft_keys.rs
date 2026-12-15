@@ -258,7 +258,7 @@ mod tests {
             if i%31==0 {verify(&tx,&rows[i+1..])?;}
         }
         verify(&tx,&[])?;
-        assert_eq!(tx.query_row("SELECT count(*) FROM draft_dead",[],|r|r.get::<_,usize>(0))?,rows.len());
+        assert_eq!(tx.query_row("SELECT count(*) FROM draft_dead",[],|r|r.get::<_,i64>(0))?,rows.len() as i64);
         tx.commit()?;
         Ok(())
     }

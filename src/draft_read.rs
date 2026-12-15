@@ -19,10 +19,19 @@ struct Visibility {
 }
 
 impl Visibility {
-    fn read(db:&Connection,segments:&[Arc<Segment>],invalidated:i64)->Result<Self> {
-        let retired=db.prepare_cached("SELECT id FROM draft_dead ORDER BY id")?
+    fn read(db:&Connection,segments:&[Arc<Segment>],invalidated:i64,generation:i64)->Result<Self> {
+        let mut retired=db.prepare_cached("SELECT id FROM draft_dead ORDER BY id")?
             .query_map([],|r|r.get::<_,i64>(0))?
             .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        // Compaction reclaims tombstones. Readers still holding the prior
+        // Arc must not resurrect a removed id between commit and reload.
+        let published:i64=db.query_row("SELECT published FROM atlas_clock",[],|r|r.get(0))?;
+        if generation!=published {
+            let ids=draft19::files(db)?.into_iter().flat_map(|(_,ids)|ids).collect::<Vec<_>>();
+            for seg in segments {
+                retired.extend(seg.draft_ids().iter().filter(|id|ids.binary_search(id).is_err()).copied());
+            }
+        }
         let mut current=Self{invalidated,..Self::default()};
         for segment in segments {
             let (mask,docs,tokens)=segment.mask_draft(&retired);
@@ -82,7 +91,7 @@ impl View {
             next.segments.push(segment);
             next.names.push(name);
         }
-        let visible=Visibility::read(db,&next.segments,invalidated)?;
+        let visible=Visibility::read(db,&next.segments,invalidated,generation)?;
         next.visible=Arc::new(RwLock::new(Arc::new(visible)));
         Ok(next)
     }
@@ -107,7 +116,7 @@ impl View {
         let epoch=clock()?;
         let latest=self.visible.read().unwrap().clone();
         if latest.invalidated==epoch {return score(&latest);}
-        let visible=Arc::new(Visibility::read(db,&self.segments,epoch)?);
+        let visible=Arc::new(Visibility::read(db,&self.segments,epoch,self.generation)?);
         // Refresh each invalidation once. Readers holding an older SQLite
         // snapshot can score it but must not roll the shared cache back.
         if _guard.is_some() {

@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
-type Gram = [u16; 3]; // [0, b, c] or [a, b, c]
-const MAX_TERMS: usize = u16::MAX as usize;
+type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
+const MAX_TERMS: usize = 126_976;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
 const MAX_CANDIDATES: usize = 1_700_000;
-const HEAD: usize = 36_864;
+const HEAD: usize = 94_208;
 const ARABIC: usize = 16_384;
 const PHRASES: usize = 5_632;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
@@ -134,7 +134,7 @@ fn append(rows: &mut Rows, doc: u32, weight: u32) {
 fn grams(field: &[u32], mut emit: impl FnMut(Gram)) {
     let (mut a,mut b) = (0,0);
     for &code in field {
-        let c = code as u16;
+        let c = code;
         if b!=0 && c!=0 {
             emit([0,b,c]);
             if a!=0 {emit([a,b,c]);}
@@ -171,7 +171,7 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
     let small = tape.tokens.len() <= MAX_TERMS;
     let limit = if small {32_768} else {PHRASES};
     let n=tape.lengths.len() as u64;
-    let df=|k:u16| words[k as usize-1].df as u64;
+    let df=|k:u32| words[k as usize-1].df as u64;
     let mut content = vec![false];
     content.extend(words.iter().map(|w| w.text.chars().nth(2).is_some()));
     let mut order=counts.into_iter().map(|(gram @ [a,b,c],support)| {
@@ -195,10 +195,10 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
-    let mut map=vec![0u16;words.len()+1];
+    let mut map=vec![0u32;words.len()+1];
     let words=alphabet(words);
-    for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u16;}
-    for code in &mut tape.tokens { *code=u32::from(map[*code as usize]); }
+    for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
+    for code in &mut tape.tokens { *code=map[*code as usize]; }
     drop(map);
     let mut phrases=phrases(&tape,&words);
     let mut lists=vec![Rows::new();words.len()];
