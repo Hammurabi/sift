@@ -288,7 +288,8 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
             // separate for topic neighborhoods and the wider vocabulary.
             for pair in tokens[..visible].windows(2) {
                 if info[pair[0] as usize]>=5 && info[pair[1] as usize]>=5 && pairs.len()<850_000 {
-                    let flag=if head[pair[0] as usize]!=0 && head[pair[1] as usize]!=0 {4} else {0};
+                    if head[pair[0] as usize]==0 || head[pair[1] as usize]==0 {continue;}
+                    let flag=4;
                     *pairs.entry([pair[0],pair[1]]).or_default()|=flag;
                 }
             }
@@ -354,14 +355,42 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         }
         at=end;
     }
+    // One fixed allowance for the supplemental vocabulary. Avoid
+    // awarding it to the first documents encountered in input order.
+    let mut frequency=vec![0u32;n];
+    for w in vocab {frequency[w.code as usize]=w.df;}
+    let mut singles=singles.into_iter().collect::<Vec<_>>();
+    let limit=(tape.lengths.len()*4).clamp(16_384,96_000);
+    if singles.len()>limit {
+        singles.select_nth_unstable_by_key(limit,|(id,rows)|
+            (Reverse(rows.len()),Reverse(info[*id as usize]),*id));
+        singles.truncate(limit);
+    }
     let mut out=Columns::new();
     for (word,rows) in singles {out.insert(labels[word as usize].to_owned(),rows);}
-    for (pair,rows) in support {
+    let mut choices=Vec::new();
+    for (pair @ [a,b],rows) in support {
         let flag=pairs[&pair];
-        if flag&1!=0 && (flag&2!=0 || flag&8!=0 || (flag&4!=0 && rows.len()>1)) {
-            let [a,b]=pair;
-            out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
-        }
+        if flag&1==0 {continue;}
+        let outside=flag&8!=0;
+        let local=flag&2!=0;
+        if !outside && !local && flag&4==0 {continue;}
+        // Favor rare collocations of independently popular words. A
+        // repeated collocation with unseen occurrences gets first claim.
+        let product=u64::from(frequency[a as usize])*u64::from(frequency[b as usize]);
+        let gain=product/(rows.len() as u64);
+        let class=if outside && rows.len()>1 {4}
+            else if outside || rows.len()>1 && local {3}
+            else if local {2} else {1};
+        choices.push((Reverse(class),Reverse(gain),pair,rows));
+    }
+    let limit=(tape.lengths.len()*4).clamp(16_384,96_000);
+    if choices.len()>limit {
+        choices.select_nth_unstable(limit);
+        choices.truncate(limit);
+    }
+    for (_,_,[a,b],rows) in choices {
+        out.insert(format!("^{} {}",labels[a as usize],labels[b as usize]),rows);
     }
     out
 }
@@ -371,7 +400,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
 pub(crate) fn display_limit(text:&str,topical:bool)->usize {
     let sample=&text.as_bytes()[..text.len().min(384)];
     if sample.iter().filter(|c|!c.is_ascii()).count()*6>sample.len() {return text.len();}
-    if topical {256} else {144}
+    if topical {272} else {176}
 }
 
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {

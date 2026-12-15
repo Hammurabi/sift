@@ -146,7 +146,11 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
             return Err(e);
         }
     };
-    let peak = bytes + sql.max(store::file_bytes(&store.dir).unwrap_or_default());
+    // A checkpoint can enlarge the database while the WAL still exists.
+    // Observe both file lengths before allowing the WAL to be truncated.
+    let committed = store::file_bytes(&store.dir).unwrap_or_default();
+    let _ = store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
+    let peak = bytes + sql.max(committed).max(store::file_bytes(&store.dir).unwrap_or_default());
     let _ = store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     result["bootstrap"] = json!({"seconds":started.elapsed().as_secs_f64(),
         "report":{"compiled_documents":n, "documents":n, "files":files, "bytes":bytes,

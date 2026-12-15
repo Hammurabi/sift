@@ -157,7 +157,7 @@ fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> 
         if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
         // Single-word leaders are a poor proxy for the winners of
         // conjunctions. Also preserve occurrences in lower ranked rows.
-        let depth=if phrase {list.len()} else {list.len().min(1024)};
+        let depth=if phrase {list.len()} else {list.len().min(512)};
         let mut top=list.to_vec();
         if list.len()>depth {
             top.select_nth_unstable_by(depth,|&(a,x),&(b,y)|
@@ -269,7 +269,7 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     // Physical placement and the posting permutation solve different
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
-    let pages=doc_frame_at(&docs,&order,if large {18} else {5})?;
+    let pages=doc_frame_at(&docs,&order,if large {16} else {5})?;
     let (scores,_)=pack_ordered(&docs,&columns,if large {12} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
