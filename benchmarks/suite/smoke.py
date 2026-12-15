@@ -22,7 +22,7 @@ def main(name):
         data = home/"storage"
         data.mkdir()
         manifest = Path(__file__).resolve().parents[2] / "Cargo.toml"
-        releases = {"sift09": "0.9.0", "sift10": "0.10.0",
+        releases = {"sift09": "0.9.0", "sift10": "0.10.0", "sift11": "0.11.0",
                     "sift": tomllib.loads(manifest.read_text(encoding="utf8"))["package"]["version"]}
         if name in releases:
             engine = importlib.import_module("sift").Engine(data, cpu, name)

@@ -25,8 +25,8 @@ jobs:
       - uses: actions/checkout@v5
         if: matrix.engine == 'sift'
         with:
-          ref: 41fe4f1c7b49573e364aa1dc8c53fbf227a099de
-          path: baseline
+          ref: daf1fe2cf4a5b6e80c8e839dbeec09000d926268
+          path: baseline11
           persist-credentials: false
       - uses: actions/checkout@v5
         if: matrix.engine == 'sift'
@@ -49,9 +49,9 @@ jobs:
           case "$ENGINE" in
             sift)
               bash benchmarks/suite/sift10.sh
-              bash benchmarks/suite/sift09.sh
+              bash benchmarks/suite/sift11.sh
               tar czf ../sift.tar.gz target/release/examples/benchmark_reader \
-                target/suite/sift09/benchmark_reader target/suite/sift10/benchmark_reader ;;
+                target/suite/sift11/benchmark_reader target/suite/sift10/benchmark_reader ;;
             tantivy) tar czf ../tantivy.tar.gz target/suite/tantivy/build/release/suite-tantivy ;;
             lucene|pisa) tar czf "../$ENGINE.tar.gz" "target/suite/$ENGINE" ;;
           esac
@@ -63,9 +63,9 @@ jobs:
           set -euo pipefail
           python3 -I benchmarks/suite/smoke.py "$ENGINE"
           if [[ "$ENGINE" == sift ]]; then
-            python3 -I benchmarks/suite/smoke.py sift09
+            python3 -I benchmarks/suite/smoke.py sift11
             python3 -I benchmarks/suite/smoke.py sift10
-            python3 -I benchmarks/suite/parity11.py
+            python3 -I benchmarks/suite/parity12.py
           fi
       - uses: actions/upload-artifact@v5
         with:
@@ -126,7 +126,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for name in sqlite sift09 sift10 lucene tantivy elastic meili typesense vespa pisa sift tokens discovery balanced direct uncached mapped; do
+          for name in sqlite sift10 lucene tantivy elastic meili typesense vespa pisa sift11 sift tokens discovery balanced exact impact; do
             echo "Testing $name at $(date -u)"
             case "$name" in
               elastic|meili|typesense|vespa)
@@ -158,7 +158,7 @@ jobs:
           pattern: measurements-*
           path: results
       - name: Check matching inputs and generate tables and charts
-        run: python3 -I benchmarks/suite/report11.py results report
+        run: python3 -I benchmarks/suite/report12.py results report
       - uses: actions/upload-artifact@v5
         with:
           name: comparison

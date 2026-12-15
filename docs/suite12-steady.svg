@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 728" width="960" height="728" role="img" aria-labelledby="t d">
+<title id="t">Local retrieval after 10,080 warm-up searches</title><desc id="d">11 readers  ·  11 rotations  ·  13,200 timed searches per reader  ·  one logical CPU Log scales  ·  Each reader takes each slot once. Rates use round medians. Latencies pool all calls.</desc>
+<rect width="960" height="728" rx="18" fill="#0d192e"/>
+<g font-family="system-ui,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="28" y="42" fill="#eff5ff" font-size="26" font-weight="700" text-anchor="start">Local retrieval after 10,080 warm-up searches</text>
+<text x="28" y="71" fill="#b9cae4" font-size="16" font-weight="510" text-anchor="start">11 readers  ·  11 rotations  ·  13,200 timed searches per reader  ·  one logical CPU</text>
+<text x="226" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">Median queries per second  ↑</text>
+<text x="287" y="137" fill="#aabedb" font-size="13" font-weight="500" text-anchor="middle">1,000</text>
+<text x="408" y="137" fill="#aabedb" font-size="13" font-weight="500" text-anchor="middle">10,000</text>
+<text x="595" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">95th percentile in ms  ↓</text>
+<text x="595" y="137" fill="#aabedb" font-size="13" font-weight="500" text-anchor="middle">0.1</text>
+<text x="757" y="137" fill="#aabedb" font-size="13" font-weight="500" text-anchor="middle">1</text>
+<path d="M28 149H932" stroke="#2b405c"/>
+<text x="28" y="170" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">SIFT RELEASES</text>
+<text x="28" y="198" fill="#9fb0c8" font-size="16" font-weight="650" text-anchor="start">SIFT 0.10</text>
+<path d="M226 193h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 188v10" stroke="#607795"/>
+<path d="M408 188v10" stroke="#607795"/>
+<circle cx="326.88" cy="193" r="6" fill="#9fb0c8"/>
+<text x="561" y="198" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">2,139</text>
+<path d="M595 193h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 188v10" stroke="#607795"/>
+<path d="M757 188v10" stroke="#607795"/>
+<circle cx="752.67" cy="193" r="6" fill="#9fb0c8"/>
+<text x="930" y="198" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.940</text>
+<text x="28" y="231" fill="#87b3f6" font-size="16" font-weight="650" text-anchor="start">SIFT 0.11</text>
+<path d="M226 226h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 221v10" stroke="#607795"/>
+<path d="M408 221v10" stroke="#607795"/>
+<circle cx="376.07" cy="226" r="6" fill="#87b3f6"/>
+<text x="561" y="231" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">5,434</text>
+<path d="M595 226h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 221v10" stroke="#607795"/>
+<path d="M757 221v10" stroke="#607795"/>
+<circle cx="716.29" cy="226" r="6" fill="#87b3f6"/>
+<text x="930" y="231" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.561</text>
+<text x="28" y="264" fill="#56dcc4" font-size="16" font-weight="650" text-anchor="start">SIFT 0.12</text>
+<path d="M226 259h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 254v10" stroke="#607795"/>
+<path d="M408 254v10" stroke="#607795"/>
+<circle cx="376.90" cy="259" r="6" fill="#56dcc4"/>
+<text x="561" y="264" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">5,520</text>
+<path d="M595 259h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 254v10" stroke="#607795"/>
+<path d="M757 254v10" stroke="#607795"/>
+<circle cx="714.65" cy="259" r="6" fill="#56dcc4"/>
+<text x="930" y="264" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.548</text>
+<path d="M28 282H932" stroke="#2b405c"/>
+<text x="28" y="303" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">FULL POSTINGS</text>
+<text x="28" y="331" fill="#56dcc4" font-size="16" font-weight="650" text-anchor="start">SIFT + tokens</text>
+<path d="M226 326h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 321v10" stroke="#607795"/>
+<path d="M408 321v10" stroke="#607795"/>
+<circle cx="376.91" cy="326" r="6" fill="#56dcc4"/>
+<text x="561" y="331" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">5,521</text>
+<path d="M595 326h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 321v10" stroke="#607795"/>
+<path d="M757 321v10" stroke="#607795"/>
+<circle cx="714.58" cy="326" r="6" fill="#56dcc4"/>
+<text x="930" y="331" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.547</text>
+<text x="28" y="364" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">SIFT exact + excerpt</text>
+<path d="M226 359h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 354v10" stroke="#607795"/>
+<path d="M408 354v10" stroke="#607795"/>
+<circle cx="376.62" cy="359" r="6" fill="#87b3f6"/>
+<text x="561" y="364" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">5,491</text>
+<path d="M595 359h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 354v10" stroke="#607795"/>
+<path d="M757 354v10" stroke="#607795"/>
+<circle cx="715.18" cy="359" r="6" fill="#87b3f6"/>
+<text x="930" y="364" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.552</text>
+<path d="M28 382H932" stroke="#2b405c"/>
+<text x="28" y="403" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">LOCAL READERS</text>
+<text x="28" y="431" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Lucene</text>
+<path d="M226 426h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 421v10" stroke="#607795"/>
+<path d="M408 421v10" stroke="#607795"/>
+<circle cx="247.31" cy="426" r="6" fill="#87b3f6"/>
+<text x="561" y="431" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">474</text>
+<path d="M595 426h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 421v10" stroke="#607795"/>
+<path d="M757 421v10" stroke="#607795"/>
+<circle cx="822.11" cy="426" r="6" fill="#87b3f6"/>
+<text x="930" y="431" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">2.523</text>
+<text x="28" y="464" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">Tantivy</text>
+<path d="M226 459h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 454v10" stroke="#607795"/>
+<path d="M408 454v10" stroke="#607795"/>
+<circle cx="385.21" cy="459" r="6" fill="#87b3f6"/>
+<text x="561" y="464" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">6,463</text>
+<path d="M595 459h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 454v10" stroke="#607795"/>
+<path d="M757 454v10" stroke="#607795"/>
+<circle cx="680.39" cy="459" r="6" fill="#87b3f6"/>
+<text x="930" y="464" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.337</text>
+<path d="M28 482H932" stroke="#2b405c"/>
+<text x="28" y="503" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">STATIC, NO POSITIONS</text>
+<text x="28" y="531" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">PISA + fields</text>
+<path d="M226 526h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 521v10" stroke="#607795"/>
+<path d="M408 521v10" stroke="#607795"/>
+<circle cx="435.49" cy="526" r="6" fill="#c1b3ff"/>
+<text x="561" y="531" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">16,758</text>
+<path d="M595 526h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 521v10" stroke="#607795"/>
+<path d="M757 521v10" stroke="#607795"/>
+<circle cx="640.07" cy="526" r="6" fill="#c1b3ff"/>
+<text x="930" y="531" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.190</text>
+<path d="M28 549H932" stroke="#2b405c"/>
+<text x="28" y="570" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">SPARSE COVERAGE</text>
+<text x="28" y="598" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">SIFT balanced</text>
+<path d="M226 593h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 588v10" stroke="#607795"/>
+<path d="M408 588v10" stroke="#607795"/>
+<circle cx="377.42" cy="593" r="6" fill="#ffd999"/>
+<text x="561" y="598" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">5,576</text>
+<path d="M595 593h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 588v10" stroke="#607795"/>
+<path d="M757 588v10" stroke="#607795"/>
+<circle cx="713.65" cy="593" r="6" fill="#ffd999"/>
+<text x="930" y="598" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.540</text>
+<text x="28" y="631" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">SIFT impact</text>
+<path d="M226 626h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 621v10" stroke="#607795"/>
+<path d="M408 621v10" stroke="#607795"/>
+<circle cx="387.68" cy="626" r="6" fill="#87b3f6"/>
+<text x="561" y="631" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">6,772</text>
+<path d="M595 626h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 621v10" stroke="#607795"/>
+<path d="M757 621v10" stroke="#607795"/>
+<circle cx="692.18" cy="626" r="6" fill="#87b3f6"/>
+<text x="930" y="631" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.398</text>
+<text x="28" y="664" fill="#ffc478" font-size="16" font-weight="650" text-anchor="start">SIFT discovery</text>
+<path d="M226 659h243" stroke="#334765" stroke-width="2"/>
+<path d="M287 654v10" stroke="#607795"/>
+<path d="M408 654v10" stroke="#607795"/>
+<circle cx="411.06" cy="659" r="6" fill="#ffc478"/>
+<text x="561" y="664" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">10,547</text>
+<path d="M595 659h243" stroke="#334765" stroke-width="2"/>
+<path d="M595 654v10" stroke="#607795"/>
+<path d="M757 654v10" stroke="#607795"/>
+<circle cx="654.85" cy="659" r="6" fill="#ffc478"/>
+<text x="930" y="664" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">0.234</text>
+<text x="28" y="706" fill="#b9cae4" font-size="15" font-weight="510" text-anchor="start">Log scales  ·  Each reader takes each slot once. Rates use round medians. Latencies pool all calls.</text>
+</g></svg>

@@ -15,20 +15,25 @@ class Engine:
     supports_mixed = True
 
     def __init__(self, root: Path, cpu: int, variant="sift"):
-        if variant not in {"sift", "tokens", "discovery", "sift09", "sift10", "balanced", "direct", "mapped", "uncached"}:
+        if variant not in {"sift", "tokens", "discovery", "sift09", "sift10", "balanced", "direct", "mapped", "uncached", "sift11", "impact", "exact"}:
             raise ValueError(variant)
         self.variant = variant
         self.root = root
         self.path = root / "sift.sqlite3"
-        folder = f"target/suite/{variant}" if variant in ("sift09", "sift10") else "target/release/examples"
+        folder = f"target/suite/{variant}" if variant in ("sift09", "sift10", "sift11") else "target/release/examples"
         self.binary = (ROOT / folder / "benchmark_reader").resolve(strict=True)
         self.env = {**ENV, "BENCH_POLICY": variant}
+        if variant == "exact":
+            self.env["SIFT_IMPACT_POSTINGS_BYTES"] = "0"
         self.proc = None
         self.version = "0.9.0" if variant == "sift09" else "current"
         details = {
             "sift": "Default codec, full display",
             "tokens": "Token codec enabled, full display",
             "sift09": "Release 0.9.0 with benchmark adapter, full display",
+            "sift11": "Release 0.11.0, full display",
+            "impact": "Impact selection, 800 B target, automatic quality and token codec",
+            "exact": "Complete lexical stream, impact display, 800 B target, automatic quality and token codec",
             "sift10": "Release 0.10.0, full display",
             "direct": "Direct packed bulk writer, 4096 documents per batch, full display",
             "mapped": "Immutable mapped snapshot, full display, snapshot bytes included",
@@ -78,7 +83,7 @@ class Engine:
 
     def storage(self):
         fields = disk_usage(self.root, self.path, packed=True)
-        if self.variant in ("discovery", "balanced"):
+        if self.variant in ("discovery", "balanced", "impact", "exact"):
             with reader(self.path) as db:
                 sparse, premium = db.execute("SELECT sparse,premium FROM density_counts").fetchone()
             fields.update(sparse_documents=sparse, premium_documents=premium)

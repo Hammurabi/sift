@@ -29,7 +29,7 @@ def steady(folder):
     queries = [q["words"] for q in json.loads(payload)]
     if len(queries) != 240:
         raise ValueError("expected 240 web probes")
-    keys = ["pisa", "tantivy", "lucene", "discovery", "tokens", "sift", "sift09", "sift10", "balanced", "direct", "uncached", "mapped", "sqlite"]
+    keys = ["pisa", "tantivy", "lucene", "sift10", "sift11", "sift", "tokens", "exact", "impact", "balanced", "discovery"]
     rng = random.Random(9185)
     with ExitStack() as stack:
         readers = {}
@@ -47,7 +47,7 @@ def steady(folder):
             engine.cold_restart()
             if engine.count() != n:
                 raise ValueError("document count mismatch")
-            verify_fields(engine, checks, key in ("discovery", "balanced"))
+            verify_fields(engine, checks, key in ("discovery", "balanced", "impact", "exact"))
             readers[key] = engine
 
         warm = queries * 42
