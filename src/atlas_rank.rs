@@ -122,6 +122,7 @@ struct Resident {
 }
 
 pub struct Segment {
+    source_id:u64,
     index: Resident,
     ids: Vec<i64>,
     tokens: u64,
@@ -162,7 +163,7 @@ impl Segment {
         let columns = Dictionary::pack(index.columns)?;
         memory += columns.keys.capacity() + 8*(columns.rows.capacity()+columns.bounds.capacity());
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
-        Ok(Self { index, ids, tokens, projected, memory, gaps:Vec::new() })
+        Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new() })
     }
 
     pub(crate) fn with_gaps(mut self, data:&str) -> Result<Self> {
@@ -194,6 +195,7 @@ impl Segment {
 // reader retains only the directory, lengths, visibility and stable ID map.
 // Resident reads additionally keep a short shared-source preview per page.
 pub(crate) struct Run {
+    source_id:u64,
     directory: Arc<Directory>,
     resident: Option<Arc<Segment>>,
     score_epoch: Option<i64>,
@@ -218,12 +220,16 @@ fn filter_deleted(columns:&mut Columns, deleted:&[u8]) {
 }
 
 fn display(mut d:store::Document, len:u32, seo:f64, pagerank:f64, full:bool) -> Doc {
-    if !full && d.text.len()>384 {
-        let mut end=384;
-        while !d.text.is_char_boundary(end) { end-=1; }
-        d.text.truncate(end);
-        d.text.shrink_to_fit();
-        d.tier="passage".into();
+    if !full && d.text.len()>crate::passage::LEN {
+        // Keep one output window. Evidence still uses the original body.
+        let mut end=d.text.char_indices().nth(crate::passage::LEN)
+            .map_or(d.text.len(),|(i,_)|i).min(384);
+        while !d.text.is_char_boundary(end) {end-=1;}
+        if end<d.text.len() {
+            d.text.truncate(end);
+            d.text.shrink_to_fit();
+            d.tier="passage".into();
+        }
     }
     Doc {
         len, timestamp:d.timestamp, quality:d.quality, seo, pagerank, digest:[0;32],
@@ -306,7 +312,7 @@ impl Run {
             memory+=ids.capacity()*size_of::<i64>();
             None
         };
-        Ok(Self{directory:Arc::new(directory),resident,score_epoch:epoch,ids:Arc::new(ids),base,
+        Ok(Self{source_id:next_source_id(),directory:Arc::new(directory),resident,score_epoch:epoch,ids:Arc::new(ids),base,
                 deleted,live,tokens,memory})
     }
 
@@ -331,7 +337,7 @@ impl Run {
             }
         }
         let memory=self.memory-self.deleted.capacity()+deleted.capacity();
-        Ok(Self{directory:self.directory.clone(),resident:self.resident.clone(),score_epoch:self.score_epoch,
+        Ok(Self{source_id:self.source_id,directory:self.directory.clone(),resident:self.resident.clone(),score_epoch:self.score_epoch,
             ids:self.ids.clone(),base:self.base,deleted,live,tokens,memory})
     }
 
@@ -562,6 +568,81 @@ fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, lists:&[&[(u32,u32)
     }
 }
 
+// An immutable ordinal is scoped to an open run, even across a restore
+// or a second collection with identical URLs and document IDs.
+fn next_source_id()->u64 {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(1);
+    NEXT.fetch_add(1,Ordering::Relaxed)
+}
+
+// A bounded forward index for individual phrase candidates, independent of
+// the query. A NUL separates adjacent unicode61 tokens. The tokenizer never
+// emits NUL, so a literal comparison is exact, with no fingerprint ties.
+struct Tape { fields:[String;3], cost:usize }
+impl Tape {
+    fn new(d:&store::Document)->Result<Self> {
+        let mut fields=[String::new(),String::new(),String::new()];
+        let mut cost=size_of::<Self>()+128;
+        for (out,text) in fields.iter_mut().zip([&d.text,&d.title,&d.url]) {
+            out.reserve(text.len()+2);
+            out.push('\0');
+            for token in crate::tokenize::stream_words(text)? {
+                out.push_str(&token);
+                out.push('\0');
+            }
+            cost+=out.capacity();
+        }
+        Ok(Self{fields,cost})
+    }
+    fn frequency(&self,needle:&str)->u32 {
+        let mut count=0;
+        for (text,weight) in self.fields.iter().zip([5,25,2]) {
+            let mut rest=text.as_str();
+            while let Some(i)=rest.find(needle) {
+                count+=weight;
+                // Resume after the first separator, allowing "a a" to
+                // occur twice in "a a a" without crossing field boundaries.
+                rest=&rest[i+1..];
+            }
+        }
+        count
+    }
+}
+#[derive(Default)]
+struct Tapes {
+    entries:std::collections::VecDeque<((u64,u32),Tape)>,
+    bytes:usize,
+}
+thread_local! {
+    static TAPES:std::cell::RefCell<Tapes> = std::cell::RefCell::new(Tapes::default());
+}
+fn phrase_frequency(db:&Connection,seg:Slice<'_>,doc:u32,needle:&str)->Result<u32> {
+    let source=match seg {
+        Slice::Hot(s,_,_)=>s.source_id,
+        Slice::Cold(r)=>r.source_id,
+    };
+    let key=(source,doc);
+    let limit=crate::memory::display_cache();
+    if limit!=0 {
+        if let Some(count)=TAPES.with(|cache|cache.borrow().entries.iter()
+            .find(|(k,_)|*k==key).map(|(_,t)|t.frequency(needle))) {return Ok(count);}
+    }
+    let tape=Tape::new(&crate::atlas_source::load(db,seg.id(doc))?)?;
+    let frequency=tape.frequency(needle);
+    if tape.cost<=limit {
+        TAPES.with(|cache|{
+            let mut cache=cache.borrow_mut();
+            while cache.bytes+tape.cost>limit || cache.entries.len()>=256 {
+                if let Some((_,old))=cache.entries.pop_front() {cache.bytes-=old.cost;} else {break;}
+            }
+            cache.bytes+=tape.cost;
+            cache.entries.push_back((key,tape));
+        });
+    }
+    Ok(frequency)
+}
+
 // Short phrases have a finite dictionary budget. A missing phrase can
 // only occur where all its unigrams meet. Verify just those documents,
 // preserving overlapping matches and the compiler's field boundaries.
@@ -583,17 +664,13 @@ fn recover_phrase(db:&Connection,seg:Slice<'_>,terms:&[String],budget:&mut usize
         *axis=list;
     }
     axes.sort_unstable_by_key(|list|list.len());
+    let needle=format!("\0{}\0",terms.join("\0"));
     for &(doc,_) in axes[0] {
         if seg.hidden(doc) || axes[1..].iter().any(|list|
             list.binary_search_by_key(&doc,|p|p.0).is_err()) {continue;}
         if *budget==0 {return Ok((rows,true));}
         *budget-=1;
-        let d=crate::atlas_source::load(db,seg.id(doc))?;
-        let mut frequency=0;
-        for (field,weight) in [(&d.text,5u32),(&d.title,25),(&d.url,2)] {
-            let words=crate::tokenize::stream_words(field)?;
-            frequency+=weight*words.windows(terms.len()).filter(|w|*w==terms).count() as u32;
-        }
+        let frequency=phrase_frequency(db,seg,doc,&needle)?;
         if frequency>0 {rows.push((doc,frequency));}
     }
     Ok((rows,false))
@@ -909,6 +986,20 @@ mod tests {
             let restored=search_runs(&store.db,&runs,4,40,&q)?.unwrap();
             assert_eq!(restored["results"][0]["id"],1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tape_overlaps_boundaries_and_field_weights()->Result<()> {
+        let tape=Tape::new(&store::Document {
+            text:"beta beta beta betamax café energy".into(),
+            title:"Beta beta".into(),url:"https://beta.beta/".into(),
+            ..store::Document::default()
+        })?;
+        assert_eq!(tape.frequency("\0beta\0beta\0"),37);
+        assert_eq!(tape.frequency("\0energy\0beta\0"),0);
+        assert_eq!(tape.frequency("\0cafe\0energy\0"),5);
+        assert_eq!(tape.frequency("\0beta\0beta\0beta\0"),5);
         Ok(())
     }
 

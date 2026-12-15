@@ -2,7 +2,7 @@
 //! normalized stream, but every character shown comes from the original text.
 use std::cmp::Reverse;
 
-const LEN: usize = 300;
+pub(crate) const LEN: usize = 300;
 const TERMS: usize = 8;
 
 fn fold(c: char) -> Option<char> {
