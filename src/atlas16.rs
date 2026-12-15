@@ -357,9 +357,15 @@ fn feature(kind:u8,key:&str)->u64 {
 }
 
 fn plan_layout(docs:&[Doc],columns:&Columns)->Vec<usize> {
+    layout(docs,columns,false)
+}
+fn layout(docs:&[Doc],columns:&Columns,draft:bool)->Vec<usize> {
     let mut fs=docs.iter().map(|d|{
         let mut f=vec![feature(1,d.url.split('/').nth(2).unwrap_or_default())];
         f.extend(d.title.split_whitespace().take(6).map(|w|feature(2,&w.to_lowercase())));
+        if draft {
+            f.extend(d.display.split_whitespace().take(2).map(|w|feature(3,w)));
+        }
         for (_,s) in &d.quotes {
             f.extend(s.split_whitespace().take(2).map(|w|feature(3,w)));
         }
@@ -470,9 +476,41 @@ fn pack_columns(docs:&[Doc],columns:&Columns)->Result<(Vec<u8>,Value)> {
     pack_columns_at(docs,columns,9)
 }
 
+// Lexical saturation leaves a residual concentrated in documents with
+// a long unseen suffix. Group these by language and approximate suffix
+// mass, then by host. Both ends derive this permutation from stored values.
+// No table of ranks, locale-dependent sort or floating point is on disk.
+fn score_order(docs:&[Doc])->Vec<usize> {
+    let mut order=(0..docs.len()).collect::<Vec<_>>();
+    order.sort_by_cached_key(|&i|{
+        let d=&docs[i];
+        let tail=if d.tier=="full" {0} else {d.len.saturating_sub((d.display.len()/6) as u32)};
+        (d.lang.as_str(),(tail+1).ilog2(),d.url.split('/').nth(2).unwrap_or_default(),d.len,i)
+    });
+    order
+}
+fn transport(rows:&mut Rows,map:&[usize]) {
+    for row in rows.iter_mut() {row.0=map[row.0 as usize] as u32;}
+    rows.sort_unstable_by_key(|r|r.0);
+}
 fn pack_columns_at(docs:&[Doc],columns:&Columns,level:i32)->Result<(Vec<u8>,Value)> {
+    pack_ordered(docs,columns,level,false)
+}
+fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec<u8>,Value)> {
     let n=docs.len() as u32;
     let mut predictor=predictions(docs)?;
+    let remapped;
+    let columns=if ranked {
+        let mut inverse=vec![0;docs.len()];
+        for (i,id) in score_order(docs).into_iter().enumerate() {inverse[id]=i;}
+        for rows in predictor.values_mut() {transport(rows,&inverse);}
+        remapped=columns.iter().map(|(key,list)|{
+            let mut rows=list.clone();
+            transport(&mut rows,&inverse);
+            (key.clone(),rows)
+        }).collect::<Columns>();
+        &remapped
+    } else {columns};
     let mut prior=Columns::new();
     let mut depth=BTreeMap::<String,usize>::new();
     let mut nearest=vec![None::<&str>;docs.len()];
@@ -485,6 +523,7 @@ fn pack_columns_at(docs:&[Doc],columns:&Columns,level:i32)->Result<(Vec<u8>,Valu
     let mut raw=Vec::new();
     let mut delta=0usize;
     let mut postings=0usize;
+    if ranked {raw.push(0);}
     put(&mut raw,keys.len());
     for name in keys {
         let key=name.as_str();
@@ -538,7 +577,15 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     let mut depth=BTreeMap::new();
     let mut last=Vec::new();
     let mut total=0usize;
-    let count=input.num(MAX_KEYS)?;
+    let mut count=input.num(MAX_KEYS)?;
+    let order=if count==0 {
+        count=input.num(MAX_KEYS)?;
+        let order=score_order(docs);
+        let mut inverse=vec![0;docs.len()];
+        for (i,&id) in order.iter().enumerate() {inverse[id]=i;}
+        for rows in predictor.values_mut() {transport(rows,&inverse);}
+        Some(order)
+    } else {None};
     ensure!(count>0,"empty atlas");
     for _ in 0..count {
         let prefix=input.num(last.len())?;
@@ -559,6 +606,9 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     }
     input.done()?;
     out.remove("");
+    if let Some(order)=order {
+        for list in out.values_mut() {transport(list,&order);}
+    }
     Ok(out)
 }
 

@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 type Rows = Vec<(u32, u32)>;
 type Columns = BTreeMap<String, Rows>;
 type Gram = [u32; 3]; // [0, b, c] or [a, b, c]
-const MAX_TERMS: usize = 126_976;
+const MAX_TERMS: usize = 36_864;
 const MAX_TOKENS: usize = 40_000_000;
 const MAX_WORDS: usize = 2_000_000;
 const MAX_CANDIDATES: usize = 1_700_000;
-const HEAD: usize = 94_208;
-const ARABIC: usize = 16_384;
-const PHRASES: usize = 5_632;
+const HEAD: usize = 15_360;
+const ARABIC: usize = 12_288;
+const PHRASES: usize = 3_072;
 const WEIGHTS: [u32; 3] = [5, 25, 2];
 
 struct Tape {
@@ -168,7 +168,7 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
         }
     }
     drop(events);
-    let small = tape.tokens.len() <= MAX_TERMS;
+    let small = tape.tokens.len() <= 65_535;
     let limit = if small {32_768} else {PHRASES};
     let n=tape.lengths.len() as u64;
     let df=|k:u32| words[k as usize-1].df as u64;
@@ -196,7 +196,11 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns)> {
     let (mut tape,words)=read(docs)?;
     ensure!(!words.is_empty(),"no indexable Atlas terms");
     let mut map=vec![0u32;words.len()+1];
-    let words=alphabet(words);
+    let words=if tape.tokens.len()<=65_535 {
+        let mut words=words;
+        words.sort_unstable_by(|a,b|a.text.cmp(&b.text));
+        words
+    } else {alphabet(words)};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
     for code in &mut tape.tokens { *code=map[*code as usize]; }
     drop(map);

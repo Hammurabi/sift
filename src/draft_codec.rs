@@ -150,7 +150,7 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     }
     ensure!(columns.len()<=MAX_KEYS &&
         columns.values().map(Vec::len).sum::<usize>()<=MAX_ROWS, "split Atlas draft columns");
-    let order = plan_layout(&docs, &columns);
+    let order = layout(&docs, &columns, true);
     ensure!(order.len()==docs.len() && order.iter().all(|&i| i<docs.len()),
             "invalid draft placement");
     let direct = (0..docs.len()).collect::<Vec<_>>();
@@ -168,7 +168,11 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
         let trial = doc_frame_at(&docs, if geometric {&order} else {&direct}, 19)?;
         if trial.len() < pages.len() { pages = trial; }
     }
-    let (scores,_) = pack_columns_at(&docs, &columns, if large {17} else {9})?;
+    let (mut scores,_) = pack_columns_at(&docs, &columns, if large {17} else {9})?;
+    if large {
+        let trial=pack_ordered(&docs,&columns,17,true)?.0;
+        if trial.len()<scores.len() {scores=trial;}
+    }
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());

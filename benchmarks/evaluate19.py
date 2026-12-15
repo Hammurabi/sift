@@ -414,7 +414,14 @@ def finish(root, engines, result, save):
     online = [out["updates"]["current"][k] for k in
               ("serving", "pending_edit", "serving_edit", "serving_removal")]
     online.extend([out["swap"]["before"], out["swap"]["serving"]])
+    # 0.16 Atlas Balanced was one 17,347,367-byte standalone file.
+    # Require the entire collection to fit its exact rational cost, including
+    # the ledger, sidecars and pending changes under ordinary operation.
+    limit, pages = 17_347_367, 20_955
+    result["balanced16_reference"] = dict(bytes=limit, pages=pages)
     result["checks"] = dict(
+        at_most_balanced16=all(m["directory_bytes"]*pages <= limit*m["rows"]
+                               for m in observed + online),
         online_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in online),
         total_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
         ordinary_matches_full=not audit["ordinary"]["differences"],
@@ -435,7 +442,8 @@ def finish(root, engines, result, save):
             print("## SIFT 0.19a release checks", file=summary)
             print("\nAll required criteria passed." if result["merge_eligible"] else
                   "\n**Keep this candidate off main.**", file=summary)
-            print("\nThese checks use the 0.16 Passages ordinary and strict positional controls.", file=summary)
+            print("\nThese checks use the 0.16 Passages ordinary and strict positional controls "
+                  "and the 0.16 Balanced file size as the total collection ceiling.", file=summary)
             print("\n| Check | Result |\n|---|---|", file=summary)
             for key, passed in result["checks"].items():
                 print("|", key, "|", "Pass" if passed else "Fail", "|", file=summary)
