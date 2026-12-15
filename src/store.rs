@@ -210,7 +210,16 @@ pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?).saturating_add(crate::volume::reserve_bytes(dir)?).saturating_add(crate::volume::spare_size(dir)?))
+    let id=match dir.join("sift.id").symlink_metadata(){
+        Ok(m) if m.is_file()=>m.len(),
+        Ok(_)=>0,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>0,
+        Err(e)=>return Err(e.into()),
+    };
+    Ok(bytes.saturating_add(id).saturating_add(crate::segments::file_bytes(dir)?)
+        .saturating_add(crate::volume::reserve_bytes(dir)?)
+        .saturating_add(crate::volume::building(dir)?)
+        .saturating_add(crate::volume::spare_size(dir)?))
 }
 
 pub(crate) fn occupied(db: &Connection, dir: &Path) -> Result<u64> {
@@ -301,6 +310,7 @@ impl Store {
     }
 
     fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
+        crate::live::location::recheck(dir)?;
         let feed_requested = crate::atlas_feed::requested(dir);
         let projecting = crate::atlas_feed::projecting(dir);
         ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
@@ -312,9 +322,13 @@ impl Store {
                 "budget must be between {MIN_BUDGET} and {MAX_BUDGET} bytes for one SQLite store"
             );
         }
-        std::fs::create_dir_all(dir)?;
+        let guarded=crate::live::location::requires_existing();
+        if !guarded {std::fs::create_dir_all(dir)?;}
         let dir = dir.canonicalize()?;
-        let mut db = Connection::open(db_path(&dir)?)?;
+        let mut db = if guarded {
+            Connection::open_with_flags(db_path(&dir)?,OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        } else {Connection::open(db_path(&dir)?)?};
+        crate::live::location::recheck(&dir)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
         ensure!(version <= 9, "newer SIFT schema, upgrade the binary");

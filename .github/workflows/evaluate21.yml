@@ -64,6 +64,8 @@ jobs:
         run: |
           python3 -I tests/fault21.py candidate/sift
           python3 -I tests/windows21.py candidate/sift
+          python3 -I tests/volume21.py candidate/sift
+          python3 -I tests/wal21.py candidate/sift
       - name: Build pinned 0.18a
         if: steps.restore.outputs.cache-hit != 'true'
         run: |

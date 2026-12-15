@@ -16,8 +16,7 @@ capture = runpy.run_path(str(HERE / 'ram_bootstrap.py'))['capture']
 def exercise(binary, root):
     root.mkdir()
     (root/'sift.id').write_text('trial-21')
-    common = [binary, '--dir', root, '--store-id', 'trial-21', '--ram-mib', '128']
-    service = [*common, '--balanced', '--snapshot-swap']
+    common = [binary, '--dir', root, '--ram-mib', '128']
     options = ['--no-crawl', '--no-seed', '--rank-interval-secs', '0',
                '--maintenance-interval-secs', '0', '--snapshot-interval', '1h']
 
@@ -33,6 +32,8 @@ def exercise(binary, root):
 
     call('--balanced','--snapshot-swap','--ram-bootstrap','--staged','--max-storage','24MiB',
          'import','-','--format','wet',data=capture('0','Orchid\nFieldwork in mountains'))
+    common.extend(['--store-id','trial-21'])
+    service = [*common, '--balanced', '--snapshot-swap']
     for i in range(1,4):
         assert insert(i)['indexed']==1
         assert publish()['compiled_documents']==1

@@ -393,7 +393,7 @@ fn run() -> Result<Value> {
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
-    sift::volume::verify_location(&dir,args.auto.required_mount.as_deref(),args.auto.store_id.as_deref())?;
+    sift::live::location::pin(&dir,args.auto.required_mount.as_deref(),args.auto.store_id.as_deref())?;
     sift::volume::workspace_target(args.auto.swap_workspace);
     sift::volume::configure(args.auto.min_disk_free,args.auto.reader_limit,args.auto.max_wal_bytes);
     ensure!(!args.compact_atlas || matches!(args.action,Some(Action::Atlas{command:sift::atlas16::Command::Refresh})),

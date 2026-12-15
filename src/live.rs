@@ -15,6 +15,8 @@ use std::{
 
 #[path="draft19.rs"]
 pub(crate) mod draft19;
+#[path="location21.rs"]
+pub mod location;
 pub(crate) const ROOT:&str="atlas-live";
 pub(crate) const WIDTH:i64=4096;
 
@@ -163,6 +165,7 @@ fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()>
         if (&mut input).take(MAX_REQUEST).read_until(b'\n',&mut line)?==0 {return Ok(());}
         ensure!(line.last()==Some(&b'\n'),"invalid snapshot request");
         let (bucket,name,allowance):(i64,String,u64)=serde_json::from_slice(&line)?;
+        location::recheck(dir)?;
         ensure!(generation(&name) && root.symlink_metadata()?.is_dir(),"invalid worker stage");
         let stage=root.join(name);
         ensure!(stage.symlink_metadata()?.is_dir() &&
@@ -187,6 +190,7 @@ fn work_loop(dir:&Path,mut input:impl BufRead,mut output:impl Write)->Result<()>
 }
 
 pub fn worker(dir:&Path)->Result<Value> {
+    location::inherit(dir)?;
     if let Some(min)=std::env::var("SIFT_WORKER_MIN_FREE").ok().and_then(|v|v.parse().ok()){
         crate::volume::configure(min,0,0);
     }
@@ -242,6 +246,7 @@ impl Compiler {
             if key.to_string_lossy().starts_with("SIFT_") {cmd.env_remove(key);}
         }
         cmd.env("SIFT_WORKER_MIN_FREE",crate::volume::floor().to_string());
+        location::pass_to_worker(&mut cmd,dir)?;
         let child=cmd.arg("--dir").arg(dir)
             .arg("--ram-mib").arg((crate::memory::worker_mib()/workers() as u32).max(32).to_string())
             .arg("snapshot-worker")
@@ -315,6 +320,7 @@ fn slots()->Vec<Slot> {(0..workers()).map(|_|Slot::default()).collect()}
 
 fn remove_stage(root:&Path,name:&str) ->Result<()> {
     if !generation(name) {return Ok(());}
+    location::recheck(root.parent().context("missing Atlas store")?)?;
     let path=root.join(name);
     if !path.try_exists()? {return Ok(());}
     ensure!(path.symlink_metadata()?.is_dir(),"invalid Atlas generation directory");
@@ -383,6 +389,7 @@ pub(crate) fn check(db:&Connection,dir:&Path)->Result<()> {
 }
 
 fn clean(root:&Path,keep:&HashSet<String>)->Result<()> {
+    location::recheck(root.parent().context("missing Atlas store")?)?;
     for entry in fs::read_dir(root)? {
         let name=entry?.file_name().to_string_lossy().to_string();
         if !keep.contains(&name) && generation(&name) {
@@ -404,6 +411,7 @@ fn sync_dir(dir:&Path)->Result<()> { File::open(dir)?.sync_all()?; Ok(()) }
 fn sync_dir(_: &Path)->Result<()> {Ok(())}
 
 fn compile(slot:&mut Slot,dir:&Path,root:&Path,job:&Job,allowance:u64,timeout:u64,stop:&AtomicBool)->Result<Prepared> {
+    location::recheck(dir)?;
     let bucket=job.bucket;
     let name=&job.name;
     let path=root.join(name);
@@ -444,6 +452,7 @@ fn publish(s:&Store,root:&Path,job:&Job,m:Manifest)->Result<()> {
             "insufficient space to publish Atlas files");
     // All publication metadata and exact live totals become visible at once.
     // The dirty queue trigger clears an entry only if its version still matches.
+    location::recheck(&s.dir)?;
     let tx=s.db.unchecked_transaction()?;
     let changed=tx.execute(
         "INSERT INTO atlas_publications(bucket,token,manifest)
@@ -461,7 +470,11 @@ fn publish(s:&Store,root:&Path,job:&Job,m:Manifest)->Result<()> {
     tx.execute("INSERT INTO atlas_editions VALUES(?,(SELECT published FROM atlas_clock WHERE id=1),?)
         ON CONFLICT(bucket) DO UPDATE SET edition=excluded.edition,deferred=excluded.deferred",
         params![bucket,m.defer()])?;
+    location::recheck(&s.dir)?;
     tx.commit()?;
+    // The generation is committed. A location change may only defer cleanup,
+    // never turn this into a failed job whose stage will be deleted.
+    if location::recheck(&s.dir).is_err() {return Ok(());}
     // A generation may contain several blocks. Keep it until its last
     // reference goes away, but retire emptied files from the same directory.
     let mut retire=HashSet::new();
@@ -533,6 +546,7 @@ fn plan(db:&Connection,root:&Path,audit:bool,maintenance:bool)->Result<Vec<(i64,
 }
 
 fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:&mut [Slot])->Result<Value> {
+    location::recheck(dir)?;
     if !audit {
         let reader=Store::reader(dir)?;
         if !reader.db.prepare("SELECT 1 FROM atlas_pending UNION ALL
@@ -549,6 +563,7 @@ fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool,maintenance:bool,pool:
     fs::create_dir_all(&root)?;
     ensure!(root.symlink_metadata()?.is_dir(),"expected an Atlas directory");
     let _owner=lock(&root.join("publish.lock"))?;
+    location::recheck(dir)?;
     sync_dir(&s.dir)?;
     if draft19::enabled(&s.db)? {
         // Overlap one-shot worker startup with the manifest audit. An
@@ -696,7 +711,8 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
     let mut seconds=0.25;
     let mut retry=Duration::from_millis(100);
     while !stop.load(Relaxed) {
-        if crate::wear::emergency_active() || crate::volume::room(dir).unwrap_or(0)==0 {
+        if crate::wear::emergency_active() || crate::volume::room(dir).unwrap_or(0)==0 ||
+            crate::volume::wal_high(dir).unwrap_or(true) {
             thread::sleep(Duration::from_millis(250));
             continue;
         }

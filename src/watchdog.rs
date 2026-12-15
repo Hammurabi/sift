@@ -93,7 +93,9 @@ impl Watchdog {
 
     pub(super) fn poll(&mut self, store: &Store) {
         let stamp = now();
-        let physical=crate::volume::room(&store.dir).unwrap_or(0);
+        let observed=crate::volume::room(&store.dir);
+        let measured=observed.is_ok();
+        let physical=observed.unwrap_or(0);
         let held=match crate::draft19::enabled(&store.db) {
             Ok(true)=>crate::draft19::reserved(&store.db).unwrap_or(u64::MAX),
             Ok(false)=>0,
@@ -106,9 +108,9 @@ impl Watchdog {
         let forecast=self.trend.observe(stamp,room,wal);
         let low=self.trend.paused;
         crate::volume::set_throttled(low);
-        if physical==0 {
-            if let Err(e)=crate::volume::release(&store.dir) {eprintln!("Reserve release deferred: {e:#}");}
-        } else if wal {
+        if measured && physical==0 {
+            if let Err(e)=crate::volume::release_for_recovery(&store.dir) {eprintln!("Reserve release deferred: {e:#}");}
+        } else if measured && wal {
             // Do not block a heartbeat waiting on a pinned read transaction.
             let _=store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
             if store.db.busy_timeout(std::time::Duration::ZERO).is_ok() {

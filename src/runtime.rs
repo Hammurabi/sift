@@ -422,8 +422,20 @@ fn run_writer(dir:&Path,budget:Option<u64>,options:&Config,interval:u64,timeout:
 fn run_owned(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeout:u64,serving:&mut bool)->Result<Value> {
     ensure!(cfg.news_refresh_minutes==0 || (5..=1440).contains(&cfg.news_refresh_minutes),
             "news refresh must be zero or 5 to 1440 minutes");
+    if dir.join(crate::store::DB).is_file() && crate::volume::room(dir)?==0 {
+        // Releasing our own interrupted allocations is the only work
+        // permitted below the floor. A failed cleanup leaves its charge.
+        if let Ok(existing)=Store::publisher(dir) {
+            let _=crate::volume::recover(&existing);
+            let _=crate::draft19::recover(&existing);
+        }
+    }
     crate::volume::require(dir,1)?;
     let s=Store::open(dir,budget)?;
+    crate::volume::recover(&s)?;
+    if let Err(e)=crate::draft19::recover(&s) {
+        eprintln!("Deferring recovery of interrupted snapshot: {e:#}");
+    }
     crate::volume::provision(&s,cfg.recovery_reserve)?;
     let previous=status(&s.db)?;
     crate::wear::configure(&cfg.endurance,cfg.wal_mib_per_hour,&previous)?;
@@ -529,7 +541,7 @@ fn run_owned(dir:&Path,budget:Option<u64>,cfg:Config,interval:u64,timeout:u64,se
                 if crate::volume::full(&e) {
                     crate::volume::set_throttled(true);
                     crate::wear::emergency(true,false);
-                    let _=crate::volume::release(&root);
+                    let _=crate::volume::release_for_recovery(&root);
                 }
                 eprintln!("Heartbeat deferred: {e:#}");
             }

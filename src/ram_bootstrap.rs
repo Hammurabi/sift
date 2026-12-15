@@ -148,7 +148,10 @@ fn install_files(tx: &Connection, root: &Path, prepared: Prepared) -> Result<()>
         let path = root.join(&name);
         let part = Part { file:format!("{name}/0000/atlas.sft"), ids, bytes:size, ..Part::default() };
         fs::create_dir(&path)?;
-        File::create_new(path.join(".sift-stage"))?;
+        // Make ownership durable before a partially allocated shard can
+        // survive a crash. Cleanup must never delete an unmarked payload.
+        File::create_new(path.join(".sift-stage"))?.sync_all()?;
+        sync_dir(&path)?;
         let folder = path.join("0000");
         fs::create_dir(&folder)?;
         {
@@ -297,6 +300,7 @@ impl<'a> Windows<'a> {
             if tx.execute("UPDATE sqlite_sequence SET seq=? WHERE name='docs'", [sequence])? == 0 {
                 tx.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('docs',?)", [sequence])?;
             }
+            mark_append(&root)?;
             install_files(&tx, &root, prepared)?;
             tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1,bytes=? WHERE id=1",
                        [i64::try_from(total)?])?;
@@ -313,6 +317,11 @@ impl<'a> Windows<'a> {
                 return Err(e);
             }
         };
+        // The committed manifest now accounts for every installed shard.
+        // A leftover marker merely keeps conservative scans enabled.
+        if let Err(e) = clear_append(&root) {
+            eprintln!("Atlas append marker cleanup deferred: {e:#}");
+        }
         let committed = store::file_bytes(&self.store.dir)?;
         let _ = self.store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
         let peak = total + before.max(committed).max(store::file_bytes(&self.store.dir)?);
@@ -339,5 +348,60 @@ impl<'a> Windows<'a> {
         result["largest_window"] = json!(self.largest);
         result["publication_peak_bytes"] = json!(self.peak);
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_append_is_charged_until_cleanup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let s = Store::open(temp.path(), Some(16 << 20))?;
+        atlas_feed::initialize(&s.db, true, true)?;
+        drop(s);
+        let s = Store::publisher(temp.path())?;
+        let root = s.dir.join(ROOT);
+        fs::create_dir_all(&root)?;
+        let _guard = lock(&root.join("publish.lock"))?;
+        let shard = |id: i64, size: usize| {
+            let data = vec![id as u8; size];
+            let tag = blake3::hash(&data).to_hex().to_string();
+            vec![(vec![id], data, size as u64, tag)]
+        };
+        {
+            let tx = s.db.unchecked_transaction()?;
+            install_files(&tx, &root, shard(1, 4096))?;
+            tx.execute("UPDATE atlas_clock SET bytes=4096", [])?;
+            tx.commit()?;
+        }
+        {
+            let tx = s.db.unchecked_transaction()?;
+            mark_append(&root)?;
+            install_files(&tx, &root, shard(2, 8192))?;
+            // Simulate process death after fsync but before COMMIT.
+        }
+        let active = atlas_feed::published_bytes(&s.db)?;
+        assert_eq!(active, 4096);
+        assert!(append_pending(&root)?);
+        assert_eq!(atlas_charge(&s.dir, active, 0)?, 12288);
+        assert_eq!(atlas_charge(&s.dir, active, 16384)?, 20480);
+        cleanup(&s.db, &root)?;
+        assert!(!append_pending(&root)?);
+        assert_eq!(atlas_charge(&s.dir, 0, 0)?, 4096);
+        assert_eq!(atlas_charge(&s.dir, active, 0)?, active);
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_append_marker_is_never_replaced_or_deleted() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let marker = root.path().join(APPEND_MARKER);
+        fs::write(&marker, b"foreign")?;
+        assert!(mark_append(root.path()).is_err());
+        assert!(clear_append(root.path()).is_err());
+        assert_eq!(fs::read(marker)?, b"foreign");
+        Ok(())
     }
 }

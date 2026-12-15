@@ -94,7 +94,10 @@ impl Space {
     }
 }
 
-pub(crate) fn room(dir:&Path)->Result<u64>{Ok(available(dir)?.remaining(floor()))}
+pub(crate) fn room(dir:&Path)->Result<u64>{
+    crate::live::location::recheck(dir)?;
+    Ok(available(dir)?.remaining(floor()))
+}
 pub(crate) fn require(dir:&Path,bytes:u64)->Result<()> {
     if room(dir)?<bytes.max(1) {return Err(Pressure.into());}
     Ok(())
@@ -146,38 +149,110 @@ fn valid_reserve(dir:&Path)->Result<bool>{
     Ok(true)
 }
 
+// Reserve construction never exposes a partially initialized final name.
+// All callers hold an immediate SQLite transaction. Only the marked payload
+// inside our private directory may be reclaimed on an interrupted install.
+const BUILD:&str=".sift-reservation-21";
+const MARK:&str=".sift-allocate";
+pub(crate) fn building(dir:&Path)->Result<u64>{
+    let work=dir.join(BUILD);
+    match work.symlink_metadata(){
+        Ok(meta)=>ensure!(meta.is_dir(),"unexpected reservation directory"),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(0),
+        Err(e)=>return Err(e.into()),
+    }
+    match work.join("payload").symlink_metadata(){
+        Ok(m)=>{ensure!(m.is_file(),"unexpected reservation payload");Ok(m.len())},
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(0),
+        Err(e)=>Err(e.into()),
+    }
+}
+fn sync(dir:&Path)->Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _=dir;
+    Ok(())
+}
+fn discard(dir:&Path)->Result<()> {
+    let work=dir.join(BUILD);
+    if !work.try_exists()? {return Ok(());}
+    crate::live::location::recheck(dir)?;
+    let _=building(dir)?;
+    let marker=work.join(MARK);
+    if marker.try_exists()? {
+        let m=marker.symlink_metadata()?;
+        ensure!(m.is_file() && m.len()==0,"invalid reservation marker");
+        let payload=work.join("payload");
+        if payload.try_exists()? {fs::remove_file(payload)?;}
+        sync(&work)?;
+        fs::remove_file(marker)?;
+    }
+    // Never recursively delete an unknown file or an unmarked payload.
+    fs::remove_dir(&work)?;
+    sync(dir)
+}
+pub(crate) fn recover(s:&Store)->Result<()> {
+    if !s.dir.join(BUILD).try_exists()? {return Ok(());}
+    let _guard=rusqlite::Transaction::new_unchecked(&s.db,rusqlite::TransactionBehavior::Immediate)?;
+    discard(&s.dir)
+}
+fn install(dir:&Path,name:&str,magic:&[u8],n:u64)->Result<()>{
+    require(dir,n)?;
+    let work=dir.join(BUILD);
+    fs::create_dir(&work)?;
+    let result=(||->Result<()>{
+        File::create_new(work.join(MARK))?.sync_all()?;
+        sync(&work)?;
+        sync(dir)?;
+        let payload=work.join("payload");
+        let mut f=File::create_new(&payload)?;
+        f.write_all(magic)?;
+        allocate(&f,n)?;
+        if f.metadata()?.len()!=n {
+            io::copy(&mut io::repeat(0).take(n-magic.len() as u64),&mut f)?;
+        }
+        ensure!(f.metadata()?.len()==n,"incomplete preallocation");
+        f.sync_all()?;
+        drop(f);
+        let target=dir.join(name);
+        crate::live::location::recheck(dir)?;
+        ensure!(target.symlink_metadata().is_err_and(|e|e.kind()==io::ErrorKind::NotFound),
+                "reservation path exists");
+        fs::rename(payload,target)?;
+        sync(dir)
+    })();
+    let cleanup=discard(dir);
+    result.and(cleanup)
+}
+
 // Called with the collector lease and an immediate write transaction. The
 // bytes count against both the physical and the logical budget on all opens.
 pub(crate) fn provision(s:&Store,n:u64)->Result<()>{
     if n==0 {return Ok(());}
     ensure!(n>=4096 && n<=s.budget/4,"recovery reserve must be 4 KiB to one quarter of budget");
     let _guard=rusqlite::Transaction::new_unchecked(&s.db,rusqlite::TransactionBehavior::Immediate)?;
+    discard(&s.dir)?;
     if valid_reserve(&s.dir)? {
         ensure!(reserve_bytes(&s.dir)?==n,"existing recovery reserve is a different size");
         return Ok(());
     }
     let mut charged=crate::store::occupied(&s.db,&s.dir)?;
     if crate::draft19::enabled(&s.db)? {charged=charged.saturating_add(crate::draft19::reserved(&s.db)?);}
-    ensure!(n<=s.budget.saturating_sub(charged),"recovery reserve exceeds remaining collection budget");
-    require(&s.dir,n)?;
-    let path=s.dir.join(RECOVERY);
-    let mut f=File::create_new(&path)?;
-    let result=(||->Result<()>{
-        f.write_all(MAGIC)?;
-        allocate(&f,n)?;
-        if f.metadata()?.len()!=n {
-            io::copy(&mut io::repeat(0).take(n-MAGIC.len() as u64),&mut f)?;
-        }
-        f.sync_all()?;
-        #[cfg(unix)]
-        File::open(&s.dir)?.sync_all()?;
-        Ok(())
-    })();
-    drop(f);
-    if result.is_err(){let _=fs::remove_file(path);}
-    result
+    if n>s.budget.saturating_sub(charged) {return Err(Pressure.into());}
+    install(&s.dir,RECOVERY,MAGIC,n)
+}
+// Do not consume newly released emergency headroom with ordinary
+// work. The next clean writer startup can restore the physical file.
+pub(crate) fn release_for_recovery(dir:&Path)->Result<()>{
+    let n=reserve_bytes(dir)?;
+    if release(dir)? {
+        let _=FLOOR.fetch_update(Relaxed,Relaxed,|floor|Some(floor.saturating_add(n)));
+    }
+    Ok(())
 }
 pub(crate) fn release(dir:&Path)->Result<bool>{
+    crate::live::location::recheck(dir)?;
     if !valid_reserve(dir)? {return Ok(false);}
     fs::remove_file(dir.join(RECOVERY))?;
     #[cfg(unix)]
@@ -228,6 +303,26 @@ mod tests{
         assert_eq!(Space{bytes:90,inodes:None}.remaining(100),0);
         assert_eq!(Space{bytes:900,inodes:Some(0)}.remaining(100),0);
         assert_eq!(Space{bytes:900,inodes:Some(500)}.remaining(100),800);
+    }
+    #[test]
+    fn interrupted_preallocation_stays_charged_and_restarts()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let s=Store::open(dir.path(),Some(16<<20))?;
+        let initial=crate::store::file_bytes(&s.dir)?;
+        let work=s.dir.join(BUILD);
+        fs::create_dir(&work)?;
+        fs::write(work.join("payload"),[7u8;8192])?;
+        assert!(recover(&s).is_err());
+        assert_eq!(fs::read(work.join("payload"))?,[7u8;8192]);
+        File::create_new(work.join(MARK))?;
+        assert_eq!(crate::store::file_bytes(&s.dir)?,initial+8192);
+        recover(&s)?;
+        assert!(!work.exists());
+        provision(&s,65536)?;
+        assert_eq!(crate::store::file_bytes(&s.dir)?,initial+65536);
+        fs::write(s.dir.join(SPARE),[1u8;8192])?;
+        assert!(reusable(&s.dir).is_err());
+        Ok(())
     }
     #[test]
     fn reserve_is_charged_and_unknown_files_survive()->Result<()>{
@@ -296,35 +391,30 @@ pub(crate) fn refill(s:&Store)->Result<u64>{
     if n==0 || !crate::draft19::dynamic(&s.db)? {return Ok(0);}
     ensure!(n>=4096 && n<=s.budget/4,"workspace must be 4 KiB to one quarter of budget");
     let tx=rusqlite::Transaction::new_unchecked(&s.db,rusqlite::TransactionBehavior::Immediate)?;
+    discard(&s.dir)?;
     if spare_size(&s.dir)?>0 {return Ok(0);}
     if n>crate::draft19::dynamic_room(&tx,&s.dir,s.budget)? {return Ok(0);}
-    let path=s.dir.join(SPARE);
-    let mut f=File::create_new(&path)?;
-    let result=(||->Result<()>{
-        f.write_all(HEADER)?;
-        allocate(&f,n)?;
-        if f.metadata()?.len()!=n {io::copy(&mut io::repeat(0).take(n-HEADER.len() as u64),&mut f)?;}
-        f.sync_all()?;
-        #[cfg(unix)]
-        File::open(&s.dir)?.sync_all()?;
-        Ok(())
-    })();
-    drop(f);
-    if result.is_err(){let _=fs::remove_file(path);}
-    result?;
+    install(&s.dir,SPARE,HEADER,n)?;
     Ok(n)
+}
+
+pub(crate) fn reusable(dir:&Path)->Result<u64>{
+    let size=spare_size(dir)?;
+    if size>0 {
+        let mut h=[0u8;HEADER.len()];
+        File::open(dir.join(SPARE))?.read_exact(&mut h)?;
+        ensure!(h==HEADER,"unrecognized workspace file");
+    }
+    Ok(size)
 }
 
 // The reservation for the full encoded size is durable before moving the
 // workspace. A crash before or after rename leaves a conservative charge.
 pub(crate) fn stage(dir:&Path,out:&Path,n:u64)->Result<File>{
-    let available=spare_size(dir)?;
+    let available=reusable(dir)?;
     require(dir,n.saturating_sub(available))?;
     let f=if available>0 {
         let path=dir.join(SPARE);
-        let mut h=[0u8;HEADER.len()];
-        File::open(&path)?.read_exact(&mut h)?;
-        ensure!(h==HEADER,"unrecognized workspace file");
         ensure!(out.symlink_metadata().is_err_and(|e|e.kind()==io::ErrorKind::NotFound),"stage already exists");
         fs::rename(&path,out)?;
         #[cfg(unix)]

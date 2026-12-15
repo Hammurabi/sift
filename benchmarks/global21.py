@@ -10,6 +10,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
+import gzip
+import zlib
 import http.client
 import json
 import os
@@ -91,7 +93,8 @@ def choose(root, previous, path, urls, bodies, target, info):
         with (tmp / "archive").open("w+b") as f:
             try:
                 info["uncompressed_sha256"] = wet.download(path, f)
-            except (FileNotFoundError, ConnectionError, EOFError, http.client.HTTPException) as exc:
+            except (FileNotFoundError, ConnectionError, EOFError, http.client.HTTPException,
+                    TimeoutError, gzip.BadGzipFile, zlib.error) as exc:
                 info["unavailable"] = type(exc).__name__
                 return []
             with target.open("wb") as out:

@@ -71,14 +71,47 @@ fn sql_peak(db:&Connection,dir:&Path)->Result<u64> {
     Ok(store::file_bytes(dir)?.saturating_add(checkpoint).saturating_add(wal).saturating_add(shm))
 }
 
-// The initial in-memory import holds the SQL write lock while writing
-// all files. If the process dies before commit, its empty manifest has
-// no durable reservation. Charge any remaining stages until cleanup.
-// Published stores need no directory scan on the admission path.
+// An append writes several shards inside one SQLite transaction. A crash
+// rolls back that transaction, including any reservation it could have made.
+// Persist an empty marker under publish.lock before creating the first shard.
+const APPEND_MARKER:&str=".sift-append-21";
+
+fn append_pending(root:&Path)->Result<bool> {
+    match root.join(APPEND_MARKER).symlink_metadata() {
+        Ok(info)=>{
+            ensure!(info.is_file() && info.len()==0,"invalid Atlas append marker");
+            Ok(true)
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e.into()),
+    }
+}
+
+fn mark_append(root:&Path)->Result<()> {
+    File::create_new(root.join(APPEND_MARKER))?.sync_all()?;
+    sync_dir(root)
+}
+
+// Only after a durable manifest switch or successful orphan cleanup. Sync
+// the retirements first so a crash cannot free their space prematurely.
+fn clear_append(root:&Path)->Result<()> {
+    if append_pending(root)? {
+        sync_dir(root)?;
+        fs::remove_file(root.join(APPEND_MARKER))?;
+        sync_dir(root)?;
+    }
+    Ok(())
+}
+
+// An interrupted initial bootstrap has no manifest. An interrupted append
+// can leave a valid nonempty manifest plus unreferenced files. Only those
+// two cases require a scan. Never discount unretired ranges or reservations
+// for stages whose payload has yet to reach its full size.
 fn atlas_charge(dir:&Path,active:u64,staged:u64)->Result<u64> {
-    if active!=0 || staged!=0 {return Ok(active.saturating_add(staged));}
+    let accounted=active.saturating_add(staged);
     let root=dir.join(ROOT);
-    if !root.try_exists()? {return Ok(0);}
+    if accounted!=0 && !append_pending(&root)? {return Ok(accounted);}
+    if !root.try_exists()? {return Ok(accounted);}
     ensure!(root.symlink_metadata()?.is_dir(),"invalid snapshot directory");
     let mut total=0u64;
     for entry in fs::read_dir(root)? {
@@ -87,7 +120,7 @@ fn atlas_charge(dir:&Path,active:u64,staged:u64)->Result<u64> {
         let file=entry.path().join("0000/atlas.sft");
         if file.try_exists()? {total=total.saturating_add(file.symlink_metadata()?.len());}
     }
-    Ok(total)
+    Ok(total.max(accounted))
 }
 
 pub(crate) fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
@@ -95,7 +128,7 @@ pub(crate) fn dynamic_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
 }
 
 fn publication_room(db:&Connection,dir:&Path,size:u64)->Result<u64> {
-    headroom(db,dir,size,crate::volume::spare_size(dir)?)
+    headroom(db,dir,size,crate::volume::reusable(dir)?)
 }
 
 fn headroom(db:&Connection,dir:&Path,size:u64,reusable:u64)->Result<u64> {
@@ -471,12 +504,29 @@ fn reclaim(db:&Connection,stop:&AtomicBool)->Result<()> {
     let _=db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     Ok(())
 }
+// A crash can leave enough space reserved to block the background
+// publisher itself. Retire only non-manifest stages under publish.lock,
+// before reserve provisioning and before the pressure controller starts.
+pub(crate) fn recover(s:&Store)->Result<()> {
+    if !enabled(&s.db)? {return Ok(());}
+    let root=s.dir.join(ROOT);
+    if !root.try_exists()? {return Ok(());}
+    ensure!(root.symlink_metadata()?.is_dir(),"invalid snapshot directory");
+    if reserved(&s.db)?==0 && !append_pending(&root)? && atlas_feed::published_bytes(&s.db)?>0 {
+        return Ok(());
+    }
+    let Ok(_lock)=lock(&root.join("publish.lock")) else {return Ok(());};
+    crate::live::location::recheck(&s.dir)?;
+    each_file(&s.db,|name,_|validate_file(&root,&name,metadata(&s.db,&name)?.0,None))?;
+    cleanup(&s.db,&root)
+}
 fn cleanup(db:&Connection,root:&Path)->Result<()> {
     let mut stmt=db.prepare("SELECT file FROM draft_files")?;
     let keep=stmt.query_map([],|r|r.get::<_,String>(0))?
         .map(|s|s.map(|s|s.split('/').next().unwrap().to_owned()))
         .collect::<rusqlite::Result<_>>()?;
     clean(root,&keep)?;
+    clear_append(root)?;
     if reserved(db)?!=0 {
         // Make retirement durable before giving these bytes back to writers.
         sync_dir(root)?;
@@ -497,6 +547,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
     cleanup(db,root)?;
     loop {
         ensure!(!stop.load(Relaxed),"shutdown requested");
+        if maintenance && crate::volume::wal_high(&s.dir)? {break;}
         let mut append=db.prepare("SELECT 1 FROM docs WHERE id<=? LIMIT 1")?.exists([high])?;
         let size=budget(db)?;
         ensure!(size==s.budget,"storage budget changed, retry refresh");
