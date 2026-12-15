@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="540" viewBox="0 0 1040 540" role="img" aria-labelledby="title description">
+<title id="title">SIFT 0.14 on one whole-page archive</title>
+<desc id="description">Comparison of live bytes, top-ten URL overlap, and agreement under strict evidence requirements. Each series has its own denominator.</desc>
+<rect width="1040" height="540" rx="18" fill="#0d192e"/>
+<g font-family="Segoe UI,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="32" y="44" font-size="27" fill="#f1f6ff" font-weight="700" text-anchor="start">How many of the full index’s results survive?</text>
+<text x="32" y="74" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">20,955 pages   ·   10 fixed queries   ·   Each shared URL counts once per query, regardless of rank.</text>
+<text x="32" y="125" font-size="16" fill="#b8cce4" font-weight="600" text-anchor="start">Storage policy</text>
+<text x="337" y="125" font-size="16" fill="#8fc2ff" font-weight="600" text-anchor="end">Live B/page</text>
+<text x="380" y="125" font-size="16" fill="#6de3cd" font-weight="600" text-anchor="start">Top-ten URLs   / 100</text>
+<text x="733" y="125" font-size="16" fill="#ffcc84" font-weight="600" text-anchor="start">Strict evidence URLs   / 81</text>
+<rect x="32" y="139" width="975" height="1" rx="0" fill="#36506b"/>
+<text x="32" y="170" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Impact 512</text>
+<text x="337" y="170" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">715.6</text>
+<rect x="380" y="155" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="155" width="107" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="170" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">41</text>
+<rect x="733" y="155" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="155" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="170" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="32" y="215" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">0.13 with masks</text>
+<text x="337" y="215" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">810.6</text>
+<rect x="380" y="200" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="200" width="243" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="215" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">93</text>
+<rect x="733" y="200" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="200" width="69" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="215" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">26</text>
+<text x="32" y="260" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Boolean lists</text>
+<text x="337" y="260" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">934.7</text>
+<rect x="380" y="245" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="245" width="256" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="260" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">98</text>
+<rect x="733" y="245" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="245" width="122" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="260" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">46</text>
+<text x="32" y="305" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Lists + excerpts</text>
+<text x="337" y="305" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">1092.9</text>
+<rect x="380" y="290" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="290" width="256" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="305" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">98</text>
+<rect x="733" y="290" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="290" width="209" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="305" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<text x="32" y="350" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Lists + excerpts + pairs</text>
+<text x="337" y="350" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">1158.3</text>
+<rect x="380" y="335" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="335" width="261" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="350" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">100</text>
+<rect x="733" y="335" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="335" width="209" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="350" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<text x="32" y="395" font-size="18" fill="#ecf4ff" font-weight="600" text-anchor="start">Wide vocabulary</text>
+<text x="337" y="395" font-size="18" fill="#8fc2ff" font-weight="600" text-anchor="end">1227.9</text>
+<rect x="380" y="380" width="261" height="16" rx="4" fill="#273b56"/>
+<rect x="380" y="380" width="261" height="16" rx="4" fill="#6de3cd"/>
+<text x="654" y="395" font-size="18" fill="#6de3cd" font-weight="700" text-anchor="start">100</text>
+<rect x="733" y="380" width="214" height="16" rx="4" fill="#273b56"/>
+<rect x="733" y="380" width="209" height="16" rx="4" fill="#ffcc84"/>
+<text x="960" y="395" font-size="18" fill="#ffcc84" font-weight="700" text-anchor="start">79</text>
+<rect x="32" y="425" width="975" height="1" rx="0" fill="#36506b"/>
+<text x="32" y="460" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">All rows use Impact 512. Wide covers 8,192 terms. The other supplements cover 4,096.</text>
+<text x="32" y="491" font-size="17" fill="#b8cce4" font-weight="500" text-anchor="start">The reference stores full postings and automatic excerpts at 4,028.6 B/page. Strict hits require body evidence.</text>
+</g></svg>

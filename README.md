@@ -4,14 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.13-tensor"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.13.0--dev-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.14.0--dev-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release13.md">What changed in 0.13</a> ·
+  <a href="docs/release14.md">What changed in 0.14</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -23,14 +23,16 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
-[**0.13 development branch**](docs/release13.md) · [Measured results](docs/measurements-0.13.json) · [Build a compact store](docs/release13.md#build-a-compact-store-with-reference-scores) · [Try a reversible snapshot](docs/release13.md#build-a-reversible-snapshot)
+[**0.14 development results**](docs/release14.md) · [Raw measurements](docs/measurements-0.14.json) · [Build a compact store](docs/release14.md#build-and-use-the-supplement) · [Reversible snapshots](docs/release13.md#build-a-reversible-snapshot) · [0.13 benchmarks](docs/release13.md)
 
-On 20,955 web pages, the new optional compiler raised top-ten URL overlap from **41 to 93 out of 100** at **810.6 live bytes per page**. It uses term counts and document statistics from a matching full index. The test compares ten fixed queries against the full index. Strict evidence overlap stayed at **26/81**. See the [68 additional queries](docs/release13.md#additional-query-families) for the differences between simple and compound searches.
+On 20,955 web pages, the optional compiler reproduced **all 100 reference URLs in the same order** for the ten original queries. The compact store used **1,158.33 live bytes/page** versus 4,028.56 for the full positional index. Strict evidence overlap improved from [26/81 in 0.13](docs/release13.md) to **79/81**. The compiler needs a matching full index during the build.
+
+The **Wide** configuration costs 1,227.92 bytes/page. It also matched all 28 additional Boolean lists in order, and shared **619/665** reference URLs on a separate set of 68 queries. The largest remaining gap was multilingual search. These scores measure agreement with SIFT's full index. The archive has no human relevance labels.
 
 <details>
 <summary>Compare storage, ordinary results and strict evidence</summary>
 
-![SIFT 0.13 whole-page overlap and storage](docs/coverage13.svg)
+![SIFT 0.14 whole-page overlap and storage](docs/coverage14.svg)
 
 </details>
 
@@ -80,7 +82,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12 or 0.13 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12, 0.13 or 0.14 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 

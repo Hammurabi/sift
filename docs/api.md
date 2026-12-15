@@ -191,12 +191,13 @@ On the example collection, this returns a body span from the page titled *Solar 
 | `exact_phrase_verified` | At least one positive, unrestricted quoted literal was requested, and all such literals were found verbatim in the body spans that support the query. |
 | `body_digest` | Hex BLAKE3 fingerprint of the indexed body. SIFT hashes each whitespace-delimited word followed by a zero byte. The digest does not authenticate the page or recover its original HTML. |
 | `spans` | The primary passage and optional additional passages. Each carries `text`, `start_byte` inclusive and `end_byte` exclusive in the stored UTF-8 display text. UI ellipses are excluded. |
+| `source` | Optional. With `reference_passage`, offsets refer to the reference display used to build the supplement. Otherwise they refer to the local display. The outer `tier` always describes the local document. |
 
 Verification is deliberately conservative. Unquoted words permit ASCII case differences. Quotes require the original case, punctuation and spaces. For example, a token search for `"solar grid"` can match `solar, grid`, but the phrase check fails. A clipped terminal word can be withheld. Exclusions still apply to the indexed document. A brief passage cannot demonstrate that a term was absent throughout the document.
 
-Strict evidence queries with exclusions skip sparsely indexed discovery pages because omitted terms could hide a negative match. See [retrieval and filter behavior](search10.md).
+Strict queries with exclusions skip sparse discovery pages by default. With the [optional reference supplement](release14.md#what-qualifies-as-evidence), the server may admit those pages after evaluating the entire expression against exact reference frequencies. Both `SIFT_CHAMPIONS=1` and `SIFT_PROOFS=1` must be set on the server. No new request fields are required. See [retrieval and filter behavior](search10.md).
 
-`evidence_only=true` retains only results with `spans_cover_query=true`. Compact records may contain a publisher description, so strict mode excludes them. Title-only and URL-only matches can also disappear. The filter works inside the retrieval window and may require inspecting many candidates. `candidates` still counts retrieved candidates before this filter. Use `has_more` to page through the verified subset. Quote each span separately, retain its URL and timestamp, and check that the text supports your claim.
+`evidence_only=true` retains only results with `spans_cover_query=true`. A publisher description cannot qualify as a quotation. A compact record requires a separately retained, verified body passage to qualify. Title-only and URL-only matches can also disappear. The filter works inside the retrieval window and may require inspecting many candidates. `candidates` still counts retrieved candidates before this filter. Use `has_more` to page through the verified subset. Quote each span separately, retain its URL and timestamp, and check that the text supports your claim.
 
 ### Overlapping sources
 
