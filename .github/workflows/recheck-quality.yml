@@ -1,0 +1,51 @@
+name: Recheck storage and ranking
+on:
+  push:
+    branches: [sift-012-checks]
+    paths: ['.github/workflows/recheck-quality.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [pages, passages]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore controls and tested release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/old
+          gh run download 49474040515 -n base11 -D "$RUNNER_TEMP"
+          tar xzf "$RUNNER_TEMP/base.tar.gz" -C target/old
+          echo "a44262a68f731039632814a901e5b71d0159d795e422d681495596cb41f0c683  target/old/target/release/sift" | sha256sum --check
+          gh run download 49480955485 -n sift-Linux-X64 -D target/release
+          chmod +x target/release/sift
+          target/release/sift --version
+          lscpu | head -24
+      - name: Compare ranking and coverage
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          set -euo pipefail
+          old=target/old/target/release/sift
+          new=target/release/sift
+          if [[ "$SAMPLE" == passages ]]; then
+            python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/web" --limit 18000
+            python3 -I benchmarks/suite/corpus.py arabic "$RUNNER_TEMP/arabic"
+            for opt in '' '--sweep'; do
+              python3 -I benchmarks/quality12.py --old "$old" --new "$new" --web "$RUNNER_TEMP/web" --arabic "$RUNNER_TEMP/arabic" --output "$RUNNER_TEMP/quality$opt.json" $opt
+            done
+          else
+            python3 -I tests/release11.py "$new" "$old"
+            python3 -I benchmarks/validation12.py --old "$old" --new "$new" --full-object
+            python3 -I benchmarks/validation12.py --old "$old" --new "$new" --full-object --sweep
+          fi
