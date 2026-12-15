@@ -7,16 +7,18 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 fn ingest(store: &mut Store, path: &Path, variant: &str) -> Result<()> {
-    // Historical builds omit the next two lines. The input and batch sizes
-    // stay identical across releases.
-    sift::tokens::configure(matches!(variant, "tokens" | "discovery"));
+    let sparse = matches!(variant, "discovery" | "balanced");
+    sift::tokens::configure(variant == "tokens" || sparse);
     if variant == "discovery" { sift::store::density::configure(640, 3)?; }
-    let tier = if variant == "discovery" { "auto" } else { "full" };
+    if variant == "balanced" { sift::store::density::configure_balanced(896, 3)?; }
+    let tier = if sparse { "auto" } else { "full" };
+    let direct = variant == "direct";
+    let rows = if direct { 4096 } else { 512 };
     let mut expected: i64 = store.db.query_row(
         "SELECT coalesce(max(id),0) FROM docs", [], |row| row.get(0))?;
-    let mut batch = Vec::with_capacity(512);
+    let mut batch = Vec::with_capacity(rows);
     let write = |store: &mut Store, batch| -> Result<()> {
-        let outcomes = store.put_batch(batch)?;
+        let outcomes = if direct { store.put_direct_batch(batch)? } else { store.put_batch(batch)? };
         ensure!(outcomes.iter().all(|v| *v == Outcome::Indexed), "fixture rejected or deduplicated");
         Ok(())
     };
@@ -30,16 +32,19 @@ fn ingest(store: &mut Store, path: &Path, variant: &str) -> Result<()> {
         let title = fields.next().context("missing title")?;
         let text = fields.next().context("missing text")?;
         ensure!(fields.next().is_none() && url == format!("https://bench.example/{id}"), "bad TSV row");
-        batch.push(Document {
+        let mut doc = Document {
             url: url.into(), title: title.into(), text: text.into(), tier: tier.into(),
             timestamp: 1_790_000_000, ..Default::default()
-        });
-        if batch.len() == 512 {
-            write(store, std::mem::replace(&mut batch, Vec::with_capacity(512)))?;
+        };
+        if sparse { sift::store::density::auto_quality(&mut doc); }
+        batch.push(doc);
+        if batch.len() == rows {
+            write(store, std::mem::replace(&mut batch, Vec::with_capacity(rows)))?;
         }
     }
     if !batch.is_empty() { write(store, batch)?; }
     store.pack()?;
+    if variant == "mapped" { sift::segments::build(&store.db)?; }
     let valid: bool = store.db.query_row(
         "SELECT count(*)=? AND count(*)=max(id) AND min(id)=1 FROM docs",
         [expected], |r| r.get(0))?;
@@ -79,6 +84,8 @@ fn main() -> Result<()> {
     ensure!(args.len() == 2 || args.len() == 4, "benchmark_reader DIR [TSV POLICY]");
     let dir = Path::new(&args[1]);
     sift::memory::configure(1024, 1, 0, 0);
+    let policy = std::env::var("BENCH_POLICY").unwrap_or_default();
+    sift::segments::configure(policy != "uncached", policy == "mapped");
     if args.len() == 4 {
         return ingest(&mut Store::open(dir, None)?, Path::new(&args[2]),
                       args[3].to_str().context("invalid policy")?);

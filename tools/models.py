@@ -281,7 +281,7 @@ def main():
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     p.add_argument("--fp16", action="store_true")
     p.add_argument("--cuda-fraction", type=float, default=0.8)
-    p.add_argument("--dim", type=int, choices=[256, 512], default=256)
+    p.add_argument("--dim", type=int, choices=[128, 256, 512], default=256)
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--max-length", type=int, default=256)
     p.add_argument("--batch-size", type=int, default=8)

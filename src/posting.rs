@@ -10,6 +10,8 @@ use anyhow::{ensure, Result};
 
 #[path = "streams.rs"]
 pub(crate) mod streams;
+#[path = "lanes.rs"]
+pub(crate) mod lanes;
 
 pub(crate) fn encode_ordered(posts: &[Posting], lengths: &[u32]) -> Result<Vec<u8>> {
     let legacy = encode(posts)?;

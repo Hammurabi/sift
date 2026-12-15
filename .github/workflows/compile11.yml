@@ -1,0 +1,29 @@
+name: compile11
+on:
+  push:
+    paths: ['.github/workflows/compile11.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: build11-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Tests 1
+        run: |
+          set -euo pipefail
+          cargo test --locked --release --all-targets --no-fail-fast
+          cargo build --locked --release --bin sift --example benchmark_reader
+          python3 -I benchmarks/suite/smoke.py sift
+          cargo test --locked --release --lib measure_posting_codec -- --ignored --nocapture

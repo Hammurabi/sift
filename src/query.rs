@@ -591,7 +591,7 @@ fn candidates(
         let mut meta = db.prepare_cached(&sql)?;
         let mut args = vec![Sql::Integer(0)];
         args.extend_from_slice(&plan.args);
-        let neighbors = if plan.structured {
+        let neighbors = if plan.structured || (plan.expression.is_some() && vector::rerank_only()?) {
             vector::score_ids(db, v, by_id.keys().copied())?
         } else {
             vector::candidates(db, v, WINDOW, !plan.filters.is_empty())?

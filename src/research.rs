@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
+#[path = "research_select.rs"]
+mod select;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Lookup {
@@ -81,6 +84,18 @@ fn changes(db: &Connection, after_id: i64, limit: usize) -> Result<Value> {
     Ok(json!({"results":docs,"next_after_id":next,"has_more":more}))
 }
 
+// A missing row means a withdrawn document. A NULL date means no known
+// publication date, including on indexes built before date collection.
+fn membership(db: &Connection) -> Result<rusqlite::CachedStatement<'_>> {
+    let dates = db.prepare_cached("SELECT 1 FROM sqlite_schema
+        WHERE type='table' AND name='skim_publication'")?.exists([])?;
+    Ok(db.prepare_cached(if dates {
+        "SELECT p.published FROM docs d LEFT JOIN skim_publication p ON d.id=p.id WHERE d.id=?"
+    } else {
+        "SELECT NULL FROM docs WHERE id=?"
+    })?)
+}
+
 fn news(db: &Connection, mut s: Search) -> Result<Value> {
     ensure!(s.offset == 0 && s.limit <= 100, "news supports the first 100 results only");
     let limit = if s.limit == 0 { 10 } else { s.limit };
@@ -89,13 +104,7 @@ fn news(db: &Connection, mut s: Search) -> Result<Value> {
     let mut search = query::search(db, &s)?;
     let hits = search["results"].as_array_mut().context("missing results")?;
     let tx = db.unchecked_transaction()?;
-    let dates = tx.prepare_cached("SELECT 1 FROM sqlite_schema
-        WHERE type='table' AND name='skim_publication'")?.exists([])?;
-    let mut stmt = tx.prepare_cached(if dates {
-        "SELECT p.published FROM docs d LEFT JOIN skim_publication p ON d.id=p.id WHERE d.id=?"
-    } else {
-        "SELECT NULL FROM docs WHERE id=?"
-    })?;
+    let mut stmt = membership(&tx)?;
     let mut results = Vec::new();
     for mut hit in hits.drain(..) {
         let id = hit["id"].as_i64().context("missing document id")?;
@@ -259,6 +268,9 @@ struct Budget {
     max_tokens: Option<usize>,
     max_sources: Option<usize>,
     queries: Option<Vec<String>>,
+    optimize: bool,
+    decompose: bool,
+    suggest_refresh: bool,
 }
 
 // Collapse across queries by body identity, without comparing raw BM25
@@ -270,7 +282,10 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
     ensure!((1..=16384).contains(&cap) && (1..=20).contains(&count),
         "max_tokens must be 1..16384 and max_sources 1..20");
     ensure!(s.offset == 0 && s.limit <= 30, "context requires offset 0 and limit <= 30");
-    let queries = if multi {
+    ensure!(budget.optimize || !(budget.decompose || budget.suggest_refresh),
+        "decompose and suggest_refresh require optimize");
+    ensure!(!budget.decompose || s.vector.is_none(), "decompose excludes query vectors");
+    let mut queries = if multi {
         ensure!(s.q.is_empty() && s.vector.is_none(), "research needs queries without q or vector");
         budget.queries.context("missing queries")?
     } else {
@@ -282,6 +297,8 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
     }), "supply 1..6 nonempty queries of at most 2048 bytes");
     ensure!(queries.iter().map(|q| q.trim()).collect::<BTreeSet<_>>().len() == queries.len(),
         "duplicate research query");
+    let submitted = queries.len();
+    if budget.decompose { select::expand(&mut queries); }
     s.evidence_only = true;
     if s.limit == 0 { s.limit = 20; }
     let mut pool = BTreeMap::<String, Candidate>::new();
@@ -296,7 +313,14 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
         for (position, hit) in results.drain(..).enumerate() {
             let evidence = &hit["evidence"];
             if evidence["spans_cover_query"] != true { continue; }
-            let digest = evidence["body_digest"].as_str().context("missing digest")?.to_owned();
+            let mut digest = evidence["body_digest"].as_str().context("missing digest")?.to_owned();
+            let spans = evidence["spans"].as_array().context("missing spans")?;
+            if budget.optimize {
+                // Only credit another query when the visible quotes match too.
+                for span in spans {
+                    digest.push_str(&format!("/{}-{}", span["start_byte"], span["end_byte"]));
+                }
+            }
             let rank = 1.0 / (21.0 + position as f64);
             if let Some(item) = pool.get_mut(&digest) {
                 item.rank += rank;
@@ -304,7 +328,6 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
                 continue;
             }
             let domain = host(hit["url"].as_str().context("missing URL")?)?;
-            let spans = evidence["spans"].as_array().context("missing spans")?;
             let text = spans.iter().filter_map(|span| span["text"].as_str())
                 .collect::<Vec<_>>().join("\n[…]\n");
             if text.is_empty() { continue; }
@@ -313,6 +336,12 @@ fn context(db: &Connection, input: Value, mut s: Search, multi: bool) -> Result<
                 hit, domain, text, words, rank, span_query:i, query_ids:vec![i],
             });
         }
+    }
+    if budget.optimize {
+        let request = select::Request {
+            cap, count, submitted, queries, warnings, suggest_refresh: budget.suggest_refresh,
+        };
+        return select::pack(db, s, pool.into_values().collect(), request);
     }
     // Recheck membership after all retrieval and optional model calls.
     // Short read transaction ends before any budget calculations.

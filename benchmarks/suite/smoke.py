@@ -20,10 +20,16 @@ def main(name):
                           encoding="utf8")
         data = home/"storage"
         data.mkdir()
-        engine = importlib.import_module(name).Engine(data, cpu)
+        releases = {"sift09": "0.9.0", "sift10": "0.10.0", "sift": "0.11.0"}
+        if name in releases:
+            engine = importlib.import_module("sift").Engine(data, cpu, name)
+        else:
+            engine = importlib.import_module(name).Engine(data, cpu)
         try:
             engine.build(source)
             print(name, engine.version, engine.count(), engine.storage(), flush=True)
+            if name in releases:
+                assert engine.version == releases[name], (name, engine.version, releases[name])
             assert engine.count() == len(docs)
             for k in (10,100):
                 ids = engine.query(["solar","ocean"], k)

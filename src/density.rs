@@ -6,10 +6,14 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+#[path = "balanced.rs"]
+mod balanced;
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Policy {
     pub(super) target: u32,
     pub(super) premium_percent: u8,
+    pub(super) balanced: bool,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -17,11 +21,28 @@ static POLICY: OnceLock<Policy> = OnceLock::new();
 /// Set the discovery writer's mean page target and share of bytes for complete
 /// pages. Configure once, before starting any ingest workers.
 pub fn configure(target: u32, premium_percent: u8) -> Result<()> {
+    configure_writer(target, premium_percent, false)
+}
+
+/// Spend more of the writer's byte budget on phrase and frequency evidence.
+pub fn configure_balanced(target: u32, premium_percent: u8) -> Result<()> {
+    configure_writer(target, premium_percent, true)
+}
+
+fn configure_writer(target: u32, premium_percent: u8, balanced: bool) -> Result<()> {
     ensure!((256..=8192).contains(&target), "target page bytes must be 256..8192");
     ensure!(premium_percent <= 100, "premium percent must be 0..100");
-    let p = Policy { target, premium_percent };
-    ensure!(POLICY.get_or_init(|| p) == &p, "discovery policy already configured");
+    let p = Policy { target, premium_percent, balanced };
+    ensure!(POLICY.get_or_init(|| p) == &p, "density policy already configured");
     Ok(())
+}
+
+/// Apply only to captures from sources without an explicit quality field.
+/// Ordinary imports bypass this hook, even for an explicit score of 0.5.
+pub fn auto_quality(d: &mut Document) {
+    if policy().is_some() {
+        balanced::estimate_quality(d);
+    }
 }
 
 pub(super) fn policy() -> Option<Policy> {
@@ -75,6 +96,7 @@ pub(super) fn stats(db: &Connection, live: u64, n: u64) -> Result<Value> {
             "estimated_premium_bytes":r.get::<_,i64>(3)?,
             "database_bytes_per_document":(n>0).then(|| live as f64 / n as f64),
             "active_target_bytes":p.map(|v| v.target),
+            "active_balanced":p.map(|v| v.balanced),
             "active_premium_percent":p.map(|v| v.premium_percent)
         })))?)
 }
@@ -111,10 +133,17 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .map(move |s| (s.as_ptr() as usize - text.as_ptr() as usize, s))
 }
 
+fn word_hash(w: &str) -> u32 {
+    w.bytes().fold(2166136261u32, |h,c|
+        (h ^ u32::from(c.to_ascii_lowercase())).wrapping_mul(16777619))
+}
+
+const SLOTS: usize = 512;
+
 // Bounded scratch space independent of document length. A collision here can
 // only change which words win a slot. Actual indexed text is always verbatim.
 fn scan(text: &str, window: usize) -> (&str, Vec<Term>) {
-    let mut terms = vec![Term::default(); 512];
+    let mut terms = vec![Term::default(); SLOTS];
     let mut best = (0, 0, 0);
     let mut start = 0;
     let mut score = 0;
@@ -136,9 +165,7 @@ fn scan(text: &str, window: usize) -> (&str, Vec<Term>) {
             width += 1;
         }
         if !digit && !letter { continue; }
-        let h = w.bytes().fold(2166136261u32, |h,c|
-            (h ^ u32::from(c.to_ascii_lowercase())).wrapping_mul(16777619));
-        let slot = (h as usize) % terms.len();
+        let slot = word_hash(w) as usize % terms.len();
         // Give mixed model names and numbers priority, without letting a long
         // string of digits or a URL monopolize the page.
         let weight = width.min(12) + 14 * usize::from(digit) + 12 * usize::from(digit && letter);
@@ -156,11 +183,6 @@ fn scan(text: &str, window: usize) -> (&str, Vec<Term>) {
         }
     }
     terms.retain(|t| t.weight > 0);
-    // Discount repeated boilerplate; a small penalty keeps topic words.
-    terms.sort_unstable_by_key(|t| (
-        std::cmp::Reverse(t.weight * 16 / (16 + t.frequency.ilog2() as usize * 3)),
-        t.start
-    ));
     // Keep short source strings intact, including repetitions and trailing
     // punctuation. The measured frame below may still need a shorter span.
     let span = if text.len() <= window { text } else { &text[best.1..best.2] };
@@ -235,7 +257,12 @@ pub(super) fn select<'a>(
     }
     let scaled = (target as f64 * scale) as usize;
     let allowance = (scaled * 3 / 10).min(crate::memory::display_budget().unwrap_or(u32::MAX) as usize);
-    let (span, terms) = scan(&d.text, (allowance * 3).clamp(96, 1536));
+    let window = (allowance * 3).clamp(96, 1536);
+    let (span, mut terms) = if policy.balanced && d.text.len() <= window {
+        (d.text.as_str(), Vec::new())
+    } else {
+        scan(&d.text, window)
+    };
     let mut chosen = passage(d, span)?;
     // Probe only bounded candidates. Price the actual compressed frame plus
     // any non-derived title instead of charging UTF-8 code points.
@@ -251,7 +278,21 @@ pub(super) fn select<'a>(
         if candidate.2.len() + candidate.3.len() >= price { break; }
         chosen = candidate;
     }
-    let body = lexical(&d.text, chosen.1, &terms, (scaled / 2).clamp(128, 2048));
+    let body = if policy.balanced {
+        let limit = (scaled * 2).clamp(384, 8192);
+        if d.text.len() <= limit {
+            // The store can send the original body and URL straight to FTS.
+            return Ok((1, chosen, None));
+        }
+        balanced::lexical(&d.text, chosen.1, &terms, limit)
+    } else {
+        // Discount repeated boilerplate; a small penalty keeps topic words.
+        terms.sort_unstable_by_key(|t| (
+            std::cmp::Reverse(t.weight * 16 / (16 + t.frequency.ilog2() as usize * 3)),
+            t.start
+        ));
+        lexical(&d.text, chosen.1, &terms, (scaled / 2).clamp(128, 2048))
+    };
     Ok((1, chosen, Some(body)))
 }
 
@@ -290,10 +331,55 @@ mod tests {
     }
 
     #[test]
+    fn balanced_preserves_url_title_frequency_and_strict_evidence() -> Result<()> {
+        use crate::query::{search, Search};
+        let dir = tempfile::tempdir()?;
+        let mut s = super::super::Store::open(dir.path(), None)?;
+        let policy = Policy { target: 896, premium_percent: 0, balanced: true };
+        let d = Document {
+            url: "https://example.org/north/river".into(),
+            title: "Ocean survey".into(),
+            text: "Coastal observations from stations recorded coastal changes along the coastal shelf.".into(),
+            timestamp: 42,
+            quality: 0.5,
+            ..Default::default()
+        };
+        assert_ne!(super::super::signature(&d, Some(policy)),
+            super::super::signature(&d, Some(Policy { balanced: false, ..policy })));
+        {
+            let tx = s.db.transaction()?;
+            let mut batch = crate::columns::Batch::default();
+            super::super::write_weighted(&tx, d, 1_000_000, 1.0, &mut batch, Some(policy))?;
+            batch.finish(&tx)?;
+            tx.commit()?;
+        }
+        assert!(s.db.prepare("SELECT 1 FROM docs WHERE quality=0.5 AND discovery=1")?.exists([])?);
+        let count: i64 = s.db.query_row(
+            "SELECT count(*) FROM occurrences WHERE term='coastal' AND col='body'",
+            [], |r| r.get(0))?;
+        assert_eq!(count, 3);
+        for packed in [false, true] {
+            if packed { s.pack()?; }
+            for (q, strict, hits) in [
+                ("inurl:\"north river\"", false, 1),
+                ("intitle:\"ocean survey\"", false, 1),
+                ("\"coastal changes\"", true, 1),
+                ("coastal -desert", true, 0),
+            ] {
+                let opts = Search { q: q.into(), lexical: true, evidence_only: strict,
+                    ..Default::default() };
+                assert_eq!(search(&s.db, &opts)?["candidates"], hits, "{q}");
+            }
+            s.check()?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn premium_cost_and_transactional_credit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut s = super::super::Store::open(dir.path(), None)?;
-        let policy = Policy {target: 640, premium_percent: 3};
+        let policy = Policy {target: 640, premium_percent: 3, balanced: false};
         {
             let tx = s.db.transaction()?;
             let mut batch = crate::columns::Batch::default();

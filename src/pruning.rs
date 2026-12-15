@@ -2,9 +2,9 @@
 //! Document frequencies are global. Only already admitted, filtered hits
 //! can raise the cutoff. Equal scores must still pass through the ID tie break.
 use super::*;
-use crate::posting::streams;
+use crate::posting::{lanes,streams};
 
-const WIDTH: usize = 128;
+const WIDTH: usize = lanes::WINDOW;
 const WORDS: usize = 16;
 const BUFFER: usize = 384 * 1024;
 type List = Vec<(u32,u32)>;
@@ -130,7 +130,13 @@ fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
 }
 
 #[derive(Default)]
-struct Work { skipped:usize, scored:usize }
+struct Work {
+    skipped:usize,
+    scored:usize,
+    decoded_blocks:usize,
+    or_eliminated:usize,
+    vector_windows:usize,
+}
 
 // Keep one timing pair per skew, anchor size, arity and cutoff bucket.
 // No query text or document data survives. Sample both plans twice, then
@@ -236,6 +242,7 @@ fn score_blocks(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
     let mut weights=[[0u32;WIDTH];WORDS];
     let mut masks=[0u128;WORDS];
     let mut max_tf=[0u32;WORDS];
+    let mut values=[0.0;WIDTH];
     let n=lists.len();
     let mut block=0;
     while block<m.ids.len() {
@@ -324,6 +331,20 @@ fn score_blocks(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
                 }
             }
         }
+        // Form a small term-by-document matrix only for dense windows.
+        // Keep heap updates scalar and ordered, including exact ties.
+        if end-block==WIDTH && n<=4 && eligible.count_ones()>=96 &&
+            lanes::dense(&m.lengths[block..end],&weights[..n],&masks[..n],idf,avg,&mut values) {
+            work.vector_windows+=1;
+            work.scored+=eligible.count_ones() as usize;
+            while eligible!=0 {
+                let j=eligible.trailing_zeros() as usize;
+                eligible&=eligible-1;
+                if values[j]>=*cutoff {*cutoff=offer(Ranked(m.ids[block+j],values[j]))?;}
+            }
+            block=end;
+            continue;
+        }
         while eligible!=0 {
             let j=eligible.trailing_zeros() as usize;
             let bit=1u128<<j;
@@ -340,6 +361,43 @@ fn score_blocks(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
         block=end;
     }
     Ok(())
+}
+
+// If a document without i cannot reach the cutoff, every possible winner
+// lies in i's support. Prefer an already decoded sparse support. Only pay
+// for this extra bound when it can avoid substantial integer decoding.
+fn required_or(count:&[usize;WORDS], coded:&[bool;WORDS], max:&[f64;WORDS],
+               idf:&[f64], pending:usize, cutoff:f64)->Option<usize> {
+    if cutoff<=0.0 || pending==0 {return None;}
+    let mut best=None;
+    for i in 0..idf.len() {
+        if !(1..=32).contains(&count[i]) {continue;}
+        let other=pending-if coded[i] {count[i]} else {0};
+        if other<count[i]*idf.len() {continue;}
+        // Sum the complement directly to avoid cancellation when the
+        // candidate's own contribution is large.
+        let rest:f64=(0..idf.len()).filter(|&j|j!=i).map(|j|max[j]*idf[j]).sum();
+        if rest*SLACK<cutoff && best.is_none_or(|j:usize|(coded[i],count[i])<(coded[j],count[j])) {
+            best=Some(i);
+        }
+    }
+    best
+}
+
+fn anchor_can_win(m:&Map, rows:&[(u32,u32)], anchor:usize, max:&[f64;WORDS],
+                  weights:&[u32;WORDS], idf:&[f64], avg:f64, cutoff:f64)->bool {
+    rows.iter().any(|&(doc,weight)| {
+        let penalty=1.2*(0.25+0.75*m.lengths[doc as usize] as f64/avg);
+        let mut upper=0.0;
+        for i in 0..idf.len() {
+            // Both the hull at the current average and the maximum TF at
+            // this length are upper bounds. Their minimum is tighter.
+            let bound=if i==anchor {saturation(weight,penalty)}
+                      else {max[i].min(saturation(weights[i],penalty))};
+            upper+=idf[i]*bound;
+        }
+        upper*SLACK>=cutoff
+    })
 }
 
 // Combine exact term maxima across each restart interval. The legacy and
@@ -362,6 +420,9 @@ fn score_deferred(m:&Map, batch:&Batch, idf:&[f64], avg:f64, union:bool,
     let mut band=vec![List::new();n];
     for start in (0..batch.slots).step_by(streams::WIDTH) {
         let mut max=[0.0f64;WORDS];
+        let mut weights=[0u32;WORDS];
+        let mut count=[0usize;WORDS];
+        let mut pending=0;
         let mut first=[0usize;WORDS];
         for (i,rows) in batch.lists.iter().enumerate() {
             if coded[i] {continue;}
@@ -372,18 +433,43 @@ fn score_deferred(m:&Map, batch:&Batch, idf:&[f64], avg:f64, union:bool,
                 ensure!(d<m.ids.len(),"posting outside deferred band");
                 let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
                 max[i]=max[i].max(saturation(weight,penalty));
+                weights[i]=weights[i].max(weight);
                 cursors[i]+=1;
             }
+            count[i]=cursors[i]-first[i];
         }
         for (i,_,head) in &streams {
             if let Some(b)=head {
-                if b.start()==start {max[*i]=b.upper();}
+                if b.start()==start {
+                    max[*i]=b.upper();
+                    weights[*i]=b.max_weight();
+                    count[*i]=b.count();
+                    pending+=b.count();
+                }
             }
         }
         let upper:f64=(0..n).map(|i|max[i]*idf[i]).sum();
-        let needed=(union || !max[..n].contains(&0.0)) && upper*SLACK>=*cutoff;
+        let mut needed=(union || !max[..n].contains(&0.0)) && upper*SLACK>=*cutoff;
+        let mut decoded=None;
+        let mut eliminated=false;
+        if needed && union {
+            if let Some(a)=required_or(&count,&coded,&max,idf,pending,*cutoff) {
+                let rows=if coded[a] {
+                    let b=streams.iter().find(|(i,_,_)|*i==a)
+                        .and_then(|(_,_,head)|head.as_ref()).context("missing OR anchor")?;
+                    band[a].clear();
+                    b.score(|d,w|{band[a].push((d,w)); Ok(())})?;
+                    work.decoded_blocks+=1;
+                    decoded=Some(a);
+                    &band[a][..]
+                } else {&batch.lists[a][first[a]..cursors[a]]};
+                needed=anchor_can_win(m,rows,a,&max,&weights,idf,avg,*cutoff);
+                eliminated=!needed;
+            }
+        }
         if needed {
             for i in 0..n {
+                if decoded==Some(i) {continue;}
                 band[i].clear();
                 if !coded[i] {band[i].extend_from_slice(&batch.lists[i][first[i]..cursors[i]]);}
             }
@@ -391,7 +477,12 @@ fn score_deferred(m:&Map, batch:&Batch, idf:&[f64], avg:f64, union:bool,
         for (i,cursor,head) in &mut streams {
             if let Some(b)=head {
                 if b.start()!=start {continue;}
-                if needed { b.score(|d,w|{band[*i].push((d,w)); Ok(())})?; }
+                if decoded!=Some(*i) {
+                    if needed {
+                        b.score(|d,w|{band[*i].push((d,w)); Ok(())})?;
+                        work.decoded_blocks+=1;
+                    } else if eliminated {work.or_eliminated+=1;}
+                }
                 *head=cursor.next()?;
             }
         }
@@ -434,6 +525,134 @@ pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, un
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // In three bands the two independent maxima beat the threshold, but
+    // one occurs only on very long pages. In the last band ties replace
+    // existing winners. Reverse IDs and filtering exercise both boundaries.
+    #[test]
+    fn required_or_skips_payloads_and_keeps_late_ties()->Result<()> {
+        let m=Map{ids:(1..=4096).rev().collect(),lengths:(0..4096).map(|d|
+            if d<2048 || (d>=3584 && d%64==0) {440}
+            else if d%64==0 {2000} else {100}).collect()};
+        let docs:Vec<_>=(0..4096).map(|doc|Posting{
+            doc,positions:vec![if m.lengths[doc as usize]==100 {doc%97} else {doc%379}]
+        }).collect();
+        let rare:Vec<_>=docs.iter().filter(|p|p.doc<2048 || p.doc%64==0).cloned().collect();
+        let dense=posting::encode_ordered(&docs,&m.lengths)?;
+        let sparse=posting::encode_ordered(&rare,&m.lengths)?;
+        let dense_prefix=streams::impacts(&dense)?.expect("blocked common term");
+        let sparse_prefix=streams::impacts(&sparse)?.expect("blocked rare term");
+        let dense_rows=posting::frequencies(&dense,4096,None)?;
+        let sparse_rows=posting::frequencies(&sparse,4096,None)?;
+        let rank=|plan:usize|->Result<(Vec<(i64,u64)>,Work)> {
+            let mut top=BinaryHeap::new();
+            let mut cutoff=0.;
+            let mut work=Work::default();
+            let mut offer=|r:Ranked| {
+                if r.0%5!=0 {
+                    top.push(r);
+                    if top.len()>11 {top.pop();}
+                }
+                Ok(if plan!=0 && top.len()==11 {top.peek().unwrap().1} else {0.0})
+            };
+            if plan==0 {
+                // Independent scalar reference, without score_blocks or any
+                // bounds. No shared SIMD path can hide a mismatch.
+                for & (d,w) in &dense_rows {
+                    let penalty=1.2*(0.25+0.75*m.lengths[d as usize] as f64/220.);
+                    let mut score=saturation(w,penalty);
+                    if let Ok(i)=sparse_rows.binary_search_by_key(&d,|p|p.0) {
+                        score+=saturation(sparse_rows[i].1,penalty);
+                    }
+                    offer(Ranked(m.ids[d as usize],score))?;
+                }
+            } else {
+                let mut batch=Batch{seg:1,slots:4096,lists:vec![List::new();2],
+                    deferred:vec![(0,4096,dense_prefix.to_vec())]};
+                if plan==1 {batch.lists[1]=sparse_rows.clone();}
+                else {batch.deferred.push((1,rare.len(),sparse_prefix.to_vec()));}
+                score_deferred(&m,&batch,&[1.,1.],220.,true,&mut offer,&mut cutoff,&mut work)?;
+            }
+            Ok((top.into_sorted_vec().into_iter().map(|r|(r.0,r.1.to_bits())).collect(),work))
+        };
+        let reference=rank(0)?.0;
+        assert!(reference.iter().any(|&(id,_)|id<=512));
+        for plan in [1,2] {
+            let (found,work)=rank(plan)?;
+            assert_eq!(found,reference);
+            assert_eq!(work.or_eliminated,3);
+            assert_eq!(work.decoded_blocks,if plan==1 {5} else {13});
+            assert_eq!(work.vector_windows>0,lanes::accelerated());
+            println!("OR_BOUND deferred={plan} decoded={} eliminated={} vector_windows={}",
+                work.decoded_blocks,work.or_eliminated,work.vector_windows);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn required_or_never_discards_a_tied_complement() {
+        let mut count=[0;WORDS];
+        count[..3].copy_from_slice(&[4,256,512]);
+        let mut max=[0.;WORDS];
+        max[..3].copy_from_slice(&[2.0,1.25,0.75]);
+        let coded=[true;WORDS];
+        for threshold in [0.0,2.0,2.0+4.0*f64::EPSILON] {
+            assert_eq!(required_or(&count,&coded,&max,&[1.;3],772,threshold),None);
+        }
+        assert_eq!(required_or(&count,&coded,&max,&[1.;3],772,2.01),Some(0));
+    }
+
+    #[test]
+    fn randomized_required_or_keeps_every_possible_winner() {
+        let mut seed=4391u32;
+        let mut random=|n:u32| {
+            seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((u64::from(seed)*u64::from(n))>>32) as u32
+        };
+        let mut probes=0;
+        let mut skipped=0;
+        for trial in 0..1024 {
+            let n=2+random(15) as usize;
+            let docs=64;
+            let avg=10f64.powf(random(40) as f64/10.);
+            let map=Map{ids:(1..=docs as i64).collect(),
+                lengths:(0..docs).map(|_|1+random(20000)).collect()};
+            let idf:Vec<_>=(0..n).map(|_|10f64.powf((random(81) as f64-60.)/10.)).collect();
+            let anchor=random(n as u32) as usize;
+            let mut rows=vec![List::new();n];
+            let mut real=[0f64;64];
+            let mut count=[0;WORDS];
+            let mut max=[0f64;WORDS];
+            let mut weights=[0u32;WORDS];
+            for i in 0..n {
+                for d in 0..docs {
+                    let take=if i==anchor {d==0 || random(32)==0} else {random(4)!=0};
+                    if !take {continue;}
+                    let w=1+random(200);
+                    rows[i].push((d as u32,w));
+                    count[i]+=1;
+                    let penalty=1.2*(0.25+0.75*map.lengths[d] as f64/avg);
+                    let term=saturation(w,penalty);
+                    max[i]=max[i].max(term);
+                    weights[i]=weights[i].max(w);
+                    real[d]+=idf[i]*term;
+                }
+            }
+            let pending=count.iter().sum();
+            let winner=real.into_iter().fold(0f64,f64::max);
+            let naive:f64=(0..n).map(|i|max[i]*idf[i]).sum();
+            for cutoff in [winner, (winner+naive)*0.5] {
+                if let Some(a)=required_or(&count,&[true;WORDS],&max,&idf,pending,cutoff) {
+                    probes+=1;
+                    if !anchor_can_win(&map,&rows[a],a,&max,&weights,&idf,avg,cutoff) {
+                        skipped+=1;
+                        assert!(winner<cutoff,"false negative in trial {trial}");
+                    }
+                }
+            }
+        }
+        assert!(probes>skipped && skipped>0);
+    }
     #[test]
     fn adaptive_and_keeps_exploring() {
         for faster in [true,false] {

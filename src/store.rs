@@ -203,7 +203,7 @@ pub(crate) fn file_bytes(dir: &Path) -> Result<u64> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(bytes)
+    Ok(bytes.saturating_add(crate::segments::file_bytes(dir)?))
 }
 
 fn db_path(dir: &Path) -> Result<PathBuf> {
@@ -225,7 +225,7 @@ fn configure(db: &Connection) -> Result<()> {
     db.execute_batch(&format!(
         "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
         PRAGMA cache_size=-{}; PRAGMA mmap_size={};",
-        crate::memory::page_kib(), crate::memory::mmap_bytes(),
+        crate::memory::page_kib(), crate::segments::primary_mmap_bytes(),
     ))?;
     Ok(())
 }
@@ -485,7 +485,7 @@ impl Store {
         self.write_batch(docs, true, Source::Import)
     }
 
-    pub(crate) fn put_direct_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+    pub fn put_direct_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
         self.write_batch(docs, false, Source::Direct)
     }
 
@@ -535,6 +535,9 @@ impl Store {
                 "unknown tier"
             );
             d.title = clean(&d.title, 1024);
+            if source == Source::Live {
+                density::auto_quality(d);
+            }
             if d.title.is_empty() {
                 d.title = clean(&d.text, 120);
             }
@@ -545,6 +548,7 @@ impl Store {
             }
             if d.embedding.is_none()
                 && embed
+                && crate::vector::should_embed(d.quality)?
                 && !blocked(&self.db, &d.url)?
                 && (source == Source::Live || !withdrawal(&self.db, &d.url, Marker::Check)?)
                 && !self
@@ -660,7 +664,7 @@ impl Store {
                 AND n_blocked=(SELECT count(*) FROM blocked)
                 AND n_queue=(SELECT count(*) FROM skim_queue))",
             "SELECT 1 WHERE (SELECT count(*) FROM vector_codes) <> COALESCE((SELECT population FROM vector_meta),0)",
-            "SELECT 1 FROM vector_codes JOIN vector_meta ON singleton=1 WHERE 8*length(code)<>dim LIMIT 1",
+            crate::vector::CHECK_SQL,
 
         ] {
             ensure!(!self.db.prepare(sql)?.exists([])?,"integrity failure: {sql}");
@@ -779,7 +783,11 @@ fn signature(d: &Document, policy: Option<density::Policy>) -> [u8; 16] {
     h.update(&d.quality.to_bits().to_le_bytes());
     if matches!(d.tier.as_str(), "" | "auto") {
         if let Some(p) = policy {
-            h.update(b"discovery-v1");
+            if p.balanced {
+                h.update(b"balanced-v1");
+            } else {
+                h.update(b"discovery-v1");
+            }
             h.update(&p.target.to_le_bytes());
             h.update(&[p.premium_percent]);
         }
@@ -800,6 +808,7 @@ fn signature(d: &Document, policy: Option<density::Policy>) -> [u8; 16] {
             h.update(&value.to_bits().to_le_bytes());
         }
         h.update(std::env::var("SIFT_EMBED_MODEL").unwrap_or_default().as_bytes());
+        crate::vector::signature(&mut h);
     }
     let mut out = [0u8; 16];
     out.copy_from_slice(&h.finalize().as_bytes()[..16]);
@@ -1018,7 +1027,10 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     };
     let fixed = d.url.len() + d.title.len() + 256
         + d.links.len().min(16) * 17
-        + d.embedding.as_ref().map_or(0, |v| v.len() / 8 + 120);
+        + match &d.embedding {
+            Some(v) => crate::vector::payload_bytes(v.len(), d.quality)? + 120,
+            None => 0,
+        };
     let (class, selected, sparse) = if let Some(p) = policy {
         density::select(db, &d, p, fixed, prior, old.map_or(0, |o| o.2 as u64))?
     } else {
@@ -1026,6 +1038,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     };
     let (tier, kept, stored_title, packed) = selected;
     let (body_terms, url_terms) = match sparse.as_deref() {
+        Some(terms) if policy.is_some_and(|p| p.balanced) => (terms, d.url.as_str()),
         Some(terms) => (terms, host),
         None => (d.text.as_str(), d.url.as_str()),
     };
@@ -1082,7 +1095,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
                 db.execute("UPDATE sift_epoch SET score=random() WHERE id=1", [])?;
             }
             if let Some(v) = d.embedding.as_deref() {
-                crate::vector::index(db, id, v)?;
+                crate::vector::index_with_quality(db, id, v, d.quality)?;
             } else {
                 crate::vector::remove(db, id)?;
             }
@@ -1112,7 +1125,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         .execute(params![id, d.title, body_terms, url_terms])?;
     crate::ranking::record(db, id, &d)?;
     if let Some(v) = d.embedding {
-        crate::vector::index(db, id, &v)?;
+        crate::vector::index_with_quality(db, id, &v, d.quality)?;
     }
     Ok(if old.is_some() {
         Outcome::Updated

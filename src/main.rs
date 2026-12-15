@@ -40,11 +40,26 @@ struct Cli {
     /// Store selected positions on new automatic-tier pages. Reduces phrase recall.
     #[arg(long, global = true)]
     discovery: bool,
-    /// Soft mean size for discovery pages, including index and database overhead.
-    #[arg(long, global=true, requires="discovery", value_parser=clap::value_parser!(u32).range(256..=8192))]
+    /// Keep term frequencies and longer passages for automatic-tier pages.
+    #[arg(long, global = true, conflicts_with = "discovery")]
+    balanced: bool,
+    /// Disable the per-reader cache of verified immutable posting blocks.
+    #[arg(long, global = true)]
+    no_segment_cache: bool,
+    /// Read a previously built immutable segment snapshot when available.
+    #[arg(long, global = true)]
+    mmap_segments: bool,
+    /// Opt in to transient aggregate demand signals for scheduling crawls.
+    #[arg(long, global = true)]
+    learn_misses: bool,
+    /// Disable automatic direct packing for bulk ingestion.
+    #[arg(long, global = true)]
+    staged: bool,
+    /// Soft mean size for discovery or balanced pages, including database overhead.
+    #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(256..=8192))]
     target_page_bytes: Option<u32>,
-    /// Target share of discovery bytes reserved for full positional pages.
-    #[arg(long, global=true, requires="discovery", value_parser=clap::value_parser!(u8).range(0..=100))]
+    /// Target share of bytes reserved for full positional pages.
+    #[arg(long, global=true, value_parser=clap::value_parser!(u8).range(0..=100))]
     premium_percent: Option<u8>,
     #[command(flatten)]
     auto: runtime::Config,
@@ -112,7 +127,7 @@ enum Action {
         /// Prefer relevant hits that add new information.
         #[arg(long)]
         explore: bool,
-        /// JSON array of 256 or 512 floats in the configured embedding space.
+        /// JSON array of 128, 256 or 512 floats in the configured embedding space.
         #[arg(long)]
         vector: Option<String>,
     },
@@ -143,6 +158,8 @@ enum Action {
     Check,
     /// Seal mutable postings, reclaim deleted slots and coalesce adjacent segments.
     Pack,
+    /// Build an optional, replaceable snapshot for --mmap-segments.
+    MapSegments,
     /// Perform bounded index maintenance, incremental vacuum and checkpoint.
     Maintain,
     /// Time repeated local lexical queries. Requires an existing index.
@@ -213,7 +230,23 @@ fn run() -> Result<Value> {
     let args = Cli::parse();
     ensure!(!args.auto.emergency_read_only || args.action.is_none(),
             "--emergency-read-only starts its own listener and cannot be combined with commands");
-    sift::tokens::configure(args.token_compression || args.discovery);
+    ensure!(args.discovery || args.balanced || (args.target_page_bytes.is_none() && args.premium_percent.is_none()),
+        "use --discovery or --balanced with --target-page-bytes or --premium-percent");
+    let force_direct = match &args.action {
+        Some(Action::Import(opts)) => opts.direct_pack,
+        Some(Action::Seed(opts)) => opts.direct_pack,
+        _ => false,
+    };
+    ensure!(!args.staged || !(force_direct || args.auto.direct_pack),
+        "--staged conflicts with --direct-pack");
+    ingest::configure_staging(args.staged);
+    sift::segments::configure(!args.no_segment_cache, args.mmap_segments);
+    crawl::configure_demand(args.learn_misses);
+    sift::tokens::configure(args.token_compression || args.discovery || args.balanced);
+    if args.balanced {
+        sift::store::density::configure_balanced(args.target_page_bytes.unwrap_or(896),
+            args.premium_percent.unwrap_or(3))?;
+    }
     if args.no_display_cache { sift::memory::disable_display_cache(); }
     if args.discovery {
         sift::store::density::configure(args.target_page_bytes.unwrap_or(640),
@@ -242,7 +275,7 @@ fn run() -> Result<Value> {
     }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
-    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
+    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::MapSegments | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
         Some(runtime::acquire(&dir)?)
     } else {
         None
@@ -317,6 +350,7 @@ fn run() -> Result<Value> {
             Ok(json!({"integrity":"ok"}))
         }
         Action::Pack => store.pack(),
+        Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {
             store.maintain()?;
             store.stats()

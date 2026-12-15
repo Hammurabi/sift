@@ -1,12 +1,11 @@
-//! Session-local discovery priorities. Learn how often a URL family yields
+//! Bounded discovery priorities. Learn how often a URL family yields
 //! a new page or a changed body, and the decoded response cost of trying.
-//! Keep model parameters, sketches, and family counters in RAM only.
+//! Persist aggregate counts only, never text sketches, terms or factors.
 #[path = "discovery.rs"]
 mod discovery;
-use std::{
-    collections::hash_map::RandomState,
-    hash::{BuildHasher, Hash, Hasher},
-};
+#[path = "family_cache.rs"]
+mod family_cache;
+use std::{collections::hash_map::RandomState, path::PathBuf};
 use url::{Position, Url};
 
 const SLOTS: usize = 4096;
@@ -56,6 +55,9 @@ struct Bucket {
 #[derive(Default)]
 pub(super) struct Predictor {
     hash: RandomState,
+    family_salt: [u8; 32],
+    dir: PathBuf,
+    cache: family_cache::Cache,
     slots: Vec<Bucket>,
     signals: discovery::Signals,
 }
@@ -64,12 +66,13 @@ impl Predictor {
     fn key(&self, url: &Url) -> u64 {
         // Group by origin, first directory, and presence of a query.
         // Never use individual article IDs, query values or raw text.
-        let mut h = self.hash.build_hasher();
-        url[..Position::BeforePath].hash(&mut h);
+        let mut h = blake3::Hasher::new_keyed(&self.family_salt);
+        h.update(url[..Position::BeforePath].as_bytes());
+        h.update(&[0]);
         let path = url.path().trim_start_matches('/');
-        path.split_once('/').map_or("", |(dir, _)| dir).hash(&mut h);
-        url.query().is_some().hash(&mut h);
-        h.finish()
+        h.update(path.split_once('/').map_or("", |(dir, _)| dir).as_bytes());
+        h.update(&[u8::from(url.query().is_some())]);
+        u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap())
     }
 
     pub(super) fn observe(&mut self, raw: &str, revisit: bool, useful: bool, bytes: usize) {
@@ -86,16 +89,19 @@ impl Predictor {
         }
         let counts = if revisit { &mut slot.revisit } else { &mut slot.initial };
         counts.add(useful, bytes);
+        self.cache.mark(tag as usize % SLOTS);
         if !revisit { self.signals.train(&self.hash, &url, useful, bytes); }
     }
 
     pub(super) fn score(&self, url: &Url, base: i64) -> i64 {
         // Leave trap sampling, sitemap hints and rotation eligibility intact.
-        if self.slots.is_empty() || base < 25 || url.path().rsplit('.').next()
+        if base < 25 || url.path().rsplit('.').next()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("gz"))
         {
             return base;
         }
+        let base = (base + super::demand::bonus(&self.dir, url)).min(60);
+        if self.slots.is_empty() { return base; }
         let tag = self.key(url);
         let slot = &self.slots[tag as usize % SLOTS];
         if slot.tag != tag {

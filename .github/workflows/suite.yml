@@ -16,7 +16,7 @@ jobs:
       matrix:
         engine: [pisa, lucene, tantivy, sift]
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
         with:
@@ -27,6 +27,12 @@ jobs:
         with:
           ref: 41fe4f1c7b49573e364aa1dc8c53fbf227a099de
           path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.engine == 'sift'
+        with:
+          ref: 0f16f31b8132fc962c765cfffb4df1162076e29e
+          path: baseline10
           persist-credentials: false
       - uses: actions/setup-java@v4
         if: matrix.engine == 'lucene'
@@ -41,20 +47,31 @@ jobs:
           set -euo pipefail
           bash "benchmarks/suite/$ENGINE.sh"
           case "$ENGINE" in
-            sift) bash benchmarks/suite/sift09.sh
-              tar czf ../sift.tar.gz target/release/examples/benchmark_reader target/suite/sift09/benchmark_reader ;;
+            sift)
+              bash benchmarks/suite/sift10.sh
+              bash benchmarks/suite/sift09.sh
+              tar czf ../sift.tar.gz target/release/examples/benchmark_reader \
+                target/suite/sift09/benchmark_reader target/suite/sift10/benchmark_reader ;;
             tantivy) tar czf ../tantivy.tar.gz target/suite/tantivy/build/release/suite-tantivy ;;
             lucene|pisa) tar czf "../$ENGINE.tar.gz" "target/suite/$ENGINE" ;;
           esac
+      - name: Check inserts, stored texts, counts and OR matches
+        working-directory: current
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          python3 -I benchmarks/suite/smoke.py "$ENGINE"
+          if [[ "$ENGINE" == sift ]]; then
+            python3 -I benchmarks/suite/smoke.py sift09
+            python3 -I benchmarks/suite/smoke.py sift10
+          fi
       - uses: actions/upload-artifact@v5
         with:
           name: suite-${{ matrix.engine }}
           path: '*.tar.gz'
           if-no-files-found: error
           retention-days: 2
-      - name: Check inserts, stored texts, counts and OR matches
-        working-directory: current
-        run: python3 -I benchmarks/suite/smoke.py "${{ matrix.engine }}"
   measure:
     needs: adapters
     strategy:
@@ -108,7 +125,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for name in sqlite sift09 sift tokens discovery lucene tantivy elastic meili typesense vespa pisa; do
+          for name in sqlite sift09 sift10 lucene tantivy elastic meili typesense vespa pisa sift tokens discovery balanced direct uncached mapped; do
             echo "Testing $name at $(date -u)"
             case "$name" in
               elastic|meili|typesense|vespa)
@@ -140,7 +157,7 @@ jobs:
           pattern: measurements-*
           path: results
       - name: Check matching inputs and generate tables and charts
-        run: python3 -I benchmarks/suite/report.py results report
+        run: python3 -I benchmarks/suite/report11.py results report
       - uses: actions/upload-artifact@v5
         with:
           name: comparison

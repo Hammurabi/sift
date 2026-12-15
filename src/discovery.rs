@@ -6,6 +6,8 @@ const FAMILIES: usize = 2048;
 const WIDTH: usize = 4;
 const ROWS: usize = 512;
 const SHINGLES: usize = 12;
+const WORDS: usize = 384;
+const EDGE: usize = 16;
 
 #[derive(Default, Clone, Copy)]
 struct Family {
@@ -14,6 +16,37 @@ struct Family {
     visits: u16,
     render_misses: u8,
     probes: u8,
+    template: u64,
+    fingerprint: u64,
+    words: u16,
+}
+
+// Count 64 independent projection signs in parallel. Nine bit planes are
+// enough for any prefix of 384 words. Compare all 64 counts to floor(n/2)
+// from the most significant plane, breaking ties towards zero.
+fn simhash(words: &[u64]) -> u64 {
+    debug_assert!(words.len() <= WORDS);
+    let mut planes = [0_u64; 9];
+    for &word in words {
+        let mut carry = word;
+        for plane in &mut planes {
+            let next = *plane & carry;
+            *plane ^= carry;
+            carry = next;
+            if carry == 0 { break; }
+        }
+    }
+    let mut equal = u64::MAX;
+    let mut greater = 0;
+    for (bit, &plane) in planes.iter().enumerate().rev() {
+        if (words.len() / 2) & (1 << bit) == 0 {
+            greater |= equal & plane;
+            equal &= !plane;
+        } else {
+            equal &= plane;
+        }
+    }
+    greater
 }
 
 #[derive(Default)]
@@ -92,16 +125,18 @@ impl Signals {
     // Approximate resemblance with the 12 smallest distinct keyed hashes
     // of four-word shingles. Compare aligned hash ranks through four lookup
     // slots, then require 10 common samples. Work is bounded per article.
-    pub(super) fn similar(&mut self, hash: &std::collections::hash_map::RandomState,
-                          body: &str) -> bool {
+    fn resemblance(&mut self, hash: &std::collections::hash_map::RandomState,
+                   tag: u64, body: &str) -> (bool, bool) {
         use std::hash::BuildHasher;
-        if body.len() < 256 { return false; }
+        if body.len() < 256 { return (false, false); }
         let mut sketch = [u64::MAX; SHINGLES];
         let mut window = [0u64; 4];
+        let mut tokens = [0u64; WORDS];
         let mut words = 0;
-        for word in body.split_whitespace().take(384) {
+        for word in body.split_whitespace().take(WORDS) {
             window.rotate_left(1);
             window[3] = hash.hash_one(word);
+            tokens[words] = window[3];
             words += 1;
             if words < 4 { continue; }
             let h = hash.hash_one(window);
@@ -111,7 +146,7 @@ impl Signals {
                 sketch[i] = h;
             }
         }
-        if words < 48 || sketch[SHINGLES-1] == u64::MAX { return false; }
+        if words < 48 || sketch[SHINGLES-1] == u64::MAX { return (false, false); }
         if self.samples.is_empty() { self.samples.resize(2048, [u64::MAX; SHINGLES]); }
         let mut similar = false;
         for &h in &sketch[..4] {
@@ -124,13 +159,30 @@ impl Signals {
             let slot = h as usize % self.samples.len();
             self.samples[slot] = sketch;
         }
-        similar
+        // A repeated header and footer in a URL family can dominate the
+        // shingle sketch. For these pairs compare interior word projections,
+        // tolerant of sentence reorderings but strict about new content.
+        let template = hash.hash_one((&tokens[..EDGE], &tokens[words-EDGE..words]));
+        let fingerprint = simhash(&tokens[EDGE..words-EDGE]);
+        let f = self.family(tag);
+        let shared = f.words != 0 && f.template == template;
+        if shared {
+            similar = words.abs_diff(usize::from(f.words)) <= words / 8
+                && (f.fingerprint ^ fingerprint).count_ones() <= 5;
+        }
+        f.template = template;
+        f.fingerprint = fingerprint;
+        f.words = words as u16;
+        (similar, shared)
     }
 }
 
 impl Predictor {
-    pub(in crate::crawl) fn similar(&mut self, body: &str) -> bool {
-        self.signals.similar(&self.hash, body)
+    pub(in crate::crawl) fn resemblance(&mut self, raw: &str, body: &str) -> (bool, bool) {
+        if body.len() < 256 { return (false, false); }
+        let Ok(url) = Url::parse(raw) else { return (false, false) };
+        let key = self.key(&url);
+        self.signals.resemblance(&self.hash, key, body)
     }
 
     pub(in crate::crawl) fn render_result(&mut self, raw: &str, useful: bool) {
@@ -145,8 +197,12 @@ impl Predictor {
         let Ok(u) = Url::parse(raw) else { return false };
         let key = self.key(&u);
         let f = self.signals.family(key);
-        if f.render_misses < 3 { return false; }
-        f.probes = (f.probes + 1) % 4;
+        // Only confirmed NoGain outcomes increase the interval. Retain a
+        // periodic probe even for the least productive browser candidates.
+        let period = match f.render_misses {
+            0..=2 => return false, 3..=5 => 4, 6..=8 => 8, _ => 16,
+        };
+        f.probes = (f.probes + 1) % period;
         f.probes != 0
     }
 
@@ -206,6 +262,11 @@ mod tests {
         assert!(!model.skip_render("https://news.example/gallery/a"));
         for _ in 0..3 { assert!(model.skip_render(x)); }
         assert!(!model.skip_render(x));
+        for period in [8, 16, 16] {
+            for _ in 0..3 { model.render_result(x, false); }
+            for _ in 1..period { assert!(model.skip_render(x)); }
+            assert!(!model.skip_render(x));
+        }
         model.render_result(x, true);
         assert!(!model.skip_render(x));
     }
@@ -214,10 +275,41 @@ mod tests {
     fn repeated_content_does_not_require_byte_identity() {
         let mut model = Predictor::default();
         let text = (0..160).map(|n| format!("planet{n}")).collect::<Vec<_>>().join(" ");
-        assert!(!model.similar(&text));
-        assert!(model.similar(&format!("{text} updated")));
-        assert!(!model.similar("short"));
-        assert!(!model.similar(&text.replace("planet", "comet")));
+        let page = "https://example.test/article/a";
+        assert!(!model.resemblance(page, &text).0);
+        assert!(model.resemblance(page, &format!("{text} updated")).0);
+        assert!(!model.resemblance(page, "short").0);
+        assert!(!model.resemblance(page, &text.replace("planet", "comet")).0);
+    }
+
+    #[test]
+    fn repeated_templates_need_matching_interiors() {
+        let mut model = Predictor::default();
+        let article = |content: &str| format!("{} {content} {}", "menu ".repeat(EDGE), "links ".repeat(EDGE));
+        let page = "https://example.test/article/a";
+        let mut words = (0..120).map(|n| format!("planet{n}")).collect::<Vec<_>>();
+        assert_eq!(model.resemblance(page, &article(&words.join(" "))), (false, false));
+        words.reverse();
+        assert_eq!(model.resemblance(page, &article(&words.join(" "))), (true, true));
+        let other = words.join(" ").replace("planet", "asteroid");
+        assert_eq!(model.resemblance(page, &article(&other)), (false, true));
+        assert!(!model.resemblance("https://other.test/a", &article(&other)).1);
+    }
+
+    #[test]
+    fn bit_planes_match_the_scalar_majority_including_ties() {
+        let words: [u64; WORDS] = std::array::from_fn(|i|
+            (i as u64).wrapping_mul(0x9e3779b97f4a7c15));
+        for n in [0, 1, 2, 3, 47, 48, 255, 256, WORDS] {
+            let mut expected = 0;
+            for b in 0..64 {
+                let mask = 1u64 << b;
+                if words[..n].iter().filter(|&&x| x & mask != 0).count() > n / 2 {
+                    expected |= mask;
+                }
+            }
+            assert_eq!(simhash(&words[..n]), expected);
+        }
     }
 
     #[test]

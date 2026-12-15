@@ -1,4 +1,4 @@
-//! Binary retrieval for 256- or 512-component embeddings. Documents keep only
+//! Binary retrieval for 128-, 256- or 512-component embeddings. Documents keep only
 //! signs. The query keeps its magnitudes for asymmetric cosine scoring.
 //! Network access is separate from SQLite and opt-in per service.
 
@@ -13,21 +13,39 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use url::{Host, Url};
 
+#[path = "projections.rs"]
+mod projections;
+pub(crate) use projections::{payload_bytes, rerank_only, should_embed, signature, CHECK_SQL};
+use projections::{Geometry, Scorer};
+
 const FORMAT: &str = "sift-hadamard2-msb-v1";
 const FULL_SCAN: i64 = 4096;
 const BANDS: usize = 6;
 const BUCKET_CAP: usize = 96;
 
 pub fn init(db: &Connection) -> Result<()> {
+    // An old, *unbound* store has CHECK constraints for 256 and 512 only.
+    // Replace just its empty vector tables in the writer's schema transaction.
+    // Never rewrite a populated code table, or forget a binding after deletes.
+    let schema: Option<String> = db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='vector_codes'",
+        [], |r| r.get(0),
+    ).optional()?;
+    if schema.is_some_and(|s| !s.contains("16,32,64"))
+        && !db.prepare("SELECT 1 FROM vector_meta LIMIT 1")?.exists([])?
+        && !db.prepare("SELECT 1 FROM vector_codes LIMIT 1")?.exists([])?
+    {
+        db.execute_batch("DROP TABLE vector_codes; DROP TABLE vector_meta;")?;
+    }
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS vector_meta(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            model TEXT NOT NULL, dim INTEGER NOT NULL CHECK(dim IN (256,512)),
+            model TEXT NOT NULL, dim INTEGER NOT NULL CHECK(dim IN (128,256,512)),
             format TEXT NOT NULL, population INTEGER NOT NULL DEFAULT 0 CHECK(population>=0)
         );
         CREATE TABLE IF NOT EXISTS vector_codes(
             id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
-            code BLOB NOT NULL CHECK(length(code) IN (32,64))
+            code BLOB NOT NULL CHECK(length(code) IN (16,32,64))
         );
         CREATE TRIGGER IF NOT EXISTS vector_add AFTER INSERT ON vector_codes
           BEGIN UPDATE vector_meta SET population=population+1 WHERE singleton=1; END;
@@ -35,7 +53,7 @@ pub fn init(db: &Connection) -> Result<()> {
           BEGIN UPDATE vector_meta SET population=population-1 WHERE singleton=1; END;",
     )?;
     // Expression indexes keep the 3-byte LSH keys out of the primary rows.
-    // They still cost B-tree space on disk in addition to the 32/64-byte code.
+    // They still cost B-tree space on disk in addition to the 16/32/64-byte code.
     for band in 0..BANDS {
         let start = band * 3 + 1;
         db.execute_batch(&format!(
@@ -61,6 +79,10 @@ fn model_for_db() -> Result<String> {
 }
 
 fn population(db: &Connection, model: &str, dim: usize) -> Result<Option<i64>> {
+    population_for(db, model, dim, &Geometry::get()?.format(dim)?)
+}
+
+fn population_for(db: &Connection, model: &str, dim: usize, codec: &str) -> Result<Option<i64>> {
     let stored = db
         .query_row(
             "SELECT model,dim,format,population FROM vector_meta WHERE singleton=1",
@@ -76,7 +98,7 @@ fn population(db: &Connection, model: &str, dim: usize) -> Result<Option<i64>> {
         )
         .optional()?;
     if let Some((name, width, format, count)) = stored {
-        ensure!(name == model && width == dim as i64 && format == FORMAT,
+        ensure!(name == model && width == dim as i64 && format == codec,
                 "vector model, dimension or encoding mismatch; use the original embedding space or a fresh index");
         return Ok(Some(count));
     }
@@ -85,8 +107,8 @@ fn population(db: &Connection, model: &str, dim: usize) -> Result<Option<i64>> {
 
 fn validate(v: &[f32]) -> Result<()> {
     ensure!(
-        matches!(v.len(), 256 | 512),
-        "expected 256 or 512 embedding components"
+        matches!(v.len(), 128 | 256 | 512),
+        "expected 128, 256 or 512 embedding components"
     );
     ensure!(
         v.iter().all(|x| x.is_finite()) && v.iter().any(|&x| x != 0.0),
@@ -143,14 +165,23 @@ fn pack(x: &[f64]) -> Vec<u8> {
 /// Call in the same transaction as the document insert/update. A fresh database
 /// binds the model and dimension at the first vector, even after later deletes.
 pub fn index(db: &Connection, id: i64, v: &[f32]) -> Result<()> {
-    let code = pack(&rotate(v)?);
+    index_with_quality(db, id, v, 0.5)
+}
+
+pub fn index_with_quality(db: &Connection, id: i64, v: &[f32], quality: f64) -> Result<()> {
+    write_code(db, id, v, quality, Geometry::get()?)
+}
+
+fn write_code(db: &Connection, id: i64, v: &[f32], quality: f64, geometry: &Geometry) -> Result<()> {
+    let code = geometry.encode(v, quality)?;
+    let format = geometry.format(v.len())?;
     let model = model_for_db()?;
     db.execute(
         "INSERT INTO vector_meta(singleton,model,dim,format)
          VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO NOTHING",
-        params![model, v.len() as i64, FORMAT],
+        params![model, v.len() as i64, format],
     )?;
-    population(db, &model, v.len())?.context("missing vector metadata")?;
+    population_for(db, &model, v.len(), &format)?.context("missing vector metadata")?;
     db.execute(
         "INSERT INTO vector_codes(id,code) VALUES(?1,?2)
          ON CONFLICT(id) DO UPDATE SET code=excluded.code
@@ -165,8 +196,8 @@ pub fn remove(db: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-// Each query pays for at most 32 or 64 small tables. A candidate takes one
-// lookup per byte instead of evaluating 256/512 branches or unpacking floats.
+// Each query pays for at most 16, 32 or 64 small tables. A candidate takes one
+// lookup per byte instead of evaluating one branch per bit or unpacking floats.
 fn score_table(x: &[f64]) -> Vec<[f64; 256]> {
     let scale = (x.len() as f64).sqrt().recip();
     x.chunks_exact(8)
@@ -238,17 +269,17 @@ pub fn search(db: &Connection, v: &[f32], limit: usize) -> Result<Vec<(i64, f64)
 pub(crate) fn score_ids(
     db: &Connection, v: &[f32], ids: impl Iterator<Item = i64>,
 ) -> Result<Vec<(i64, f64)>> {
-    let x = rotate(v)?;
+    let x = Geometry::get()?.project(v)?;
     if population(db, &model_for_db()?, v.len())?.unwrap_or(0) == 0 {
         return Ok(Vec::new());
     }
-    let tables = score_table(&x);
+    let scorer = Scorer::new(&x, Geometry::get()?)?;
     let mut stmt = db.prepare_cached("SELECT code FROM vector_codes WHERE id=?")?;
     let mut hits = Vec::new();
     for id in ids {
         let mut rows = stmt.query([id])?;
         if let Some(row) = rows.next()? {
-            hits.push((id, score(&tables, row.get_ref(0)?.as_blob()?)?));
+            hits.push((id, scorer.score(row.get_ref(0)?.as_blob()?)?));
         }
     }
     Ok(top_hits(hits, usize::MAX))
@@ -259,12 +290,18 @@ pub(crate) fn score_ids(
 pub(crate) fn candidates(
     db: &Connection, v: &[f32], limit: usize, filtered: bool,
 ) -> Result<Vec<(i64, f64)>> {
-    let x = rotate(v)?;
-    let count = population(db, &model_for_db()?, v.len())?.unwrap_or(0);
+    retrieve(db, v, limit, filtered, Geometry::get()?)
+}
+
+fn retrieve(
+    db: &Connection, v: &[f32], limit: usize, filtered: bool, geometry: &Geometry,
+) -> Result<Vec<(i64, f64)>> {
+    let x = geometry.project(v)?;
+    let count = population_for(db, &model_for_db()?, v.len(), &geometry.format(v.len())?)?.unwrap_or(0);
     if count == 0 || limit == 0 {
         return Ok(Vec::new());
     }
-    let tables = score_table(&x);
+    let scorer = Scorer::new(&x, geometry)?;
     let scan_cap = if filtered { 4 * FULL_SCAN } else { FULL_SCAN };
     let limit = if filtered { usize::MAX } else { limit };
     if count <= scan_cap {
@@ -273,7 +310,7 @@ pub(crate) fn candidates(
         let mut stmt = db.prepare_cached("SELECT id,code FROM vector_codes LIMIT ?")?;
         let mut rows = stmt.query([scan_cap])?;
         while let Some(row) = rows.next()? {
-            hits.push((row.get(0)?, score(&tables, row.get_ref(1)?.as_blob()?)?));
+            hits.push((row.get(0)?, scorer.score(row.get_ref(1)?.as_blob()?)?));
         }
         return Ok(top_hits(hits, limit));
     }
@@ -283,7 +320,7 @@ pub(crate) fn candidates(
             let id = row.get::<_, i64>(0)?;
             if let std::collections::hash_map::Entry::Vacant(entry) = scores.entry(id) {
                 let code = row.get_ref(1)?.as_blob()?;
-                entry.insert(score(&tables, code)?);
+                entry.insert(scorer.score(code)?);
             }
         }
         Ok(())
@@ -294,7 +331,10 @@ pub(crate) fn candidates(
     let bucket_cap = if filtered { BUCKET_CAP * 2 } else { BUCKET_CAP };
     let width = ((count as f64 / target).log2().ceil() as usize).clamp(8, 24);
     let packed = pack(&x);
-    for band in 0..BANDS {
+    // Use only complete 24-bit keys. 128-bit documents participate in
+    // the first five bands. A short sixth key never matches a 3-byte prefix
+    // with the same first byte.
+    for band in 0..BANDS.min(packed.len() / 3) {
         let i = band * 3;
         let key = u32::from_be_bytes([0, packed[i], packed[i + 1], packed[i + 2]]);
         let order = if band % 2 == 0 { "ASC" } else { "DESC" };
@@ -409,7 +449,7 @@ pub fn embed(text: &str) -> Result<Option<Vec<f32>>> {
         .map(|v| v.parse::<usize>())
         .transpose()?;
     if let Some(d) = dim {
-        ensure!(matches!(d, 256 | 512), "SIFT_EMBED_DIM must be 256 or 512");
+        ensure!(matches!(d, 128 | 256 | 512), "SIFT_EMBED_DIM must be 128, 256 or 512");
         body["dimensions"] = json!(d);
     }
     let mut reply: EmbeddingResponse = post(endpoint(&raw)?, "SIFT_EMBED_KEY", body)?;
@@ -572,7 +612,7 @@ mod tests {
 
     #[test]
     fn rotation_and_asymmetric_scores() -> Result<()> {
-        for n in [256usize, 512] {
+        for n in [128usize, 256, 512] {
             let mut impulse = vec![0.0; n];
             impulse[5] = 1.0;
             let x = rotate(&impulse)?;
@@ -632,7 +672,7 @@ mod tests {
     #[test]
     fn lsh_probes_and_skewed_buckets() -> Result<()> {
         let db = db()?;
-        let v = [1.0; 512];
+        let v = [1.0; 128];
         index(&db, 1, &v)?;
         // Enough identical codes to force the bounded indexed path, including
         // an exact duplicate at each end of the ID range.

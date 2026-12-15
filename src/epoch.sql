@@ -24,6 +24,35 @@ CREATE TRIGGER IF NOT EXISTS sift_segments_dropped AFTER DELETE ON packed_segmen
     UPDATE sift_epoch SET layout=random() WHERE id=1;
 END;
 
+-- Normal publication writes maps and blocks while blocks=0, and drops
+-- them by cascade after removing the parent. Direct repairs of a sealed
+-- run also need to retire every decoded copy, including the mapped file.
+CREATE TRIGGER IF NOT EXISTS sift_sealed_update AFTER UPDATE ON packed_segments BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_map_update AFTER UPDATE ON packed_maps BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_map_insert AFTER INSERT ON packed_maps
+WHEN EXISTS(SELECT 1 FROM packed_segments WHERE seg=new.seg AND blocks>0) BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_map_delete AFTER DELETE ON packed_maps
+WHEN EXISTS(SELECT 1 FROM packed_segments WHERE seg=old.seg) BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_block_update AFTER UPDATE ON packed_blocks BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_block_insert AFTER INSERT ON packed_blocks
+WHEN EXISTS(SELECT 1 FROM packed_segments WHERE seg=new.seg AND blocks>0) BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS sift_block_delete AFTER DELETE ON packed_blocks
+WHEN EXISTS(SELECT 1 FROM packed_segments WHERE seg=old.seg) BEGIN
+    UPDATE sift_epoch SET layout=random() WHERE id=1;
+END;
+
 -- Keep queue-only commits and service heartbeats out of search caches.
 -- Corpus also covers packed layout changes, since a seal retires FTS rows.
 CREATE TABLE IF NOT EXISTS sift_mutation(
