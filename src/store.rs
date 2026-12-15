@@ -465,6 +465,7 @@ impl Store {
             "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?.saturating_add(atlas_bytes),
             "atlas_published_bytes":atlas_bytes,
+            "atlas":crate::atlas_feed::status(&self.db)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
             "vector_index":crate::vector::status(&self.db)?,
             "vectors":vectors, "budget_bytes":self.budget,

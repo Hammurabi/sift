@@ -171,7 +171,7 @@ fn explicit_directory_required_and_global_on_either_side() {
 fn budget_is_persistent_and_invalid_changes_do_not_replace_it() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path();
-    for bytes in ["16777216", "2000000000000"] {
+    for bytes in ["16777216", "2000000000000", "2000000000001", "3000000000000"] {
         ok(cwd, &["init", "--dir", "db", "--budget-bytes", bytes]);
         let expected = bytes.parse::<u64>().unwrap();
         let stats = ok(cwd, &["--dir", "db", "stats"]);
@@ -179,7 +179,7 @@ fn budget_is_persistent_and_invalid_changes_do_not_replace_it() {
         assert!(stats["database_limit_bytes"].as_u64().unwrap() < expected);
         assert!(stats["bytes"].as_u64().unwrap() <= expected);
     }
-    for bytes in ["16777215", "2000000000001"] {
+    for bytes in ["16777215", "18446744073709551615"] {
         rejected(
             cwd,
             &["--dir", "db", "--budget-bytes", bytes, "init"],
@@ -187,7 +187,7 @@ fn budget_is_persistent_and_invalid_changes_do_not_replace_it() {
         );
     }
     let stats = ok(cwd, &["stats", "--dir", "db"]);
-    assert_eq!(stats["budget_bytes"], 2_000_000_000_000_u64);
+    assert_eq!(stats["budget_bytes"], 3_000_000_000_000_u64);
 }
 
 #[test]

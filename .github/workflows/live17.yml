@@ -54,6 +54,10 @@ jobs:
             target/release
             target/sift-previous
       - run: cargo build --release --locked --bin sift
+      - name: Check publication and crash recovery
+        id: smoke
+        continue-on-error: true
+        run: python3 -I tests/live17.py target/release/sift
       - name: Compare ordinary top tens and incremental publishing
         run: |
           target/sift-previous --version
@@ -65,3 +69,5 @@ jobs:
           path: ${{ runner.temp }}/live17.json
           retention-days: 14
           if-no-files-found: error
+      - if: steps.smoke.outcome == 'failure'
+        run: exit 1

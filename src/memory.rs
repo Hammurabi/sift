@@ -5,6 +5,14 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 const MIB: usize = 1 << 20;
+static BALANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Split the managed memory target once, before any worker shares are used.
+// The HTTP cache has a separate 5% cap. A builder has its own process.
+pub fn reserve_atlas() {
+    BALANCED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 static SKIP_DISPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn disable_display_cache() {
@@ -45,7 +53,8 @@ impl Plan {
             packers: 1, http: http.min(mib * 5 / 100).min(256) }
     }
     fn share(&self, percent: usize, count: usize) -> usize {
-        let bytes = u64::from(self.mib) * MIB as u64 * percent as u64 / 100 / count as u64;
+        let pool = if BALANCED.load(std::sync::atomic::Ordering::Relaxed) { 50 } else { 100 };
+        let bytes = u64::from(self.mib) * MIB as u64 * pool * percent as u64 / 10000 / count as u64;
         usize::try_from(bytes).unwrap_or(usize::MAX)
     }
     fn reader(&self, pct: usize) -> usize { self.share(pct,self.readers) }
@@ -59,7 +68,11 @@ fn plan() -> &'static Plan {
     PLAN.get_or_init(|| Plan::new(512, 4, 4, 8))
 }
 
-pub(crate) fn atlas_bytes() -> usize { plan().share(40,1) }
+pub(crate) fn atlas_bytes() -> usize {
+    usize::try_from(u64::from(plan().mib)*MIB as u64*40/100).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn worker_mib() -> u32 { (plan().mib / 10).clamp(32,512) }
 
 pub(crate) fn page_kib() -> usize {
     plan().share(30, plan().connections).div_ceil(1024).clamp(16, 1_048_576)

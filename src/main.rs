@@ -319,6 +319,7 @@ fn run() -> Result<Value> {
         Some(Action::Serve {workers,..}) => (*workers, 0),
         _ => (1, 0),
     };
+    if args.balanced { sift::memory::reserve_atlas(); }
     sift::memory::configure(args.ram_mb, readers, writers, args.auto.access.query_cache_mib);
     let dir = args
         .dir

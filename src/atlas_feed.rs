@@ -107,6 +107,44 @@ const PUBLICATIONS: &str = "
     END;
 ";
 
+// Scheduling only scans changed ranges. Publication acknowledges the version
+// actually captured by the worker, never a later append with the same bucket.
+const QUEUE:&str="
+    CREATE TABLE atlas_pending(bucket INTEGER PRIMARY KEY);
+    INSERT INTO atlas_pending SELECT v.bucket FROM atlas_versions v
+      LEFT JOIN atlas_publications p USING(bucket) WHERE p.token IS NOT v.token;
+    CREATE TRIGGER atlas_queue_new AFTER INSERT ON atlas_versions BEGIN
+        INSERT INTO atlas_pending VALUES(new.bucket) ON CONFLICT DO NOTHING;
+    END;
+    CREATE TRIGGER atlas_queue_changed AFTER UPDATE ON atlas_versions BEGIN
+        INSERT INTO atlas_pending VALUES(new.bucket) ON CONFLICT DO NOTHING;
+    END;
+    CREATE TRIGGER atlas_ack_new AFTER INSERT ON atlas_publications BEGIN
+        DELETE FROM atlas_pending WHERE bucket=new.bucket AND
+            new.token=(SELECT token FROM atlas_versions WHERE bucket=new.bucket);
+    END;
+    CREATE TRIGGER atlas_ack_changed AFTER UPDATE ON atlas_publications BEGIN
+        DELETE FROM atlas_pending WHERE bucket=new.bucket AND
+            new.token=(SELECT token FROM atlas_versions WHERE bucket=new.bucket);
+    END;
+    CREATE TRIGGER atlas_queue_removed AFTER DELETE ON atlas_publications BEGIN
+        INSERT INTO atlas_pending VALUES(old.bucket) ON CONFLICT DO NOTHING;
+    END;
+";
+
+pub(crate) fn status(db:&Connection)->Result<serde_json::Value> {
+    if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='atlas_pending'")?.exists([])? {
+        return Ok(serde_json::Value::Null);
+    }
+    Ok(db.prepare_cached("SELECT published, invalidated, bytes,
+        (SELECT count(*) FROM atlas_pending), (SELECT count(*) FROM atlas_publications)
+        FROM atlas_clock WHERE id=1")?.query_row([],|r|Ok(serde_json::json!({
+            "publication":r.get::<_,i64>(0)?, "invalidations":r.get::<_,i64>(1)?,
+            "bytes":r.get::<_,i64>(2)?, "pending_ranges":r.get::<_,i64>(3)?,
+            "published_ranges":r.get::<_,i64>(4)?
+        })))?)
+}
+
 pub(crate) fn published_bytes(db: &Connection) -> Result<u64> {
     if !db.prepare_cached(
         "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='atlas_clock'"
@@ -141,6 +179,9 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
     if requested || count > 0 {
         // Also upgrade a previously journaled store on its first writer open.
         db.execute_batch(PUBLICATIONS)?;
+        if !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='atlas_pending'")?.exists([])? {
+            db.execute_batch(QUEUE)?;
+        }
     }
     Ok(())
 }
@@ -189,6 +230,10 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
             "SELECT COALESCE(sum(json_extract(manifest,'$.bytes')),0) FROM atlas_publications",
             [], |r| r.get::<_,i64>(0))?.try_into()?;
         ensure!(total == published_bytes(db)?, "incorrect Atlas publication byte count");
+        ensure!(!db.prepare("SELECT 1 FROM atlas_versions v
+            LEFT JOIN atlas_publications p USING(bucket) LEFT JOIN atlas_pending q USING(bucket)
+            WHERE (p.token IS NOT v.token) <> (q.bucket IS NOT NULL) LIMIT 1")?.exists([])?,
+            "incorrect pending Atlas range");
     }
     Ok(())
 }

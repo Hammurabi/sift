@@ -150,7 +150,7 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
         if key.to_string_lossy().starts_with("SIFT_") {cmd.env_remove(key);}
     }
     let child=cmd.arg("--dir").arg(&s.dir)
-        .arg("--ram-mib").arg((crate::memory::atlas_bytes()/(1<<20)).clamp(32,512).to_string())
+        .arg("--ram-mib").arg(crate::memory::worker_mib().to_string())
         .arg("snapshot-worker").arg(bucket.to_string()).arg(&path).arg(allowance.to_string())
         .env("SIFT_IMPACT_POSTINGS_BYTES","32")
         .env("TMPDIR",&path).env("TEMP",&path).env("TMP",&path).env("SQLITE_TMPDIR",&path)
@@ -204,6 +204,17 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
 }
 
 pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
+    pass(dir,timeout,stop,true)
+}
+
+fn pass(dir:&Path,timeout:u64,stop:&AtomicBool,audit:bool)->Result<Value> {
+    if !audit {
+        // Even a very short interval should cost no writes when idle.
+        let reader=Store::reader(dir)?;
+        if !reader.db.prepare("SELECT 1 FROM atlas_pending LIMIT 1")?.exists([])? {
+            return Ok(json!({"rebuilt_buckets":0}));
+        }
+    }
     ensure!(dir.join("sift.sqlite3").is_file(),"initialize a Balanced store first");
     let s=Store::open(dir,None)?;
     ensure!(atlas_feed::enabled(&s.db)?,"this store was not initialized with --balanced");
@@ -213,9 +224,9 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
     ensure!(root.symlink_metadata()?.is_dir(),"expected an Atlas directory");
     let _owner=lock(&root.join("publish.lock"))?;
     sync_dir(&s.dir)?;
-    clean(&root,&s.db)?;
     let mut changed=Vec::new();
-    {
+    if audit {
+        clean(&root,&s.db)?;
         let mut q=s.db.prepare("SELECT v.bucket,p.manifest,v.token IS p.token
             FROM atlas_versions v LEFT JOIN atlas_publications p USING(bucket) ORDER BY v.bucket")?;
         let mut rows=q.query([])?;
@@ -228,6 +239,9 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
             }
             changed.push(bucket);
         }
+    } else {
+        changed=s.db.prepare("SELECT bucket FROM atlas_pending ORDER BY bucket")?
+            .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
     }
     let mut failures=Vec::new();
     let mut rebuilt=0;
@@ -244,6 +258,7 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
         }
     }
     ensure!(failures.is_empty(),"{} failed ranges. {}",failures.len(),failures[0]);
+    if !audit {return Ok(json!({"rebuilt_buckets":rebuilt}));}
     let (files,documents):(i64,i64)=s.db.query_row(
         "SELECT count(*),coalesce(sum(json_array_length(part.value,'$.ids')),0)
          FROM atlas_publications p,json_each(p.manifest,'$.parts') part",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -252,10 +267,14 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
 }
 
 pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) {
+    let mut audit=true;
     while !stop.load(Relaxed) {
         let start=Instant::now();
-        match refresh(dir,timeout,&stop) {
-            Ok(report)=>eprintln!("Atlas refresh {report}"),
+        match pass(dir,timeout,&stop,audit) {
+            Ok(report)=>{
+                if audit || report["rebuilt_buckets"]!=0 {eprintln!("Atlas refresh {report}");}
+                audit=false;
+            },
             Err(e) if !stop.load(Relaxed)=>eprintln!("Atlas refresh deferred: {e:#}"),
             _=>{}
         }
@@ -270,6 +289,7 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
 #[derive(Default)]
 struct View {
     generation:i64,
+    over_limit:bool,
     invalidated:i64,
     segments:Vec<Arc<Segment>>,
     ranges:BTreeMap<String,std::ops::Range<usize>>,
@@ -282,12 +302,26 @@ pub struct Reader {
 }
 
 impl Reader {
+    fn over_limit(&self,generation:i64)->Result<()> {
+        // Mark this generation attempted so the poller never decodes an
+        // over-budget index in a tight loop. A new publication can retry.
+        let prior=std::mem::replace(&mut *self.view.write().unwrap(),
+            Arc::new(View{generation,over_limit:true,..Default::default()}));
+        drop(prior);
+        eprintln!("Atlas exceeds resident memory share, using the live index");
+        Ok(())
+    }
+
     fn reload(&self,s:&Store)->Result<()> {
         let old=self.view.read().unwrap().clone();
         let tx=s.db.unchecked_transaction()?;
         let (generation,invalidated):(i64,i64)=tx.query_row(
             "SELECT published,invalidated FROM atlas_clock WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
         if old.generation==generation {return Ok(());}
+        let limit=crate::memory::atlas_bytes();
+        if atlas_feed::published_bytes(&tx)?>limit as u64 {
+            return self.over_limit(generation);
+        }
         let mut next=View{generation,invalidated,..Default::default()};
         let rows=tx.prepare("SELECT p.bucket,p.manifest,coalesce(i.rev,0) FROM atlas_publications p
                 LEFT JOIN atlas_invalidations i USING(bucket) ORDER BY p.bucket")?
@@ -312,7 +346,7 @@ impl Reader {
             next.ranges.insert(m.name,start..next.segments.len());
             for seg in &next.segments[start..] {
                 next.memory=next.memory.saturating_add(seg.memory_bytes());
-                ensure!(next.memory<=crate::memory::atlas_bytes(),"Atlas reader exceeds memory share, using live search");
+                if next.memory>limit {return self.over_limit(generation);}
             }
         }
         let previous=std::mem::replace(&mut *self.view.write().unwrap(),Arc::new(next));
@@ -373,7 +407,7 @@ impl Reader {
     pub(crate) fn status(&self)->Value {
         let current=self.view.read().unwrap();
         json!({"publication":current.generation,"segments":current.segments.len(),
-            "resident_bytes_estimate":current.memory,"limit_bytes":crate::memory::atlas_bytes()})
+            "resident_bytes_estimate":current.memory,"over_limit":current.over_limit,"limit_bytes":crate::memory::atlas_bytes()})
     }
 }
 
