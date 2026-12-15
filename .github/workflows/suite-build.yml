@@ -1,0 +1,66 @@
+name: Build benchmark adapters
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/suite-build.yml']
+permissions:
+  contents: read
+jobs:
+  adapters:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [pisa, lucene, tantivy, sift, elastic, meili, typesense, vespa]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.engine == 'sift'
+        with:
+          ref: 41fe4f1c7b49573e364aa1dc8c53fbf227a099de
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.engine == 'lucene'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build and stage
+        working-directory: current
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          bash "benchmarks/suite/$ENGINE.sh"
+          case "$ENGINE" in
+            sift) bash benchmarks/suite/sift09.sh
+              tar czf ../sift.tar.gz target/release/examples/benchmark_reader target/suite/sift09/benchmark_reader ;;
+            tantivy) tar czf ../tantivy.tar.gz target/suite/tantivy/build/release/suite-tantivy ;;
+            lucene|pisa) tar czf "../$ENGINE.tar.gz" "target/suite/$ENGINE" ;;
+          esac
+      - uses: actions/upload-artifact@v5
+        if: contains(fromJSON('["sift","pisa","lucene","tantivy"]'), matrix.engine)
+        with:
+          name: suite-${{ matrix.engine }}
+          path: '*.tar.gz'
+          if-no-files-found: error
+          retention-days: 2
+      - name: Check inserts, stored texts, counts and OR matches
+        working-directory: current
+        run: python3 -I benchmarks/suite/smoke.py "${{ matrix.engine }}"
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -I benchmarks/suite/corpus.py scifact "$RUNNER_TEMP/sci"
+          python3 -I benchmarks/suite/corpus.py arabic "$RUNNER_TEMP/ar"
+          python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/web" --limit 1200
+          python3 -I benchmarks/suite/smoke.py sqlite

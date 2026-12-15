@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "suite-tantivy"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "suite-tantivy"
+path = "SuiteTantivy.rs"
+
+[dependencies]
+tantivy = "=0.24.2"

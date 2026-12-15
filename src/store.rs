@@ -421,6 +421,26 @@ impl Store {
         }))
     }
 
+    /// Return the canonical URL, title and retained display text for a live ID.
+    /// A passage or compact record may contain only an excerpt or summary.
+    pub fn retained(&self, id: i64) -> Result<(String, String, String)> {
+        let db = &self.db;
+        let _snapshot = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+        let mut query = db.prepare_cached(&urls::expand(db,
+            "SELECT d.url,title,body,description FROM docs d WHERE id=?")?)?;
+        let mut rows = query.query([id])?;
+        let row = rows.next()?.context("document is not indexed")?;
+        let url: String = row.get(0)?;
+        let packed = row.get_ref(2)?.as_blob()?;
+        let (title, text) = if packed.is_empty() {
+            (row.get(1)?, row.get(3)?)
+        } else {
+            crate::columns::Reader::default().decode(
+                db, id, packed, row.get_ref(1)?.as_str()?, &url)?
+        };
+        Ok((url, title, text))
+    }
+
     pub fn put(&mut self, d: Document) -> Result<Outcome> {
         Ok(self.put_batch(vec![d])?[0])
     }
