@@ -1,0 +1,933 @@
+{
+  "commit": "8174b6eba1209c953b16b3f4d4fb3a2ed3aeb27b",
+  "guide": "performance.md",
+  "web_and_generated": {
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49434714172",
+    "baseline": "0.6.0",
+    "candidate": "0.8.0",
+    "rounds": 4,
+    "queries_per_round": 200,
+    "medians": [
+      {
+        "workload": "generated",
+        "documents": 10000,
+        "phase": "automatic",
+        "build": "baseline",
+        "queries_per_second": 959.4037198643975,
+        "p50_us": 726.563,
+        "p95_us": 1883.0415,
+        "p99_us": 1915.1785,
+        "index_bytes": 3887104,
+        "used_bytes": 10506240,
+        "docs_sha256": "8160351438519332672283a6a97a9b45dce178e0e5e413d346c81aba0819875d"
+      },
+      {
+        "workload": "generated",
+        "documents": 10000,
+        "phase": "automatic",
+        "build": "candidate",
+        "queries_per_second": 982.853759991755,
+        "p50_us": 710.229,
+        "p95_us": 1856.0205,
+        "p99_us": 1880.0165000000002,
+        "index_bytes": 3903488,
+        "used_bytes": 10227712,
+        "docs_sha256": "8160351438519332672283a6a97a9b45dce178e0e5e413d346c81aba0819875d"
+      },
+      {
+        "workload": "generated",
+        "documents": 10000,
+        "phase": "packed",
+        "build": "baseline",
+        "queries_per_second": 2203.4172688389235,
+        "p50_us": 339.3835,
+        "p95_us": 1054.9425,
+        "p99_us": 1067.876,
+        "index_bytes": 1949696,
+        "used_bytes": 8564736,
+        "pack_seconds": 0.2601006290000214,
+        "docs_sha256": "8160351438519332672283a6a97a9b45dce178e0e5e413d346c81aba0819875d"
+      },
+      {
+        "workload": "generated",
+        "documents": 10000,
+        "phase": "packed",
+        "build": "candidate",
+        "queries_per_second": 5425.356507290953,
+        "p50_us": 130.9865,
+        "p95_us": 613.079,
+        "p99_us": 626.875,
+        "index_bytes": 1986560,
+        "used_bytes": 8306688,
+        "pack_seconds": 0.2797366290000127,
+        "docs_sha256": "8160351438519332672283a6a97a9b45dce178e0e5e413d346c81aba0819875d"
+      },
+      {
+        "workload": "templates",
+        "documents": 4096,
+        "phase": "automatic",
+        "build": "baseline",
+        "queries_per_second": 448.66736670708485,
+        "p50_us": 2699.8205,
+        "p95_us": 4137.8330000000005,
+        "p99_us": 4242.9205,
+        "index_bytes": 3043328,
+        "used_bytes": 5881856,
+        "docs_sha256": "be2e527ee7a9545ca3404c45dbb431681fe1d8d56e1babe1a3cda842ae152c12"
+      },
+      {
+        "workload": "templates",
+        "documents": 4096,
+        "phase": "automatic",
+        "build": "candidate",
+        "queries_per_second": 451.74939442257715,
+        "p50_us": 2659.004,
+        "p95_us": 4119.84,
+        "p99_us": 4168.629000000001,
+        "index_bytes": 3059712,
+        "used_bytes": 5316608,
+        "docs_sha256": "be2e527ee7a9545ca3404c45dbb431681fe1d8d56e1babe1a3cda842ae152c12"
+      },
+      {
+        "workload": "templates",
+        "documents": 4096,
+        "phase": "packed",
+        "build": "baseline",
+        "queries_per_second": 1461.082998915329,
+        "p50_us": 631.172,
+        "p95_us": 1352.8595,
+        "p99_us": 1381.3564999999999,
+        "index_bytes": 159744,
+        "used_bytes": 2994176,
+        "pack_seconds": 0.2922476740000093,
+        "docs_sha256": "be2e527ee7a9545ca3404c45dbb431681fe1d8d56e1babe1a3cda842ae152c12"
+      },
+      {
+        "workload": "templates",
+        "documents": 4096,
+        "phase": "packed",
+        "build": "candidate",
+        "queries_per_second": 2748.973005859655,
+        "p50_us": 261.562,
+        "p95_us": 729.9495,
+        "p99_us": 741.808,
+        "index_bytes": 163840,
+        "used_bytes": 2416640,
+        "pack_seconds": 0.393002800999966,
+        "docs_sha256": "be2e527ee7a9545ca3404c45dbb431681fe1d8d56e1babe1a3cda842ae152c12"
+      },
+      {
+        "workload": "wet",
+        "documents": 4906,
+        "phase": "automatic",
+        "build": "baseline",
+        "queries_per_second": 1216.1948928622155,
+        "p50_us": 706.5405000000001,
+        "p95_us": 1966.8604999999998,
+        "p99_us": 1993.33,
+        "index_bytes": 17977344,
+        "used_bytes": 24915968,
+        "docs_sha256": "61a250ff536dc65f530800977e5efb5aec932013e45da2053a8a502e97b7d7d7"
+      },
+      {
+        "workload": "wet",
+        "documents": 4906,
+        "phase": "automatic",
+        "build": "candidate",
+        "queries_per_second": 1208.9011686347699,
+        "p50_us": 718.5025,
+        "p95_us": 1959.9055000000003,
+        "p99_us": 1992.9545,
+        "index_bytes": 17993728,
+        "used_bytes": 24518656,
+        "docs_sha256": "61a250ff536dc65f530800977e5efb5aec932013e45da2053a8a502e97b7d7d7"
+      },
+      {
+        "workload": "wet",
+        "documents": 4906,
+        "phase": "packed",
+        "build": "baseline",
+        "queries_per_second": 2298.235075505396,
+        "p50_us": 393.21450000000004,
+        "p95_us": 752.9745,
+        "p99_us": 768.6385,
+        "index_bytes": 13283328,
+        "used_bytes": 20217856,
+        "pack_seconds": 1.385318729000005,
+        "docs_sha256": "61a250ff536dc65f530800977e5efb5aec932013e45da2053a8a502e97b7d7d7"
+      },
+      {
+        "workload": "wet",
+        "documents": 4906,
+        "phase": "packed",
+        "build": "candidate",
+        "queries_per_second": 5232.243284316081,
+        "p50_us": 202.159,
+        "p95_us": 283.846,
+        "p99_us": 299.69949999999994,
+        "index_bytes": 13131776,
+        "used_bytes": 19648512,
+        "pack_seconds": 1.7103484930000263,
+        "docs_sha256": "61a250ff536dc65f530800977e5efb5aec932013e45da2053a8a502e97b7d7d7"
+      }
+    ],
+    "score_bounds": [
+      {
+        "bound_hits": 124375,
+        "cache_bytes": 10912,
+        "candidates": 130200,
+        "invalidations": 0,
+        "metadata_lookups": 4075,
+        "pruned": 126125,
+        "queries": 200,
+        "workload": "generated",
+        "tag": "LOOKUPS"
+      },
+      {
+        "bound_hits": 146980,
+        "cache_bytes": 5712,
+        "candidates": 147000,
+        "invalidations": 0,
+        "metadata_lookups": 3400,
+        "pruned": 143600,
+        "queries": 200,
+        "workload": "templates",
+        "tag": "LOOKUPS"
+      },
+      {
+        "bound_hits": 31740,
+        "cache_bytes": 5712,
+        "candidates": 87480,
+        "invalidations": 0,
+        "metadata_lookups": 2020,
+        "pruned": 85460,
+        "queries": 200,
+        "workload": "wet",
+        "tag": "LOOKUPS"
+      }
+    ],
+    "gates": [
+      {
+        "faster_p95": true,
+        "faster_p99": true,
+        "smaller_database": true,
+        "smaller_index": true,
+        "speedup_25pct": true,
+        "tag": "WEB_GATE"
+      }
+    ]
+  },
+  "service_and_writes": {
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49434714081",
+    "baseline": "0.7.0",
+    "candidate": "0.8.0",
+    "measurements": [
+      {
+        "added": 4096,
+        "cpu_max": null,
+        "direct_cpu": 0,
+        "documents": 10000,
+        "http_cpus": [
+          0,
+          1
+        ],
+        "queries": [
+          "solar",
+          "\"radio field\"",
+          "w313",
+          "w999 OR w177",
+          "ecology -w107",
+          "observation 42",
+          "w25 site:journal5.example",
+          "intitle:robotics"
+        ],
+        "versions": [
+          "sift 0.7.0",
+          "sift 0.8.0"
+        ],
+        "tag": "SERVICE setup"
+      },
+      {
+        "build": "baseline",
+        "os_cache": "uncontrolled",
+        "p50_us": 5730.38,
+        "p95_us": 7144.36,
+        "p99_us": 8290.7,
+        "qps": 175.11,
+        "requests": 128,
+        "scope": "CLI launch to exit, including result serialization",
+        "tag": "SERVICE process_cold"
+      },
+      {
+        "build": "candidate",
+        "os_cache": "uncontrolled",
+        "p50_us": 5804.88,
+        "p95_us": 7438.97,
+        "p99_us": 7749.67,
+        "qps": 175.49,
+        "requests": 128,
+        "scope": "CLI launch to exit, including result serialization",
+        "tag": "SERVICE process_cold"
+      },
+      {
+        "build": "baseline",
+        "p50_us": 996.92,
+        "p95_us": 1930.68,
+        "p99_us": 2001.85,
+        "queries_per_round": 800,
+        "queries_per_second": 1169.73,
+        "rounds": 4,
+        "tag": "SERVICE in_process_warm"
+      },
+      {
+        "build": "candidate",
+        "p50_us": 235.88,
+        "p95_us": 1084.16,
+        "p99_us": 1128.26,
+        "queries_per_round": 800,
+        "queries_per_second": 2825.84,
+        "rounds": 4,
+        "tag": "SERVICE in_process_warm"
+      },
+      {
+        "build": "baseline",
+        "clients": 4,
+        "p50_us": 2875.22,
+        "p95_us": 8706.14,
+        "p99_us": 10557.68,
+        "qps": 1049.04,
+        "requests": 512,
+        "response_cache_mib": 0,
+        "workers": 4,
+        "tag": "SERVICE http_stable"
+      },
+      {
+        "added": 4096,
+        "build": "baseline",
+        "clients": 4,
+        "import_ms": 2225.98,
+        "p50_us": 6255.9,
+        "p95_us": 15456.58,
+        "p99_us": 19321.55,
+        "qps": 552.69,
+        "requests": 1018,
+        "response_cache_mib": 0,
+        "scope": "requests wholly inside the concurrent import process lifetime",
+        "total_http_requests": 1024,
+        "workers": 4,
+        "tag": "SERVICE http_during_import"
+      },
+      {
+        "build": "baseline",
+        "clients": 4,
+        "p50_us": 6255.9,
+        "p95_us": 15422.92,
+        "p99_us": 19321.55,
+        "qps": 554.07,
+        "requests": 1024,
+        "response_cache_mib": 0,
+        "workers": 4,
+        "tag": "SERVICE http_mixed_total"
+      },
+      {
+        "build": "candidate",
+        "clients": 4,
+        "p50_us": 1619.98,
+        "p95_us": 4591.61,
+        "p99_us": 6149.95,
+        "qps": 1902.79,
+        "requests": 512,
+        "response_cache_mib": 0,
+        "workers": 4,
+        "tag": "SERVICE http_stable"
+      },
+      {
+        "added": 4096,
+        "build": "candidate",
+        "clients": 4,
+        "import_ms": 1523.62,
+        "p50_us": 2599.63,
+        "p95_us": 8032.27,
+        "p99_us": 9886.96,
+        "qps": 1172.95,
+        "requests": 1023,
+        "response_cache_mib": 0,
+        "scope": "requests wholly inside the concurrent import process lifetime",
+        "total_http_requests": 1024,
+        "workers": 4,
+        "tag": "SERVICE http_during_import"
+      },
+      {
+        "build": "candidate",
+        "clients": 4,
+        "p50_us": 2599.47,
+        "p95_us": 8032.27,
+        "p99_us": 9886.96,
+        "qps": 1173.96,
+        "requests": 1024,
+        "response_cache_mib": 0,
+        "workers": 4,
+        "tag": "SERVICE http_mixed_total"
+      },
+      {
+        "fields": [
+          "candidates",
+          "has_more",
+          "id",
+          "url",
+          "title",
+          "snippet"
+        ],
+        "ordered_top10_after": 8,
+        "ordered_top10_before": 8,
+        "tag": "SERVICE parity"
+      }
+    ],
+    "writes": [
+      {
+        "tag": "WEAR_INPUT",
+        "documents": 10000,
+        "updates": 500
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "ingest",
+        "accounting": "wait4",
+        "write_bytes": 104198144,
+        "live_bytes": 10694656
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "pack",
+        "accounting": "wait4",
+        "write_bytes": 7290880,
+        "live_bytes": 8740864
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "repeat_pack",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8740864
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "identical",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8740864
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "maintain_1",
+        "accounting": "wait4",
+        "write_bytes": 110592,
+        "live_bytes": 8749056
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "maintain_2",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8749056
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "maintain_3",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8749056
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "maintain_4",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8749056
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "maintain_5",
+        "accounting": "wait4",
+        "write_bytes": 45056,
+        "live_bytes": 8749056
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "rank",
+        "accounting": "wait4",
+        "write_bytes": 2498560,
+        "live_bytes": 8892416
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "repeat_rank",
+        "accounting": "wait4",
+        "write_bytes": 741376,
+        "live_bytes": 8892416
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "change_5pct",
+        "accounting": "wait4",
+        "write_bytes": 15454208,
+        "live_bytes": 9510912
+      },
+      {
+        "tag": "WEAR",
+        "build": "baseline",
+        "phase": "repack_changes",
+        "accounting": "wait4",
+        "write_bytes": 6438912,
+        "live_bytes": 9211904
+      },
+      {
+        "tag": "WEAR_TOTAL",
+        "build": "baseline",
+        "write_bytes": 137003008,
+        "live_bytes": 9211904,
+        "final_sha256": "52647c9ce5f8a537dc6001ee5d743b2f51eccb27bd78d55e09b3790c2b3ec6a2",
+        "documents": 10000
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "ingest",
+        "accounting": "wait4",
+        "write_bytes": 47382528,
+        "live_bytes": 10702848
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "pack",
+        "accounting": "wait4",
+        "write_bytes": 7323648,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "repeat_pack",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "identical",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "maintain_1",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "maintain_2",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "maintain_3",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "maintain_4",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "maintain_5",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8781824
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "rank",
+        "accounting": "wait4",
+        "write_bytes": 1802240,
+        "live_bytes": 8925184
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "repeat_rank",
+        "accounting": "wait4",
+        "write_bytes": 28672,
+        "live_bytes": 8925184
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "change_5pct",
+        "accounting": "wait4",
+        "write_bytes": 10952704,
+        "live_bytes": 9543680
+      },
+      {
+        "tag": "WEAR",
+        "build": "candidate",
+        "phase": "repack_changes",
+        "accounting": "wait4",
+        "write_bytes": 6606848,
+        "live_bytes": 9252864
+      },
+      {
+        "tag": "WEAR_TOTAL",
+        "build": "candidate",
+        "write_bytes": 74297344,
+        "live_bytes": 9252864,
+        "final_sha256": "52647c9ce5f8a537dc6001ee5d743b2f51eccb27bd78d55e09b3790c2b3ec6a2",
+        "documents": 10000
+      },
+      {
+        "tag": "WEAR_DELTA",
+        "savings_pct": 45.769552738579286,
+        "baseline_bytes": 137003008,
+        "candidate_bytes": 74297344
+      }
+    ]
+  },
+  "larger_replay": {
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49433595378",
+    "commit": "197fd5db0b59c180233efb0b413c7c53fa2e3629",
+    "measurements": [
+      {
+        "tag": "SCALE automatic",
+        "documents": 120000,
+        "pending_documents": 5312,
+        "segments": 7,
+        "queries_per_second": 163.25342207293065,
+        "p50_us": 2581.771,
+        "p95_us": 17500.463,
+        "p99_us": 17838.552,
+        "index_bytes": 24367104,
+        "used_bytes": 100261888
+      },
+      {
+        "tag": "SCALE packed",
+        "documents": 120000,
+        "pending_documents": 0,
+        "segments": 4,
+        "queries_per_second": 535.9899137418032,
+        "p50_us": 1331.2549999999999,
+        "p95_us": 6629.326,
+        "p99_us": 6718.657999999999,
+        "index_bytes": 23666688,
+        "used_bytes": 99557376
+      },
+      {
+        "tag": "SCALE automatic",
+        "documents": 20955,
+        "pending_documents": 8552,
+        "segments": 3,
+        "queries_per_second": 230.63707909375964,
+        "p50_us": 4358.294000000001,
+        "p95_us": 6530.781,
+        "p99_us": 6593.083,
+        "index_bytes": 66125824,
+        "used_bytes": 93458432
+      },
+      {
+        "tag": "SCALE packed",
+        "documents": 20955,
+        "pending_documents": 0,
+        "segments": 6,
+        "queries_per_second": 1575.3685952917149,
+        "p50_us": 626.315,
+        "p95_us": 1129.347,
+        "p99_us": 1150.4589999999998,
+        "index_bytes": 57524224,
+        "used_bytes": 84832256
+      }
+    ]
+  },
+  "cross_engine": {
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49434714265",
+    "configuration": {
+      "cpu": 0,
+      "documents": 50000,
+      "lucene": "9.12.3",
+      "lucene_jar_sha256": "b64a3f8098a7572034fb30085cdee01b34ec81fb0e5a31b471536af58dc6c01b",
+      "queries": [
+        "sentinel",
+        "w199",
+        "w18",
+        "w77",
+        "w3999",
+        "w2281",
+        "topic0",
+        "topic3",
+        "topic11",
+        "featured",
+        "topic0 AND w333",
+        "topic3 AND w404",
+        "topic9 AND w1",
+        "featured AND w48",
+        "featured AND topic7",
+        "w999 OR w177",
+        "w771 OR w6",
+        "w82 OR topic2",
+        "w3890 OR w70",
+        "topic6 OR topic12"
+      ],
+      "sha256": "554edc71b66367e594612c99e794c724ac7a431594b004b26685b09d3960ba6e",
+      "sift": "sift 0.8.0",
+      "sqlite": "3.46.1",
+      "timed": 5000,
+      "tokens_per_body": 98,
+      "warmup": 10000,
+      "tag": "CORPUS"
+    },
+    "trials": [
+      {
+        "engine": "sift",
+        "p50_us": 107.632,
+        "p95_us": 227.817,
+        "p99_us": 240.55100000000002,
+        "queries_per_second": 8567.276042104482,
+        "slot": 1,
+        "trial": 1,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 48.06,
+        "p95_us": 87.734,
+        "p99_us": 2099.91,
+        "queries_per_second": 10960.8806,
+        "slot": 2,
+        "trial": 1,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1423.635,
+        "p95_us": 12070.824,
+        "p99_us": 12436.709,
+        "queries_per_second": 386.2077086597053,
+        "slot": 3,
+        "trial": 1,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sift",
+        "p50_us": 108.152,
+        "p95_us": 228.037,
+        "p99_us": 256.52,
+        "queries_per_second": 8356.230435327885,
+        "slot": 1,
+        "trial": 2,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1412.143,
+        "p95_us": 8465.995,
+        "p99_us": 12269.745,
+        "queries_per_second": 400.67942864528356,
+        "slot": 2,
+        "trial": 2,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 50.354,
+        "p95_us": 143.609,
+        "p99_us": 1937.627,
+        "queries_per_second": 8033.602,
+        "slot": 3,
+        "trial": 2,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 48.992,
+        "p95_us": 86.111,
+        "p99_us": 2092.417,
+        "queries_per_second": 10816.5713,
+        "slot": 1,
+        "trial": 3,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sift",
+        "p50_us": 108.262,
+        "p95_us": 228.207,
+        "p99_us": 240.67000000000002,
+        "queries_per_second": 8524.69240322565,
+        "slot": 2,
+        "trial": 3,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1411.842,
+        "p95_us": 8736.372,
+        "p99_us": 12304.23,
+        "queries_per_second": 399.4459404873725,
+        "slot": 3,
+        "trial": 3,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 48.791,
+        "p95_us": 88.987,
+        "p99_us": 2091.244,
+        "queries_per_second": 10799.3073,
+        "slot": 1,
+        "trial": 4,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1413.055,
+        "p95_us": 8682.011,
+        "p99_us": 12277.821,
+        "queries_per_second": 399.67671499832375,
+        "slot": 2,
+        "trial": 4,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sift",
+        "p50_us": 107.902,
+        "p95_us": 227.86599999999999,
+        "p99_us": 239.44799999999998,
+        "queries_per_second": 8556.300045306978,
+        "slot": 3,
+        "trial": 4,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1428.243,
+        "p95_us": 10822.877,
+        "p99_us": 12309.019,
+        "queries_per_second": 382.94916141397044,
+        "slot": 1,
+        "trial": 5,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sift",
+        "p50_us": 107.572,
+        "p95_us": 227.566,
+        "p99_us": 239.809,
+        "queries_per_second": 8510.180544314246,
+        "slot": 2,
+        "trial": 5,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 49.413,
+        "p95_us": 86.032,
+        "p99_us": 2094.009,
+        "queries_per_second": 10717.3792,
+        "slot": 3,
+        "trial": 5,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1420.94,
+        "p95_us": 8461.237,
+        "p99_us": 12292.228,
+        "queries_per_second": 398.95668307993293,
+        "slot": 1,
+        "trial": 6,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 50.275,
+        "p95_us": 87.303,
+        "p99_us": 2091.034,
+        "queries_per_second": 10814.9515,
+        "slot": 2,
+        "trial": 6,
+        "tag": "ENGINE_RUN"
+      },
+      {
+        "engine": "sift",
+        "p50_us": 107.53099999999999,
+        "p95_us": 227.125,
+        "p99_us": 239.22799999999998,
+        "queries_per_second": 8554.51840517381,
+        "slot": 3,
+        "trial": 6,
+        "tag": "ENGINE_RUN"
+      }
+    ],
+    "medians": [
+      {
+        "engine": "sift",
+        "p50_us": 107.767,
+        "p95_us": 227.8415,
+        "p99_us": 240.18,
+        "qps_max": 8567.276042104482,
+        "qps_min": 8356.230435327885,
+        "queries_per_second": 8539.60540419973,
+        "rounds": 6,
+        "tag": "ENGINE_MEDIAN"
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 49.2025,
+        "p95_us": 87.51849999999999,
+        "p99_us": 2091.8305,
+        "qps_max": 10960.8806,
+        "qps_min": 8033.602,
+        "queries_per_second": 10807.1294,
+        "rounds": 6,
+        "tag": "ENGINE_MEDIAN"
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 1416.9975,
+        "p95_us": 8709.1915,
+        "p99_us": 12298.229,
+        "qps_max": 400.67942864528356,
+        "qps_min": 382.94916141397044,
+        "queries_per_second": 399.2013117836527,
+        "rounds": 6,
+        "tag": "ENGINE_MEDIAN"
+      }
+    ]
+  }
+}

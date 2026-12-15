@@ -19,7 +19,7 @@ The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB.
 
 ### Upgrade and consolidate
 
-Stop automatic collection and other writers, then back up the directory before the first 0.7 write. That write upgrades the schema to version 4. Keep all readers on 0.7 or newer. A previous binary cannot read the packed postings.
+Stop all processes and back up the directory before the first 0.8 write. That write upgrades the schema to version 5. Switch all readers to 0.8 before resuming writes. A 0.7 segment stays readable in place. If you need to downgrade, restore the backup.
 
 ```sh
 sift --dir ./sift-data pack
@@ -29,19 +29,63 @@ sift --dir ./sift-data stats
 
 Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
 
-An existing 0.6 directory can be searched before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
+Existing 0.6 and 0.7 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
 
 ### What the limit covers
 
 The main SQLite file is capped at 70% of the operating budget by page count. This includes every index, the frontier and auxiliary tables. The rest provides space for WAL, filesystem costs and maintenance. Under pressure, SIFT compares the incoming record with a shortlist of low-utility records. A small improvement threshold avoids repeated replacement. The score uses an estimated byte cost. It does not measure the exact size of individual postings.
 
-At high occupancy, an incoming record can displace up to eight less useful pages if the estimated gain justifies the combined cost. A failed admission leaves existing records intact. Automatic collection skips low-utility candidates and continues. The manual importer can stop on a full signal. When the database and sidecars exceed 90% of the budget, automatic collection pauses and tries to checkpoint the WAL. A failed transaction can roll back its entire batch. Existing batches stay committed. Long-lived readers can delay checkpoints. A bounded merge and incremental vacuum run with `maintain`. Inspect actual bytes, the free disk and SSD writes after sustained updates. **For an absolute physical limit use a dedicated volume or filesystem quota.** SQLite's main database limit does not cap every transient WAL write. Do not promise a fixed number of pages.
+At high occupancy, an incoming record can displace up to eight less useful pages if the estimated gain justifies the combined cost. A failed admission leaves existing records intact. Automatic collection skips low-utility candidates and continues. The manual importer can stop on a full signal. When the database and sidecars exceed 90% of the budget, automatic collection pauses and tries to checkpoint the WAL. A failed transaction can roll back its entire batch. Existing batches stay committed. Long-lived readers can delay checkpoints. `maintain` does bounded consolidation and a passive checkpoint under normal conditions. It leaves free pages available for reuse. Under pressure it requests a truncating checkpoint. Inspect actual bytes, the free disk and SSD writes after sustained updates. **For an absolute physical limit use a dedicated volume or filesystem quota.** SQLite's main database limit does not cap every transient WAL write. Do not promise a fixed number of pages.
 
 ### Capacity and discovery models
 
 The writer samples small windows of newly indexed bodies into a 64 KiB session-local frequency sketch. Once it has enough observations, familiar wording can reduce admission value by up to 20%. The ranking delivered to search clients keeps the original quality score. When space is tight, the writer sorts up to 32 eviction candidates again using their current PageRank and SEO. The base utility is `(adjusted quality + 0.05) / sqrt(estimated bytes)`. The protection multiplier is `1 + 0.35 × PageRank + 0.10 × SEO` for these candidates. It affects replacement only.
 
 Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. The model starts fresh on restart. Neither model needs a training service or a search log.
+
+## Memory budget
+
+```sh
+sift --dir ./web --ram-mb 4096 stats
+sift --dir ./web --ram-mb 4096 --query-cache-mib 64 serve
+```
+
+Set `--ram-mb N` on each launch. One unit is 1 MiB. The alias `--ram-mib` has the same meaning. The default is 1,024 and the accepted range is 32 through 1,048,576. The budget belongs to one process. Opening two processes with 4,096 each gives each one its own plan.
+
+| Use | Share of target | How the engine divides it |
+| --- | ---: | --- |
+| SQLite page caches | 30% | Estimated connection slots, 16 KiB to 1 GiB per connection |
+| Memory-mapped reads | 12% | Connection slots, up to 1 GiB each |
+| Score intervals and segment routes | 12% + 6% | Across readers, allocated as needed |
+| ID maps, dictionary pages | 5% + 5% | Across readers |
+| Shared passage placements, scoring | 2% + 2% | Across readers |
+| Packing buffer | 8% | One active packer, up to 32 MiB |
+| HTTP responses | Up to 5% | Smaller of the requested cache and this share, in whole MiB |
+
+SIFT avoids preallocating the full allowance. Some components hit their caps before others. The manual import batch and the threshold for in-memory [PageRank](ranking.md) also scale with this setting. `stats` reports the calling process's `memory` plan. Inspect `runtime.memory` for the automatic service. The HTTP stats endpoint also reports the current server's result-cache usage.
+
+**Allow headroom.** SQLite's page cache setting is advisory. Mapped bytes may never become resident. Decoded postings, HTTP buffers, thread stacks, model calls, temporary data, filesystem cache and the separate browser can add memory beyond these budgets. For a strict ceiling, use an OS or container limit above the working target and check peak RSS during an import.
+
+## Write pacing
+
+```sh
+sift --dir ./web --ram-mb 4096 --wal-mib-per-hour 512
+```
+
+The example budgets about 512 MiB of SQLite write-ahead log payload per hour across automatic collection workers. The default of zero records activity without rate limiting. Automatic mode checks [SQLite page writes](https://sqlite.org/c3ref/c_dbstatus_options.html#sqlitedbstatuscachewrite) after work and drains the measured debt at the configured rate. When more than a minute of allowance is outstanding, SIFT holds new fetches, archive objects and scheduled maintenance. Search and pending responses can finish. Disk-pressure recovery takes priority.
+
+An in-flight archive object can exceed the allowance by a large amount. Lower `--seed-workers` to limit bursts. A restart resets the counter. Inspect `runtime.write_pacing` for `wal_page_bytes`, `wal_mib_per_hour`, `paused` and `available`. If measurement fails SIFT logs a warning, briefly backs off and retries. The rate applies only to measured writes.
+
+The counter excludes manual commands, control heartbeats, checkpoints, filesystem metadata and SSD-internal copying. A WAL file can be reused at the same size many times. Its size alone cannot tell you how much has been written.
+
+### Keeping writes low
+
+- Run `serve` when you only need to search. In automatic mode an idle heartbeat renews about every 15 seconds. The collector samples changes every three seconds.
+- Let normal maintenance reuse free pages. Avoid scheduling repeated `pack` commands. Explicit consolidation can rebuild segments and reclaim space even when a few changed documents caused the work.
+- The live crawler groups ready completions into transactions. The ranker skips identical scores. A large manual rank rebuild may need disk scratch space. Use the bounded automatic refresh for routine updates.
+- Measure host bytes written from the drive's own counters before and after a representative week. Include the busiest import day. Compare average daily writes against the remaining rated host writes divided by your desired days of service. Count other software using the drive too. A write rating cannot predict the date a device will fail.
+
+See the [write test](performance.md#write-volume) for a controlled update workload.
 
 ## Automatic collection
 
@@ -89,7 +133,7 @@ The initial selection is stored on the first automatic run with seeding enabled.
 | `--no-crawl`, `--no-seed` | Off | Independently pause live fetching or archive work during this run |
 | `--start-url` | None | Repeat to enqueue public starting points. Existing crawl timers survive. |
 | `--rank-interval-secs` | 21600 | Automatic graph update interval. Zero disables this timer. |
-| `--maintenance-interval-secs` | 900 | Bounded merges and incremental vacuum interval. Zero disables this timer. |
+| `--maintenance-interval-secs` | 900 | Interval for bounded consolidation and checkpointing. Zero disables this timer. |
 
 Worker limits, pauses and timers are runtime options. Repeat custom settings at every launch. The disk budget persists. `--max-storage 2TB` and `--budget-bytes 2000000000000` set the same budget. Whole numbers with decimal or binary suffixes are accepted within the supported range.
 
@@ -118,7 +162,7 @@ UTF-8 JSON Lines accepts one object per line. Only `url` and `text` are required
 {"url":"https://docs.example/grid","title":"Grid storage","text":"Solar energy storage shifts demand.","lang":"en","tier":"full","quality":0.9,"timestamp":1794240000}
 ```
 
-The importer accepts plain or gzip-compressed WET and JSONL. Limits include 512 KiB per imported body, a 4 MiB JSON row, 4 GiB expanded per file and 128 documents or about 2 MiB per batch. Check rejection counts. A malformed stream can fail after earlier batches have committed. Replaying a URL replaces its current record unless an older capture would supersede a newer one. Exact normalized bodies across URLs are deduplicated. URL fragments are dropped. Query parameter order is preserved.
+The importer accepts plain or gzip-compressed WET and JSONL. Limits include 512 KiB per imported body, a 4 MiB JSON row, 4 GiB expanded per file and about 2 MiB per batch. A manual import batches up to half the numeric `--ram-mb` value in documents, clamped to 32–1,024 (default 512). Automatic WET import uses up to 128 documents per batch. Check rejection counts. A malformed stream can fail after earlier batches have committed. Replaying a URL replaces its current record unless an older capture would supersede a newer one. Exact normalized bodies across URLs are deduplicated. URL fragments are dropped. Query parameter order is preserved.
 
 ### Streaming and cleanup
 

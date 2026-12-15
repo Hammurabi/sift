@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="419" viewBox="0 0 980 419" role="img" aria-labelledby="title summary">
+  <title id="title">Full search   /   Top 10 with snippets</title>
+  <desc id="summary">One logical CPU   ·   Warm packed index   ·   Four rounds per build   ·   Higher is better SIFT 0.6 then SIFT 0.8. Web  ·  4,906 2,298 and 5,232 QPS, 2.28×. Generated  ·  10k 2,203 and 5,425 QPS, 2.46×. Templates  ·  4,096 1,461 and 2,749 QPS, 1.88×</desc>
+  <g font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
+  <rect x="0" y="0" width="980" height="419" fill="#0c1932" rx="18"/>
+  <text x="31" y="40" fill="#f6f9ff" font-size="25" font-weight="700" text-anchor="start" letter-spacing="0">Full search   /   Top 10 with snippets</text>
+  <text x="32" y="71" fill="#a9bfdf" font-size="17" font-weight="400" text-anchor="start" letter-spacing="0">One logical CPU   ·   Warm packed index   ·   Four rounds per build   ·   Higher is better</text>
+  <text x="32" y="111" fill="#a9bfdf" font-size="14" font-weight="700" text-anchor="start" letter-spacing="1.2">COLLECTION</text>
+  <text x="245" y="111" fill="#a9bfdf" font-size="14" font-weight="700" text-anchor="start" letter-spacing="1.2">SEARCHES PER SECOND</text>
+  <text x="778" y="111" fill="#a9bfdf" font-size="14" font-weight="700" text-anchor="end" letter-spacing="1.2">QPS</text>
+  <text x="945" y="111" fill="#a9bfdf" font-size="14" font-weight="700" text-anchor="end" letter-spacing="1.2">SPEEDUP</text>
+  <rect x="32" y="123" width="916" height="1" fill="#345072" rx="0"/>
+  <text x="32" y="171.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="start" letter-spacing="0">Web  ·  4,906</text>
+  <rect x="245" y="144.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="144.5" width="171.99" height="14" fill="#89afff" rx="4"/>
+  <text x="778" y="157.5" fill="#89afff" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">2,298</text>
+  <rect x="245" y="172.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="172.5" width="391.55" height="14" fill="#67e4c3" rx="4"/>
+  <text x="778" y="185.5" fill="#67e4c3" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">5,232</text>
+  <text x="945" y="171.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="end" letter-spacing="0">2.28×</text>
+  <rect x="32" y="206" width="916" height="1" fill="#203353" rx="0"/>
+  <text x="32" y="254.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="start" letter-spacing="0">Generated  ·  10k</text>
+  <rect x="245" y="227.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="227.5" width="164.89" height="14" fill="#89afff" rx="4"/>
+  <text x="778" y="240.5" fill="#89afff" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">2,203</text>
+  <rect x="245" y="255.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="255.5" width="406.00" height="14" fill="#67e4c3" rx="4"/>
+  <text x="778" y="268.5" fill="#67e4c3" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">5,425</text>
+  <text x="945" y="254.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="end" letter-spacing="0">2.46×</text>
+  <rect x="32" y="289" width="916" height="1" fill="#203353" rx="0"/>
+  <text x="32" y="337.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="start" letter-spacing="0">Templates  ·  4,096</text>
+  <rect x="245" y="310.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="310.5" width="109.34" height="14" fill="#89afff" rx="4"/>
+  <text x="778" y="323.5" fill="#89afff" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">1,461</text>
+  <rect x="245" y="338.5" width="406" height="14" fill="#203353" rx="4"/>
+  <rect x="245" y="338.5" width="205.72" height="14" fill="#67e4c3" rx="4"/>
+  <text x="778" y="351.5" fill="#67e4c3" font-size="18" font-weight="700" text-anchor="end" letter-spacing="0">2,749</text>
+  <text x="945" y="337.5" fill="#f6f9ff" font-size="18" font-weight="600" text-anchor="end" letter-spacing="0">1.88×</text>
+  <rect x="32" y="372" width="916" height="1" fill="#203353" rx="0"/>
+  <rect x="33" y="390" width="17" height="11" fill="#89afff" rx="3"/>
+  <text x="59" y="401" fill="#a9bfdf" font-size="16" font-weight="500" text-anchor="start" letter-spacing="0">SIFT 0.6</text>
+  <rect x="190" y="390" width="17" height="11" fill="#67e4c3" rx="3"/>
+  <text x="216" y="401" fill="#a9bfdf" font-size="16" font-weight="500" text-anchor="start" letter-spacing="0">SIFT 0.8</text>
+  <text x="945" y="401" fill="#a9bfdf" font-size="15" font-weight="400" text-anchor="end" letter-spacing="0">Engine time   /   No HTTP or response cache</text>
+  </g>
+</svg>

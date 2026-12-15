@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="370" viewBox="0 0 980 370" role="img" aria-labelledby="title summary">
+  <title id="title">Finding the top two results from score bounds</title>
+  <desc id="summary">Illustrative score ranges for four documents. Two have minimum scores at least 0.68. Check the three overlapping or better candidates. D cannot win, even at its upper bound of 0.61.</desc>
+  <rect x="0" y="0" width="980" height="370" rx="18" fill="#0c1932"/>
+  <g font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
+    <text x="31" y="40" fill="#f0f5ff" font-size="25" text-anchor="start" font-weight="700">Which pages can still finish in the top two?</text>
+    <text x="32" y="71" fill="#a9bfdf" font-size="17" text-anchor="start" font-weight="500">Illustrative scores   ·   Each line spans the lowest and highest possible score.</text>
+    <text x="323" y="109" fill="#67e4c3" font-size="16" text-anchor="middle" font-weight="700">Cutoff 0.68</text>
+    <path d="M98 125V303" stroke="#304462"/>
+    <text x="98" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">0.50</text>
+    <path d="M223 125V303" stroke="#304462"/>
+    <text x="223" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">0.60</text>
+    <path d="M348 125V303" stroke="#304462"/>
+    <text x="348" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">0.70</text>
+    <path d="M473 125V303" stroke="#304462"/>
+    <text x="473" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">0.80</text>
+    <path d="M598 125V303" stroke="#304462"/>
+    <text x="598" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">0.90</text>
+    <path d="M723 125V303" stroke="#304462"/>
+    <text x="723" y="329" fill="#a9bfdf" font-size="15" text-anchor="middle" font-weight="500">1.00</text>
+    <path d="M323 119V305" stroke="#67e4c3" stroke-width="2" stroke-dasharray="4 4"/>
+    <text x="34" y="150" fill="#f0f5ff" font-size="19" text-anchor="start" font-weight="700">A</text>
+    <path d="M561 144H611" stroke="#67e4c3" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="561" cy="144" r="6" fill="#67e4c3"/><circle cx="611" cy="144" r="6" fill="#67e4c3"/>
+    <text x="548" y="149" fill="#67e4c3" font-size="16" text-anchor="end" font-weight="500">0.87</text>
+    <text x="624" y="149" fill="#67e4c3" font-size="16" text-anchor="start" font-weight="500">0.91</text>
+    <text x="942" y="150" fill="#67e4c3" font-size="18" text-anchor="end" font-weight="600">Read score</text>
+    <text x="34" y="196" fill="#f0f5ff" font-size="19" text-anchor="start" font-weight="700">B</text>
+    <path d="M323 190H448" stroke="#67e4c3" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="323" cy="190" r="6" fill="#67e4c3"/><circle cx="448" cy="190" r="6" fill="#67e4c3"/>
+    <text x="310" y="195" fill="#67e4c3" font-size="16" text-anchor="end" font-weight="500">0.68</text>
+    <text x="461" y="195" fill="#67e4c3" font-size="16" text-anchor="start" font-weight="500">0.78</text>
+    <text x="942" y="196" fill="#67e4c3" font-size="18" text-anchor="end" font-weight="600">Read score</text>
+    <text x="34" y="242" fill="#f0f5ff" font-size="19" text-anchor="start" font-weight="700">C</text>
+    <path d="M261 236H335" stroke="#67e4c3" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="261" cy="236" r="6" fill="#67e4c3"/><circle cx="335" cy="236" r="6" fill="#67e4c3"/>
+    <text x="248" y="241" fill="#67e4c3" font-size="16" text-anchor="end" font-weight="500">0.63</text>
+    <text x="348" y="241" fill="#67e4c3" font-size="16" text-anchor="start" font-weight="500">0.69</text>
+    <text x="942" y="242" fill="#67e4c3" font-size="18" text-anchor="end" font-weight="600">Read score</text>
+    <text x="34" y="288" fill="#f0f5ff" font-size="19" text-anchor="start" font-weight="700">D</text>
+    <path d="M136 282H235" stroke="#ffc099" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="136" cy="282" r="6" fill="#ffc099"/><circle cx="235" cy="282" r="6" fill="#ffc099"/>
+    <text x="123" y="287" fill="#ffc099" font-size="16" text-anchor="end" font-weight="500">0.53</text>
+    <text x="248" y="287" fill="#ffc099" font-size="16" text-anchor="start" font-weight="500">0.61</text>
+    <text x="942" y="288" fill="#ffc099" font-size="18" text-anchor="end" font-weight="600">Skip</text>
+  </g>
+</svg>

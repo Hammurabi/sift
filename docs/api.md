@@ -25,7 +25,7 @@ The server checks the socket peer, the exact HTTP Host including the published p
 
 | Field | Meaning |
 | --- | --- |
-| `format` | `positional-v2` on schema 4, `positional-v1` on a read-only 0.6 directory |
+| `format` | `positional-v3` on schema 5, `positional-v2` on schema 4, `positional-v1` on a read-only 0.6 directory |
 | `packed_documents` | Live document IDs in sealed segments |
 | `pending_documents` | Searchable documents in the writable FTS5 tail |
 | `stale_documents` | Retired slots awaiting reclamation |
@@ -60,7 +60,7 @@ Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usa
 | `crawl.jobs`, `indexed`, `updated`, `failed`, `unchanged`, `duplicates`, `removed`, `refused`, `retired` | Live job counters under `crawl`, reset at process startup. A refused candidate lost storage admission. A retired schedule frees queue space. |
 | `last_rank`, `last_maintain` | Last successful automatic run of each task, retained across restarts |
 
-Timestamps are Unix seconds. Missing deadlines and unrun jobs use null. The heartbeat is normally written every three seconds, so current document counts can lead it. To stop collection use the local CLI command `sift --dir ./sift-data stop`. There is no HTTP shutdown endpoint.
+Timestamps are Unix seconds. Missing deadlines and unrun jobs use null. The heartbeat samples changes every three seconds. Unchanged snapshots renew every 15 seconds. Current document counts can lead the snapshot. To stop collection use the local CLI command `sift --dir ./sift-data stop`. There is no HTTP shutdown endpoint.
 
 ## Search contract
 
@@ -94,11 +94,13 @@ curl -sS 'http://127.0.0.1:8787/api/search?q=solar'
 curl -sS -H 'Cache-Control: no-store' 'http://127.0.0.1:8787/api/search?q=solar'
 ```
 
-The default budget is 8 MiB across all HTTP workers. Use `--query-cache-mib 0` to disable it. Each worker holds its own bounded set of up to 256 responses and hashes the parsed search options, including language, site, mode, offset and limit. The next request may reach another worker and miss. The lookup key is a BLAKE3 digest. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
+The default request is 8 MiB across all HTTP workers. The engine clips this to 5% of `--ram-mb`, rounded down to whole MiB. Use `--query-cache-mib 0` to disable it. Each worker holds its own bounded set of up to 256 responses and hashes the parsed search options, including language, site, mode, offset and limit. The next request may reach another worker and miss. The lookup key is a BLAKE3 digest. The cached response excludes the request's query field and timing. Results and snippets remain sensitive, so use zero for collections that should avoid retained responses.
 
 Workers compare SQLite's data version on the same connection before each eligible lookup. After a database commit, the next lookup on that worker discards its entries. This includes commits to the crawl queue or heartbeat. An entry expires for reuse after ten seconds even on an idle index. Expired entries can occupy memory until checked or evicted. The cache never writes to disk. Frequent writes or unique searches can yield few hits.
 
 Searches requesting more than 30 results and requests with explicit vectors bypass the cache. Configuring an embedding or rerank endpoint also bypasses it unless the request explicitly sets `lexical=true`. Large responses above the 128 KiB entry budget and failed queries are never stored. CLI searches and the in-process benchmark always run through retrieval.
+
+The top-level `memory` object shows the current process plan. `runtime.memory` shows the automatic daemon's plan. These are configuration values, not sampled resident memory. `runtime.write_pacing` exposes the session's `wal_page_bytes`, `wal_mib_per_hour`, `paused` and `available` fields. Measurements cover automatic background writers. See the [limits of these counters](operations.md#write-pacing).
 
 `GET /api/stats` includes `query_cache` for the current HTTP server. The separate CLI process cannot see these in-memory counters.
 

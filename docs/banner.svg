@@ -46,5 +46,5 @@
       <path fill="#fff" d="M125 70c-15.6 0-25-7.3-26.2-19.4h12.6c1 6.2 6 9.1 13.7 9.1 7 0 11.3-2.8 11.3-7.1 0-4.1-2.9-5.9-9.3-7.2l-9.8-2C106 41 100.7 36 100.7 27.1c0-10.4 9.3-17.5 23-17.5 14.3 0 23.3 6.6 24.5 18.1h-12.5c-.9-5.3-5.4-8-12.2-8-6.5 0-10.3 2.6-10.3 6.5 0 3.6 2.6 5.5 9.4 6.9l9.8 2C144 37.5 149 42.5 149 51.4c0 11.3-9.1 18.6-24 18.6zm34-59h13v58h-13zm26 0h41v11h-28v13h24v11h-24v23h-13zm46 0h48v11h-17.5v47h-13V22H231z"/>
   </g>
   <text x="78" y="278" fill="#e5edff" font-family="Segoe UI,Arial,sans-serif" font-size="38" font-weight="500" letter-spacing="-.8">Web search on your own disk.</text>
-  <text x="1300" y="327" text-anchor="end" fill="#9bc4ff" font-family="monospace" font-size="15" letter-spacing="2.5">RUST  /  0.7</text>
+  <text x="1300" y="327" text-anchor="end" fill="#9bc4ff" font-family="monospace" font-size="15" letter-spacing="2.5">RUST  /  0.8</text>
 </svg>

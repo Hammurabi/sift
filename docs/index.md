@@ -1,10 +1,10 @@
 # Packed positional index
 
-SIFT 0.7 moves searchable terms and their positions from a writable FTS5 index into small immutable segments. The engine stores both forms inside `sift.sqlite3`. A search sees one committed generation, including pages that arrived seconds ago.
+SIFT 0.8 moves searchable terms and their positions from a writable FTS5 index into small immutable segments. The engine stores both forms inside `sift.sqlite3`. A search sees one committed generation, including pages that arrived seconds ago.
 
 ## Packing an existing directory
 
-Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.7 binary for every process that opens the upgraded store.
+Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.8 binary for every process that opens the upgraded store.
 
 ```sh
 sift --dir ./sift-data stats
@@ -13,22 +13,56 @@ sift --dir ./sift-data check
 sift --dir ./sift-data stats
 ```
 
-The first write upgrades the schema to version 4. Read-only search also recognizes versions 1, 2 and 3. Existing 0.6 segments remain readable. A manual pack rewrites any remaining legacy segments. The `stats` command reports the number still awaiting conversion in `index.legacy_segments`. Display blobs and host fields on old, unchanged rows keep their original encoding. To downgrade, restore the pre-upgrade backup. Earlier binaries cannot decode the new postings.
+The first write upgrades the schema to version 5. Read-only search also recognizes versions 1–4. A 0.7 segment stays readable without a rewrite. A 0.6 segment can be read in place. A manual pack upgrades segments that predate the 0.7 cost table. Already-sealed 0.7 runs acquire the new encoding when normal compaction replaces them. The `stats` command reports the number still awaiting conversion in `index.legacy_segments`. Display blobs and host fields on old, unchanged rows keep their original encoding. To downgrade, restore the pre-upgrade backup. Earlier binaries cannot decode the new postings.
 
 `pack` takes the automatic collection lock. It records the highest pending ID, seals through that point, reclaims deleted slots and joins eligible adjacent runs. Its report includes `sealed`, `rewrites`, `before`, `after` and `elapsed_ms`. It needs temporary space for each replacement and its journal. If space runs short, release long-running readers, free disk space and rerun the command. Committed work survives interruption. One pending slice may scan the remaining FTS vocabulary, so allow time for large legacy migrations.
 
-New stores pack automatically. A committed batch can trigger a rollover at **16,384 pending documents** or an estimated **32 MiB** of staging data. Timed maintenance can seal at **512 pending documents** and does at most one compaction per invocation. Small stores remain searchable in FTS5 until a threshold or explicit pack. Run `maintain` for routine work and `pack` to consolidate a finished import.
+New stores pack automatically. A committed batch can trigger a rollover at **16,384 pending documents** or an estimated **32 MiB** of staging data. Timed maintenance can seal at **4,096 pending documents** and does at most one compaction per invocation. Small stores remain searchable in FTS5 until a threshold or explicit pack. Run `maintain` for routine work and `pack` to consolidate a finished import.
 
 ## What happens to a posting
 
 1. Read the actual token, document, field and offset from FTS5. Preserve body positions even for pages whose display copy retains only 240 bytes.
-2. Number documents locally in ascending ID order. A segment holds at most 65,536 slots and 4,194,304 tokens. Long-key inputs and available page space can reduce the batch. Encode document ID deltas separately from token counts and compress the map with Zstandard.
+2. Start with local ordinals in ascending document ID order. A candidate permutation can then change interior ordinals. A segment holds at most 65,536 slots and 4,194,304 tokens. Long-key inputs and available page space can reduce the batch. Encode document ID deltas separately from token counts and compress the map with Zstandard.
 3. Convert increasing integers to gaps. Store the first value directly and subsequent values as `current - previous - 1`. Consecutive values give zero. Fit independent codes for document gaps, body positions and metadata positions.
 4. Factor out a common field mask and implicit unit frequency where possible. A word occurring once in the entire segment has a short form. Other counts use Elias gamma codes when needed.
 5. Group sorted keys by shared UTF-8 byte prefix. Each independent page holds posting payloads, suffixes and descriptors. Keep Zstandard compression when it saves more than the size threshold. The previous page's compression ratio helps choose the next page size for SQLite's overflow layout. Large posting lists can occupy their own page.
 6. Compare per-document position totals with FTS5's column lengths, publish the segment and remove the old postings in the same transaction. A failure rolls back that segment. Readers can finish using the prior snapshot.
 
 The integer encoder prices competing codes exactly. For a gap with bit length `l`, a split at `k` costs `k + 1` bits if `l <= k`, or `2*l - k` otherwise. A single sweep over a histogram finds the least expensive split and compares it with a fixed-width representation. Dense sequences can need **zero gap bits**. Headers and term data still take space. This is lossless and uses no trained model.
+
+## Inside 0.8
+
+The [release measurements](performance.md) report results for the whole engine and the individual stages. See [running SIFT](operations.md) for RAM and write settings.
+
+### Scoring without reading every metadata row
+
+For a lexical candidate, let `b` be its nonnegative BM25 score. The full multiplier is `1 + 0.08 × quality + 0.04 × freshness + 0.03 × SEO + 0.05 × PageRank`. Each signal is in [0,1].
+
+A one-byte cache entry reserves zero for an unknown document. The other 255 codes partition [1,1.20] into intervals. The lower bound falls as the cache ages. With elapsed seconds `d` and `T = 30 days` in seconds, the largest possible freshness loss is `0.04 × d / (T + d)`. The upper endpoint stays valid. Timestamp, quality or rank changes invalidate the generation. The cache also expires after six hours or a clock reversal.
+
+Multiply the endpoints by `b`. If a candidate's upper endpoint is strictly below the kth largest lower endpoint, at least k other records beat it. Keep equality for the document-ID tiebreaker and round the bounds outward. The requested prefix accounts for pagination and the exploration or reranking window. Survivors get their original full-precision scores. The API still reports the entire candidate window. Hybrid fusion uses exhaustive scoring. Cache misses use the complete interval. Flat scores can require all 1,101 lookups.
+
+### Skip integer decoding
+
+Long lists can separate document IDs and frequencies from field offsets. The compressed dictionary page still has to be read and verified. Only phrase, position and integrity operations need the position stream on a split list. Small lists retain the compact single-stream option.
+
+For a fixed term, write weighted frequency as `t`, document length as `L` and mean corpus length as `A`. Up to the positive IDF factor the score is
+
+```text
+2.2 / (1 + 0.3/t + 0.9 × L/(t × A))
+```
+
+Each document contributes a line with intercept `0.3/t` and slope `0.9 × L/t`, evaluated at `1/A`. The lower envelope represents the best possible term score. During packing the writer compares intersections with integer cross-products. The reader evaluates the envelope at the current mean, inflates the bound to allow for floating-point rounding and skips uncompetitive 512-ordinal blocks before decoding their integer streams. Eligible single-term and flat Boolean queries can use this path. Shared virtual postings and unsupported plans retain the exact general path. The earlier 128-document scorer still handles other eligible lists.
+
+### Segment directory and document order
+
+A query on four or more clean segments can populate a bounded, per-reader dictionary in RAM. Each word maps to a sorted list of segment ordinals or a dense bit mask. An empty set records a miss. Cold lookups still pay for discovery. The reader publishes a mask only after a complete scan. A segment change invalidates that store's layout. Boolean queries visit the union of the relevant segments to preserve global term statistics even for AND.
+
+The packer treats each observed pair of neighboring tokens as a nonzero entry in a sparse document × left token × right token tensor. Four minimum hashes summarize each row. Sorting by these sketches proposes a document order with similar passages nearby. The two endpoint IDs remain fixed. A signed ID map preserves public IDs, deletion ranges and phrase offsets. SIFT tests a candidate only when adjacency improves and RAM permits. It compares compressed dictionary pages plus map bytes before publishing the winner. The losing trial never reaches SQLite.
+
+### Short display columns
+
+A title recoverable from the retained passage can use a checked reconstruction code. For other related short records, the writer can group four to eight nearby rows from the same transaction. The ID, length, title and text columns share one compressed payload. The writer requires a 25% estimated saving including references and a page overhead allowance. Deleting a member replaces only its small display group. Position data continues to cover the full indexed body in all retention tiers.
 
 ## What changed in 0.7
 
@@ -49,7 +83,7 @@ Phrase matching restores absolute positions before comparing offsets, including 
 ## Retrieval and updates
 
 - Exact terms use a frequency decoder that skips fixed-width position bits where possible. Phrases retain ordered offsets and cannot cross a field boundary. Prefixes expand within the requested range. Boolean intersections use bitsets and population counts over local document IDs.
-- Clean segments supply corpus counts directly from the directory. A miss skips the ID map. The per-thread cache holds up to 16 immutable maps with at most 3 MiB of ID and length arrays in total, plus up to eight small dictionary pages. Cache keys depend on the stored bytes.
+- Clean segments supply corpus counts directly from the directory. A miss skips the ID map. The per-thread memory plan budgets immutable maps and dictionary pages separately. Cache keys depend on the stored bytes.
 - A fully sealed, deletion-free one-term search can select the highest BM25 scores before multiplying by the common positive inverse document frequency. Other searches combine evidence across the writable tail and all segments. When the scoring buffer fills, SIFT repeats the matching pass with final global statistics. Broad queries still have to read matching postings.
 - Updates retire old IDs. A deletion immediately masks the old slot for search and suggestions. Compaction drops the obsolete bytes from live index pages. Normal maintenance prioritizes runs with at least one eighth of slots retired. It also favors small neighboring runs within a 3-to-1 size ratio. Explicit packing can combine more unequal neighbors within document, token and byte limits.
 - The integrity check validates directory totals, ID coverage, per-page and map checksums, posting order, field offsets and live token counts. Checksums detect damaged data. Recovery requires a good backup.
@@ -57,6 +91,10 @@ Phrase matching restores absolute positions before comparing offsets, including 
 The Common Crawl seed path streams WET over HTTP. Sealing removes the corresponding writable postings. Local file imports follow the [explicit cleanup rules](operations.md#streaming-and-cleanup). Display text follows the selected retention tier. Searchable terms can reveal content beyond a snippet. Redact sensitive material before importing it.
 
 ## Reproduce the measurements
+
+See the [current measurement guide](performance.md) for releases since 0.7.
+
+### Earlier 0.7 measurements
 
 The [0.7 comparison](https://github.com/Hammurabi/sift/actions/runs/49423718142) builds [0.6](https://github.com/Hammurabi/sift/tree/68506cf8829e1bf5d883a11da123876d49ff1000) and the candidate with the same Rust toolchain. The two processes build separate stores. For the web sample a single HTTPS response feeds both standard input pipes in 64 KiB blocks. The benchmark never writes the archive to disk. The harness checks the same ordered document IDs, URLs and content digests, then verifies candidate counts and top result URLs, titles and snippets. It alternates the two executables across four rounds of 200 serial searches per phase and pins the process to one logical CPU on Linux.
 
@@ -159,4 +197,4 @@ These measurements exclude HTTP, external models, cold-cache load, parallel clie
 
 ## Implementation
 
-[Shared passages](../src/sharing.rs) · [Routing](../src/routing.rs) · [Block maxima](../src/pruning.rs) · [Display text](../src/text_codec.rs) · [Codec](../src/posting.rs) · [Term directory](../src/lexicon.rs) · [Segments and scoring](../src/packed.rs) · [Boolean and phrase matching](../src/matcher.rs) · [Unicode normalization](../src/tokenize.rs) · [Schema](../src/packed.sql)
+[Score intervals](../src/bounds.rs) · [Impact streams](../src/streams.rs) · [Permutation](../src/ordering.rs) · [Segment directory](../src/segment_directory.rs) · [Display columns](../src/columns.rs) · [Shared passages](../src/sharing.rs) · [Routing](../src/routing.rs) · [Block maxima](../src/pruning.rs) · [Display text](../src/text_codec.rs) · [Codec](../src/posting.rs) · [Term directory](../src/lexicon.rs) · [Segments and scoring](../src/packed.rs) · [Boolean and phrase matching](../src/matcher.rs) · [Unicode normalization](../src/tokenize.rs) · [Schema](../src/packed.sql)

@@ -9,6 +9,22 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
+## Measured on SIFT 0.8
+
+Both the [paired comparison](https://github.com/Hammurabi/sift/actions/runs/49434714172) and [larger replay](https://github.com/Hammurabi/sift/actions/runs/49433595378) used fresh stores. The latter used the first 0.8 build with the same disk format. Sizes are SQLite live page counts after packing. The web prefix and complete object share input, so these two observations are correlated.
+
+| Packed corpus | Index bytes | Live database bytes | Index B/page | Live B/page |
+| --- | ---: | ---: | ---: | ---: |
+| Templates, 4,096 | 163,840 | 2,416,640 | 40 | 590 |
+| Web, 4,906 | 13,131,776 | 19,648,512 | 2,677 | 4,005 |
+| Generated, 10,000 | 1,986,560 | 8,306,688 | 199 | 831 |
+| Web, 20,955 | 57,524,224 | 84,832,256 | 2,745 | 4,048 |
+| Generated, 120,000 | 23,666,688 | 99,557,376 | 197 | 830 |
+
+The complete web object averaged **4,048 live bytes per page**. At the same average, 1,316 GB would hold around **325 million pages** before replacement pressure. This division assumes no extra queue or graph growth and an unchanged mix of languages, duplicates, term frequencies and retention tiers. The sample is too small to treat that as a capacity guarantee.
+
+The 120,000 generated pages cost about 830 bytes each. The web sample's positional index alone used 2,745 bytes per page. Even deleting all snippets would leave that sample above the 877-byte target. The gap calls for different indexing or coverage tradeoffs. See [measurements and limitations](performance.md).
+
 ## Measured on SIFT 0.7
 
 The [one-CPU comparison](https://github.com/Hammurabi/sift/actions/runs/49423718142) imported a prefix of the same November 2026 WET object as the [larger consolidation run](https://github.com/Hammurabi/sift/actions/runs/49423718090). Each store used automatic tier selection for web pages. The measurements are after explicit packing.
