@@ -361,6 +361,15 @@ def run(args, tmp):
         ("impact", new, impact, {}),
         ("distilled", new, impact, {"SIFT_IMPACT_MODEL":str(model)}),
     ]
+    if args.sweep:
+        # Keep both release controls. Change only one of the two allowances per series.
+        configs = configs[:2] + [
+            (f"excerpt-{cap}", new, (*impact, "--display-budget-bytes", str(cap)),
+             {"SIFT_IMPACT_POSTINGS_BYTES":"0"}) for cap in (64, 256, 512, 768)
+        ] + [
+            (f"postings-{cap}", new, (*impact, "--display-budget-bytes", "64"),
+             {"SIFT_IMPACT_POSTINGS_BYTES":str(cap)}) for cap in (384, 512, 768, 1024)
+        ]
     rows, reference = {}, None
     for name, exe, flags, extra in configs:
         print(f"Evaluating {name}", file=sys.stderr, flush=True)
@@ -387,6 +396,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for flag in ["old", "new", "web", "arabic", "output"]:
         p.add_argument("--"+flag, type=Path, required=flag!="arabic")
+    p.add_argument("--sweep", action="store_true", help="sweep separate display and lexical budgets")
     config = p.parse_args()
     if config.output.exists():
         p.error("choose a fresh output file")

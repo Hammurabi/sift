@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [cross]
+        task: [quality]
     env:
       OPENBLAS_NUM_THREADS: 1
       OMP_NUM_THREADS: 1
@@ -31,7 +31,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/base.tar.gz" -C target/old
           tar xzf "$RUNNER_TEMP/rc12.tar.gz"
           lscpu | head -24
-      - name: Evaluation 2
+      - name: Evaluation 3
         run: |
           set -euo pipefail
           old=target/old/target/release/sift
@@ -44,7 +44,7 @@ jobs:
             quality)
               python3 -I benchmarks/suite/corpus.py web "$RUNNER_TEMP/qweb" --limit 18000
               python3 -I benchmarks/suite/corpus.py arabic "$RUNNER_TEMP/qar"
-              python3 -I benchmarks/quality12.py --old "$old" --new "$new" --web "$RUNNER_TEMP/qweb" --arabic "$RUNNER_TEMP/qar" --output "$RUNNER_TEMP/quality12.json";;
+              python3 -I benchmarks/quality12.py --old "$old" --new "$new" --web "$RUNNER_TEMP/qweb" --arabic "$RUNNER_TEMP/qar" --output "$RUNNER_TEMP/quality12.json" --sweep;;
             vector)
               python3 -m venv "$RUNNER_TEMP/ref"
               source "$RUNNER_TEMP/ref/bin/activate"
