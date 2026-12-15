@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [quality]
+        task: [hybrid]
     env:
       OPENBLAS_NUM_THREADS: 1
       OMP_NUM_THREADS: 1
@@ -31,7 +31,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/base.tar.gz" -C target/old
           tar xzf "$RUNNER_TEMP/rc12.tar.gz"
           lscpu | head -24
-      - name: Evaluation 3
+      - name: Evaluation 4
         run: |
           set -euo pipefail
           old=target/old/target/release/sift
@@ -51,10 +51,14 @@ jobs:
               python3 -m pip install numpy==2.2.6
               python3 -I tools/projections.py residual-test
               python3 -I benchmarks/vector12.py --old "$old" --new "$new";;
-            cross)
+            hybrid|cross)
               python3 -m venv "$RUNNER_TEMP/ref"
               source "$RUNNER_TEMP/ref/bin/activate"
               python3 -m pip install numpy==2.2.6 onnxruntime==1.22.1 tokenizers==0.21.4
+              if [[ "${{ matrix.task }}" == hybrid ]]; then
+                python3 -I benchmarks/hybrid12.py "$new"
+                exit 0
+              fi
               python3 -I tools/crosslingual.py "$new" --output "$RUNNER_TEMP/cross.json" --residual --repo Xenova/multilingual-e5-small --revision 761b726dd34fb83930e26aab4e9ac3899aa1fa78 --graph onnx/model_quantized.onnx;;
             parity)
               python3 -I tests/release11.py "$new" "$old"
