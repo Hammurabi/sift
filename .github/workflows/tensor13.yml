@@ -18,7 +18,27 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: bash benchmarks/suite/lucene.sh
+      - name: Fetch and verify the two pinned Lucene jars
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=target/suite/lucene
+          mkdir -p "$out"
+          fetch_jar() {
+            local name="$1" digest="$2" base file
+            file="org/apache/lucene/$name/9.12.3/$name-9.12.3.jar"
+            for base in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --silent --show-error --fail --max-time 60 "$base/$file" --output "$out/$name.part"; then
+                printf '%s  %s\n' "$digest" "$out/$name.part" | sha256sum --check
+                mv "$out/$name.part" "$out/$name.jar"
+                return 0
+              fi
+            done
+            return 1
+          }
+          fetch_jar lucene-core b64a3f8098a7572034fb30085cdee01b34ec81fb0e5a31b471536af58dc6c01b
+          fetch_jar lucene-analysis-common fa571bd7caf0f0b4faf46a72ca004a7836f348c31d92bd522dddcc3d128d287e
+          javac --release 21 -encoding UTF-8 -cp "$out/*" -d "$out" benchmarks/suite/SuiteLucene.java
       - run: python3 -I benchmarks/suite/diagnostic13.py
   measurements:
     runs-on: ubuntu-24.04

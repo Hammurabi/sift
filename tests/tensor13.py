@@ -131,7 +131,7 @@ def test(root,exe):
          extra={'SIFT_IMPACT_EXACT':'1','SIFT_IMPACT_POSTINGS_BYTES':'32'})
     call('student','pack')
     def urls(store,query,flags=None):
-        return [r['url'] for r in call(store,'search',query,'--lexical',extra=flags)['results']]
+        return [r['url'] for r in call(store,'search','--lexical','--',query,extra=flags)['results']]
     expected=urls('teacher','z')
     assert len(expected)==4 and not urls('student','z')
     call('student','champions',root/'teacher','--terms','256')
