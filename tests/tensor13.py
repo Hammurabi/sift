@@ -142,6 +142,11 @@ def test(root,exe):
     assert result['reference_scores'] and urls('student','z',use)==expected
     for q in ['intitle:case','inurl:fixture','archive','red OR blue']:
         assert urls('student',q,use)==urls('teacher',q),q
+    result=call('student','champions',root/'teacher','--terms','256','--reference-scores',
+                '--membership-bytes','65536')
+    assert result['membership_terms']>0 and result['membership_bytes']<=65536
+    for q in ['z -red','z -blue','archive -z','z -blue -red','-red z','z NOT red']:
+        assert urls('student',q,use)==urls('teacher',q),q
     emit(source,[pages[0]|{'title':'Updated title'},*pages[1:]])
     call('mismatch','import',source,'--tier','full')
     call('mismatch','pack')

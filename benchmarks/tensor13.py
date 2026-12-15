@@ -70,6 +70,66 @@ def experiment(exe,lang,local):
                                      separators=(',',':')),flush=True)
 
 
+def matched_fixture(exe):
+    """Reuse the Java fixture. Lowercase alphanumeric body terms have the
+    same analysis here, even though URL analysis differs between engines."""
+    import os
+    import runpy
+    fixture=runpy.run_path(str(Path(__file__).parent/'suite'/'diagnostic13.py'))['fixture']
+    data,n,commands,expected=fixture('mixed')
+    source=[]
+    for line in data.decode().splitlines():
+        ident,url,title,body=line.split('\t')
+        assert int(ident)==len(source)+1
+        source.append(dict(url=url,title=title,text=body,timestamp=1700000000))
+    result=dict(documents=n,sha256=hashlib.sha256(data).hexdigest())
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp=Path(tmp)
+        rows=tmp/'mixed.jsonl'
+        rows.write_text(''.join(json.dumps(row)+'\n' for row in source),encoding='utf8')
+        for label in ('stock','grouped','tensor'):
+            env={k:v for k,v in os.environ.items() if not k.startswith('SIFT_')}
+            if label=='grouped':
+                env.update(SIFT_GEOMETRY='1',SIFT_GROUP_TRIAL='1')
+            def call(*args):
+                return json.loads(subprocess.check_output([exe,'--dir',tmp/label,*args],env=env,timeout=120))
+            body_only=label=='tensor'
+            if body_only:
+                info=call('tensor','build',rows,'--bits','255','--steps','1800')
+                assert call('tensor','check')['integrity']=='ok'
+                entry={'bytes':info['bytes'],'resident_score_bytes':info['snapshot']['resident_score_bytes'],
+                       'geometry_selected':info['geometry_selected']}
+            else:
+                call('import',rows,'--tier','full')
+                call('pack')
+                assert call('check')['integrity']=='ok'
+                info=call('stats')
+                assert info['documents']==n
+                entry={'bytes':info['database_used_bytes'],'index_payload_bytes':info['index']['packed_payload_bytes']}
+            orders=[]
+            for cmd,(_,matches) in zip(commands.splitlines(),expected,strict=True):
+                terms=cmd.split('\t')[2:]
+                if body_only:
+                    page=call('tensor','search',' '.join(terms))
+                else:
+                    page=call('search',' OR '.join(terms),'--lexical')
+                ids=[hit['id']+int(body_only) for hit in page['results']]
+                if len(set(ids))!=min(10,len(matches)) or not matches.issuperset(ids):
+                    raise RuntimeError(f'{label} external ID mismatch')
+                for i,hit in zip(ids,page['results'],strict=True):
+                    assert source[i-1]['title']==hit['title'] and source[i-1]['url']==hit['url']
+                orders.append(ids)
+            if label=='stock':
+                baseline=orders
+            elif label=='grouped':
+                assert baseline==orders
+            entry['verified_probes']=len(orders)
+            entry['ordered_sha256']=hashlib.sha256(json.dumps(orders,separators=(',',':')).encode()).hexdigest()
+            result[label]=entry
+    print('MATCH13 '+json.dumps(result,separators=(',',':')),flush=True)
+
+
 if __name__=='__main__':
+    matched_fixture(Path(sys.argv[1]).resolve())
     for lang in ('en','ar'):
         experiment(Path(sys.argv[1]).resolve(),lang,Path(sys.argv[2]) if len(sys.argv)>2 else None)

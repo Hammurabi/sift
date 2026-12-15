@@ -24,6 +24,7 @@ DEPTHS = (10, 25, 50, 100, 500, 1000)
 IMPACT = ("--impact", "--target-page-bytes", "512")
 PLANS = {
     "full": ((), {}),
+    "verbatim": ((), {}),
     "impact512": (IMPACT, {}),
     "improved": (IMPACT, {"SIFT_GEOMETRY": "1", "SIFT_GROUP_TRIAL": "1",
                           "SIFT_IMPACT_EXACT": "1"}),
@@ -41,6 +42,13 @@ def ingest(root, binary, stores):
         command = ["env", *(f"{k}={v}" for k, v in settings.items()), str(binary), "--staged"]
         launcher = root / f"run-{name}"
         launcher.write_text('#!/bin/sh\nexec ' + shlex.join(command) + ' "$@"\n')
+        if name=="verbatim":
+            # Preserve the original auto-tier baseline and stream a separate
+            # copy with all bodies to the reversible builder.
+            launcher.write_text("#!/usr/bin/env python3\nimport os,sys\n"+
+                "cmd="+repr(command)+"+sys.argv[1:]\n"+
+                "i=cmd.index('--tier')+1\nassert cmd[i]=='auto'\n"+
+                "cmd[i]='full'\nos.execvp(cmd[0],cmd)\n")
         launcher.chmod(0o700)
         launchers.append(launcher)
         options.append(flags)
@@ -88,10 +96,34 @@ def survival(call, reference, actual):
     return dict(survivors=rows, survivors_total=totals, fetched=fetched, identical=identical)
 
 
+# Separate predeclared generalization probes. They are never supplied to
+# a compiler. Count reference hits even when the learner returns no rows.
+EXTRA = {
+    "plain": "water book government law election language music services bank software hotel "
+             "health world weather sport schools policy market library support money server "
+             "university science energy prices books technology family mobile download "
+             "network privacy english photo city history hotels internet school".split(),
+    "disjunction": ["water OR river","green OR energy","phone OR email","law OR justice",
+                    "hotel OR airport","mars OR moon","science OR technology","data OR analysis"],
+    "structured": ['"climate change"', '"united states"', '"terms of use"', 'bank -loan',
+                   'school district', 'intitle:about', 'inurl:blog', 'intitle:research'],
+    "multilingual": ["الطاقة","أخبار","العراق","جامعة","المدرسة","volkswagen","noticias","énergie",
+                     "información","história","新闻","новости"],
+}
+
+
+def probes(call,baseline):
+    scores={}
+    for label,qs in EXTRA.items():
+        current=[[x["url"] for x in call("search",q,"--lexical")["results"]] for q in qs]
+        scores[label]=overlap(baseline.setdefault(label,current),current)
+    return scores
+
+
 def trial(root, binary):
     stores = {name: root / name for name in PLANS}
     archive, seconds = ingest(root, binary, stores)
-    runs, hits = {}, {}
+    runs, hits, extra = {}, {}, {}
     for name, (flags, settings) in PLANS.items():
         store, env = stores[name], ENV | settings
 
@@ -109,6 +141,7 @@ def trial(root, binary):
         row = {key: info[key] for key in ("documents", "index_bytes", "used_bytes",
                                           "bytes_per_document", "file_bytes", "directory_bytes")}
         hits[name] = rankings(call)
+        row["probe_overlap"]=probes(call,extra)
         full = hits["full"]
         if name == "full" and any(len(set(top)) != 10 for top in full["lexical"]):
             raise RuntimeError("expected ten unique full URLs per lexical query")
@@ -120,13 +153,16 @@ def trial(root, binary):
             row.update(survival(call, full["lexical"], hits[name]["lexical"]))
         runs[name] = row
     # Select solely by corpus DF. The compiler has no query or judgment file.
-    for name,reference in (("impact512",False),("improved",False),("impact512",True),("improved",True)):
+    variants=((m,n) for m in ("champions","reference","membership") for n in ("impact512","improved"))
+    for mode,name in variants:
         store=stores[name]
         env=ENV | {"SIFT_CHAMPIONS":"1"}
         def call(*args):
             return json.loads(subprocess.check_output([binary,"--dir",store,*args],
                                                       env=env,timeout=480))
-        opts=["--reference-scores"] if reference else []
+        opts=["--reference-scores"] if mode!="champions" else []
+        if mode=="membership":
+            opts.extend(["--membership-bytes","1200000"])
         compiled=call("champions",stores["full"],"--terms","4096","--keep","32",*opts)
         assert call("check")["integrity"]=="ok"
         info=compare["inspect"](store,call("stats"))
@@ -137,26 +173,29 @@ def trial(root, binary):
             raise RuntimeError("strict evidence retrieval changed after champion build")
         row={key:info[key] for key in ("documents","index_bytes","used_bytes","bytes_per_document",
                                       "file_bytes","directory_bytes")}
-        row.update(compiler=compiled,
+        row.update(compiler=compiled,probe_overlap=probes(call,extra),
                    overlap={k:overlap(hits["full"][k],v) for k,v in actual.items()},
                    **survival(call,hits["full"]["lexical"],actual["lexical"]))
-        runs[name+("-reference" if reference else "-champions")]=row
+        runs[name+"-"+mode]=row
     print("WEB13_VERIFIED",json.dumps(runs,separators=(",",":")),flush=True)
     # Refuse to re-index incomplete excerpts as complete originals.
     snap=root/"tensor"
-    result=subprocess.run([binary,"--dir",snap,"tensor","build",stores["full"],"--steps","8000",
+    guard=subprocess.run([binary,"--dir",snap,"tensor","build",stores["full"]],
+                         env=ENV,capture_output=True,timeout=240)
+    assert guard.returncode and b"incomplete source text" in guard.stderr
+    result=subprocess.run([binary,"--dir",snap,"tensor","build",stores["verbatim"],"--steps","8000",
                            "--bits","255"],env=ENV,capture_output=True,timeout=480)
     if result.returncode:
-        if b"incomplete source text" not in result.stderr:
+        if b"split this" not in result.stderr:
             raise RuntimeError(result.stderr[:1000])
-        tensor={"status":"incomplete source text"}
+        tensor={"status":"snapshot input cap exceeded"}
     else:
         tensor=json.loads(result.stdout)
         check=json.loads(subprocess.check_output([binary,"--dir",snap,"tensor","check"],env=ENV,timeout=360))
         assert check["integrity"]=="ok"
     return dict(tensor=tensor,archive=archive, fanout_seconds=seconds, ingest=EXPECTED, docs_sha256=DOCS_SHA256,
                 binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                queries=QUERIES, depths=DEPTHS, runs=runs)
+                queries=QUERIES, probes=EXTRA, depths=DEPTHS, runs=runs)
 
 
 def main():

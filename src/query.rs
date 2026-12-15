@@ -521,7 +521,7 @@ fn candidates(
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
         let atoms = plan.atoms()?;
-        let plain = !plan.has_exclusions && plan.literals.iter().all(|l| !l.quoted);
+        let plain = plan.literals.iter().all(|l| !l.quoted);
         let reference = if plan.filters.is_empty() && !plan.recent && vector.is_none() && end != usize::MAX {
             crate::reference::load(db, &atoms, expr, plain)?
         } else { None };

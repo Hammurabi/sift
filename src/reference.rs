@@ -13,12 +13,38 @@ pub(crate) struct Corpus {
     pub(crate) total:u64,
     pub(crate) avg:f64,
     pub(crate) terms:Vec<Term>,
+    pub(crate) exclude:Vec<usize>,
 }
 
 #[derive(Default)]
 pub(crate) struct Term {
     pub(crate) df:Option<u64>,
     pub(crate) weights:BTreeMap<i64,u32>,
+    membership:Vec<u8>,
+}
+
+// A separate exact bit vector stores document presence independently of
+// frequency, score and positions. The prefix gets its own length and digest.
+pub(crate) fn membership(max:usize,hits:&[(i64,f64)])->Result<Vec<u8>> {
+    let mut bits=vec![0u8;max.div_ceil(8)];
+    for &(id,_) in hits {
+        ensure!(id>=1 && id as usize<=max,"membership ID out of range");
+        let p=id as usize-1;
+        bits[p/8]|=1<<(p%8);
+    }
+    let mut data=b"MEM1".to_vec();
+    data.extend(zstd::bulk::compress(&bits,5)?);
+    let block=seal(data);
+    let mut bytes=b"RCM1".to_vec();
+    bytes.extend_from_slice(&(block.len() as u32).to_le_bytes());
+    bytes.extend(block);
+    Ok(bytes)
+}
+impl Term {
+    pub(crate) fn contains(&self,id:i64)->bool {
+        let p=id as usize-1;
+        self.membership[p/8] & (1<<(p%8))!=0
+    }
 }
 
 fn seal(mut data:Vec<u8>)->Vec<u8> {
@@ -38,7 +64,7 @@ impl Corpus {
         let total=lens.iter().filter(|&&n|n>0).count() as u64;
         ensure!(total>0,"empty reference lengths");
         let avg=lens.iter().map(|&v|u64::from(v)).sum::<u64>() as f64/total as f64;
-        Ok(Self{lens,quality,total,avg,terms:Vec::new()})
+        Ok(Self{lens,quality,total,avg,terms:Vec::new(),exclude:Vec::new()})
     }
     pub(crate) fn build(db:&Connection,max:usize)->Result<Self> {
         ensure!(max<=MAX_ID,"split reference-score builds at one million document IDs");
@@ -97,6 +123,16 @@ impl Corpus {
         Ok(seal(data))
     }
     fn term(&self,data:&[u8])->Result<Term> {
+        let mut membership=Vec::new();
+        let data=if data.len()>=8 && data.starts_with(b"RCM1") {
+            let size=u32::from_le_bytes(data[4..8].try_into()?) as usize;
+            ensure!(size<=data.len()-8,"bad membership size");
+            let input=checked(&data[8..8+size],b"MEM1")?;
+            let n=(self.lens.len()-1).div_ceil(8);
+            membership=zstd::bulk::decompress(input,n)?;
+            ensure!(membership.len()==n,"truncated membership");
+            &data[8+size..]
+        } else {data};
         let src=checked(data,b"RTF1")?;
         ensure!(src.len()>=6,"short reference list");
         let df=u32::from_le_bytes(src[..4].try_into()?) as u64;
@@ -120,13 +156,25 @@ impl Corpus {
             ensure!(value>0 && weights.insert(id,u32::try_from(value)?).is_none(),"bad reference entry");
         }
         ensure!(input.is_empty(),"trailing reference data");
-        Ok(Term{df:Some(df),weights})
+        let t=Term{df:Some(df),weights,membership};
+        if !t.membership.is_empty() {
+            ensure!(t.membership.iter().map(|b|u64::from(b.count_ones())).sum::<u64>()==df &&
+                t.weights.keys().all(|&id|t.contains(id)),"inconsistent membership");
+        }
+        Ok(t)
     }
 }
 
-// Membership changes only for the same plain OR queries supported by the
-// ordinary supplement. All other plans must still pass their own matcher.
-pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,positive:bool)->Result<Option<Corpus>> {
+// A minus clause may admit new positives only after every excluded
+// term has a complete, verified membership record. Never score exclusions.
+fn disjunction(expr:&Expr,out:&mut Vec<usize>)->bool {
+    match expr {
+        Expr::Atom(i)=>{out.push(*i);true}
+        Expr::Or(nodes)=>nodes.iter().all(|e|disjunction(e,out)),
+        _=>false,
+    }
+}
+pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Result<Option<Corpus>> {
     if std::env::var("SIFT_CHAMPIONS").as_deref()!=Ok("1") ||
        !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_champions'")?.exists([])? {
         return Ok(None)
@@ -139,12 +187,12 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,positive:bool)->Resul
     };
     let Some((max,blob))=fetch("")? else {return Ok(None)};
     let mut model=Corpus::decode(max as usize,&blob)?;
-    let expandable=positive && match expr {
-        Expr::Atom(0)=>atoms.len()==1,
-        Expr::Or(nodes)=>nodes.len()==atoms.len() && nodes.iter().enumerate()
-            .all(|(i,x)|matches!(x,Expr::Atom(j) if *j==i)),
-        _=>false,
-    };
+    let mut pos=Vec::new();
+    let mut neg=Vec::new();
+    let expandable=unquoted && match expr {
+        Expr::Not(left,right)=>disjunction(left,&mut pos) && disjunction(right,&mut neg),
+        _=>disjunction(expr,&mut pos),
+    } && !pos.is_empty() && pos.len()+neg.len()==atoms.len();
     let mut unique=BTreeSet::new();
     let mut complete=expandable && atoms.len()<=16;
     for atom in atoms {
@@ -160,7 +208,10 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,positive:bool)->Resul
         complete &= t.df.is_some();
         model.terms.push(t);
     }
-    if !complete {
+    if complete && neg.iter().all(|&i|!model.terms[i].membership.is_empty()) {
+        for &i in &neg {model.terms[i].weights.clear();}
+        model.exclude=neg;
+    } else {
         for t in &mut model.terms { t.weights.clear(); }
     }
     Ok(Some(model))
@@ -183,6 +234,15 @@ mod tests {
         let term=copy.term(&bytes)?;
         assert_eq!(term.weights[&4],4500);
         assert!(copy.len(2).is_err());
+        let mut extra=membership(4,&[(1,1.0),(3,2.0),(4,1.0)])?;
+        extra.extend(bytes);
+        bytes=extra;
+        let t=copy.term(&bytes)?;
+        assert!(t.contains(1) && t.contains(3) && t.contains(4) && !t.contains(2));
+        let mut bad=bytes.clone();
+        let k=14;
+        bad[k]^=1;
+        assert!(copy.term(&bad).is_err());
         bytes[7]^=1;
         assert!(copy.term(&bytes).is_err());
         Ok(())

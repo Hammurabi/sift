@@ -87,6 +87,9 @@ enum Action {
         /// Share full document norms, quality, selected DFs and weighted term counts.
         #[arg(long)]
         reference_scores: bool,
+        /// Extra compressed membership payload for verifying negative terms.
+        #[arg(long,default_value_t=0,requires="reference_scores")]
+        membership_bytes: usize,
     },
     /// Create a store or set its persistent budget.
     Init {
@@ -378,8 +381,8 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
-        Action::Champions { source, terms, keep, reference_scores } =>
-            sift::champions::build(&mut store, &source, terms, keep, reference_scores),
+        Action::Champions { source, terms, keep, reference_scores, membership_bytes } =>
+            sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes),
         Action::Pack => store.pack(),
         Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {

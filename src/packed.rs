@@ -1571,6 +1571,7 @@ pub(crate) fn frozen_scores(db:&Connection,atoms:&[Atom],expr:&Expr,limit:usize,
     }
     let mut heap=BinaryHeap::<Ranked>::with_capacity(limit);
     for (id,row) in candidates {
+        if model.exclude.iter().any(|&i|model.terms[i].contains(id)) { continue; }
         let norm=1.2*(0.25+0.75*model.len(id)? as f64/model.avg);
         let value=row.iter().map(|&(i,w)|idf[i]*saturation(w,norm)).sum();
         let candidate=Ranked(id,value);

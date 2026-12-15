@@ -38,9 +38,11 @@ fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
     Ok((*digest.finalize().as_bytes(),n,max))
 }
 
-pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_scores:bool)->Result<Value> {
+pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_scores:bool,membership_bytes:usize)->Result<Value> {
     ensure!((1..=16_384).contains(&terms) && (1..=256).contains(&keep),
             "terms must be 1..16384 and keep must be 1..256");
+    ensure!(membership_bytes<=64<<20 && (membership_bytes==0 || reference_scores),
+            "membership requires reference scores and at most 64 MiB");
     ensure!(target.dir!=source.canonicalize()?,"provide a separate reference store");
     ensure!(!target.pressured()?,"insufficient free space");
     let teacher=Store::reader(source)?;
@@ -74,6 +76,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
          UPDATE sift_mutation SET visible=random() WHERE id=1;")?;
     let mut entries=0;
     let mut payload=0;
+    let (mut verified_terms,mut spent)=(0,0usize);
     let gen:i64=tx.query_row("SELECT visible FROM sift_mutation WHERE id=1",[],|row|row.get(0))?;
     {
         let mut insert=tx.prepare("INSERT INTO packed_champions VALUES(?1,?2,?3,?4)")?;
@@ -87,12 +90,23 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
         } else {None};
         for (term,df) in &words {
             let atom=Atom{terms:vec![term.clone()],field:None,prefix:false};
-            let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],keep)?;
-            let list=hits.iter().map(|&(id,v)|((id-1) as u32,v)).collect::<Vec<_>>();
-            let blob=match &model {
+            let probe=membership_bytes>spent+32;
+            let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],if probe {n} else {keep})?;
+            let list=hits.iter().take(keep).map(|&(id,v)|((id-1) as u32,v)).collect::<Vec<_>>();
+            let mut blob=match &model {
                 Some(m)=>m.encode_term(*df,&list)?,
                 None=>tensor_score::encode(universe,&list,keep)?,
             };
+            if probe {
+                ensure!(hits.len() as u64==*df,"incomplete membership column");
+                let mut extra=crate::reference::membership(universe,&hits)?;
+                if spent+extra.len()<=membership_bytes {
+                    spent+=extra.len();
+                    verified_terms+=1;
+                    extra.extend(blob);
+                    blob=extra;
+                }
+            }
             entries+=list.len();
             payload+=blob.len();
             insert.execute(params![term,universe as i64,gen,blob])?;
@@ -102,7 +116,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize,reference_sco
     ensure!(used<=budget*9/10,"champions exceed the storage reserve");
     tx.commit()?;
     Ok(json!({"documents":n,"terms":words.len(),"postings":entries,"payload_bytes":payload,
-        "database_used_bytes":used,"reference_scores":reference_scores,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
+        "membership_terms":verified_terms,"membership_bytes":spent,"database_used_bytes":used,"reference_scores":reference_scores,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
 }
 
 type Hits=Vec<(i64,f64)>;
