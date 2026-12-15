@@ -9,6 +9,10 @@ SIFT works in decimal bytes for drive budgets. One TB is 1,000,000,000,000 bytes
 
 The last column gives the maximum average cost that the page target would allow. It assumes every byte in the main file goes toward that many documents. A crawl queue, blocked URLs, metadata, index structures and fragmentation consume part of the same allocation. At 1,200 bytes per page, 1.5 billion pages would use 1.8 TB before the operating reserve. That estimate cannot fit the default policy on a 2 TB drive.
 
+## Measured on SIFT 0.9
+
+The [0.9 replay](live.md#larger-collections) used 84,914,176 live bytes for 20,955 web pages, about **4,052 bytes per page** with default settings. Of those, 57,581,568 bytes belonged to index tables. The 120,000 generated pages needed 99,594,240 live bytes, about 830 each. Use the web figure for planning a similar crawl. A small generated vocabulary is much easier to compress.
+
 ## Measured on SIFT 0.8
 
 Both the [paired comparison](https://github.com/Hammurabi/sift/actions/runs/49434714172) and [larger replay](https://github.com/Hammurabi/sift/actions/runs/49433595378) used fresh stores. The latter used the first 0.8 build with the same disk format. Sizes are SQLite live page counts after packing. The web prefix and complete object share input, so these two observations are correlated.

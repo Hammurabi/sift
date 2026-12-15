@@ -46,6 +46,10 @@ Each reader can reuse the overlay for the same store, layout and corpus generati
 
 A tail over 65,536 pages or 4,194,304 tokens, or masks and maps that exceed their allowance, sends the query through the exact streaming evaluator. A large backlog of retirements can make that path more expensive. Searches never trigger a pack.
 
+### Choosing an intersection
+
+For a positive conjunction with a long list of at least 128 postings and at least four times as many entries as the rarest term, two exact algorithms compete. The block scorer processes a range of document IDs at a time. The alternative starts with rare matches, doubles its search distance through longer lists and binary-searches the resulting gap. Contributions are still summed in the original order. A worker keeps 24 small timing buckets. It tries both paths during warmup, then measures one call in 16 and probes the alternative once in 64. It stores no query text.
+
 ### How the cutoff travels
 
 An eligible one-term search carries the current cutoff across segments. A common positive IDF lets the heap compare saturation scores first and apply IDF to winners. Flat AND and OR queries of 2–16 ordinary terms can also use block maxima in a mixed store. A segment with retirements needs explicit frequency filtering. A clean segment can still use its original bounds.

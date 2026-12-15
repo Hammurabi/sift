@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.8.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.9.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
 </p>
@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#first-search">First search</a> ·
   <a href="#collect-the-web">Crawling</a> ·
+  <a href="#find-the-right-sources">Filters</a> ·
   <a href="#memory-and-ssd-writes">RAM and SSD</a> ·
   <a href="#search-performance">Benchmarks</a> ·
   <a href="docs/api.md">API</a> ·
@@ -64,7 +65,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.8 write. Upgrade every reader together. Version 0.8 can search 0.7 segments in place. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.9 write. This upgrades the database to schema 6. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Collect the web
 
@@ -72,11 +73,28 @@ The remaining examples assume `sift` is on your `PATH`.
 sift --dir D:\SIFT --max-storage 2TB --ram-mb 8192 --seed-workers 4 --crawl-workers 16
 ```
 
-This command makes outbound requests. Four workers sample the November 2026 Common Crawl URL index once. **Skim**, the live crawler, starts as soon as the first URLs arrive. It honors robots rules, spaces requests by site and IP, discovers links and feeds, and schedules revisits based on how often a page changes. After the archive workers exit, Skim keeps running.
+This command makes outbound requests. In an empty directory, **Skim** starts with [71 public URLs](seeds/starter.txt), including Arabic and English sources. Four workers sample the November 2026 Common Crawl URL index once. Skim honors robots rules, spaces requests by site and IP, discovers links and feeds, and refreshes pages while you search. It keeps running after the archive workers exit.
+
+### Choose where to start
+
+```sh
+# Use the built-in websites without Common Crawl.
+sift --dir ./web --no-seed --starter-sites
+
+# Or register your own list offline, then start live crawling.
+sift --dir ./papers seeds websites.txt
+sift --dir ./papers --no-seed
+```
+
+Put one public website per line in `websites.txt`. Bare hosts use HTTPS. Blank lines and `#` comments are fine. For a single command, use `sift --dir ./papers --no-seed --seed-list websites.txt`.
+
+**Restart with the same directory.** The queue keeps its deadlines, including retries. You can omit the list on restart. Providing it again adds only new entries. When the queue fills, extra seeds wait on disk. Check the counts with `sift --dir ./papers seeds` and request a clean shutdown with `sift --dir ./papers stop`. An interrupted fetch can repeat. [Registration and restart rules](docs/operations.md#website-seeds-and-restarts)
 
 ```mermaid
 flowchart TD
-    C["Common Crawl URL index"] --> Q["Persistent crawl queue"]
+    T["Starter sites or your list"] --> I["Register each URL once"]
+    I --> Q["Persistent crawl queue"]
+    C["Common Crawl URL index"] --> Q
     S["Sitemaps and feeds"] --> Q
     Q --> H["Fetch and parse HTML"]
     H -->|Thin page| J["Read structured data"]
@@ -92,7 +110,7 @@ flowchart TD
     P --> R
 ```
 
-For a public crawl, set `--user-agent` with a contact URL. Use `--no-seed --start-url https://example.org/` to start from a chosen site. Check progress with `sift --dir D:\SIFT stats` and stop with `sift --dir D:\SIFT stop`. Restarting with the same directory resumes the saved queue. [Collection controls](docs/operations.md#automatic-collection) · [Headless Linux renderer](docs/rendering.md)
+For a public crawl, set `--user-agent` with a contact URL. Use `--no-starter-sites` for Common Crawl alone. Existing collections keep their current schedules. [Collection controls](docs/operations.md#automatic-collection) · [Headless Linux renderer](docs/rendering.md)
 
 ### Start with extracted web text
 
@@ -102,6 +120,20 @@ sift --dir ./archive search 'energy lang:eng'
 ```
 
 `seed` reads [Common Crawl WET](https://www.commoncrawl.org/blog/november-2026-crawl-archive-now-available) directly from a compressed stream. The file count limits the whole job. Only selected page data enters SIFT. **No downloaded WET file is kept.** To remove a local input you already own after verified, complete ingestion, use [`--discard-wet`](docs/operations.md#streaming-and-cleanup).
+
+## Find the right sources
+
+Open **Filters** in the search box or enter a category directly. Choose any combination of news, research, publication, science, tech, education, government, health, business, sports and culture.
+
+```sh
+sift --dir ./web search 'solar cells' --category research,publication --evidence
+sift --dir ./web search 'الطاقة category:news,science' --arabic
+sift --dir ./web search 'rust category:tech -category:news' --explore
+```
+
+The local classifier uses known domains, hostnames and website sections. It can miss or mislabel sites. Filters narrow search results without limiting what the crawler collects. [Site categories](docs/api.md#site-categories) · [Arabic variants](docs/api.md#arabic-query-expansion)
+
+Use **Show supporting passages** to see which words occur in retained text. **Require matches in retained body text** removes hits supported only by titles, URLs, summaries or positions beyond the saved excerpt. Explore groups similar excerpts to help identify possible reprints. [Citation evidence](docs/api.md#citation-evidence)
 
 ## Memory and SSD writes
 
@@ -115,14 +147,28 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 --wal-mib-per-hour 512
 | `--query-cache-mib` | 8 MiB | Caches HTTP responses across workers, capped at 5% of the RAM target. Set zero for no response cache. |
 | `--wal-mib-per-hour` | 0 | Monitors automatic collection. A positive value delays new work when SQLite writes run ahead of budget. |
 | `--max-storage` | 1 TB | Sets the persistent operating budget, up to 2 TB. Reserves room for the journal and consolidation. |
+| `--ssd-write-budget-gb-day` | Off | Sets a daily target and reserves half for work outside the WAL counter. |
+| `--display-budget-bytes` | Off | Chooses an automatic display tier using the encoded title and body size. |
 
 The RAM target applies to managed allocations. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
+
+For a large offline import, try `sift --dir ./archive import pages.jsonl --direct-pack`. On 20,000 generated pages, direct packing cut process writes for import plus final consolidation from **138.92 MB to 56.93 MB**. New stores with repetitive paths can also try `init --compact-urls`. [Storage options](docs/operations.md#choosing-what-to-store) · [Drive endurance settings](docs/operations.md#planning-for-drive-endurance)
+
+### Earlier write comparison
 
 ![Linux process write volume for the same import and update cycle in SIFT 0.7 and 0.8](docs/writes.svg)
 
 The [paired write test](docs/performance.md#write-volume) recorded **45.8% less data written** across a complete cycle. Larger import batches accounted for most of it. Initial packing and repacking together wrote 1.5% more. The live crawler groups ready responses into transactions and routine maintenance reuses free pages. Linux process counters cannot predict a drive's lifetime.
 
 ## Search performance
+
+![SIFT 0.8 and 0.9 with between zero and 4,096 pages waiting to be packed on one logical CPU](docs/live.svg)
+
+**The biggest gain is in collections with recent additions.** With 4,096 of 20,000 generated pages waiting to be packed, throughput went from **654 to 2,671 searches/s**. At the 95th percentile, a search took 1.05 ms, down from 3.01 ms. On the fully packed collection the difference was small, 2,780 versus 2,813 searches/s.
+
+This was a warm, single-client test on one logical CPU. Each collection stayed fixed during timing. The ten queries returned the same top ten IDs, URLs, titles and excerpts in order. [0.9 measurements and limitations](docs/live.md) · [Raw results](docs/measurements-0.9.json)
+
+### Earlier comparison of 0.6 and 0.8
 
 ![Warm top-ten result pages per second in SIFT 0.6 and 0.8 across three collections](docs/full-search.svg)
 
@@ -160,7 +206,7 @@ Source — [PISA, SIGIR 2025, Search Benchmark, the Game](https://pisa-engine.gi
 
 ### Storage at web scale
 
-On a complete Common Crawl object, 20,955 pages occupied **84.83 MB** of live database space after packing. That averages **4,048 bytes per page**. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. SIFT has yet to reach that density on web data.
+On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. SIFT has yet to reach that density on web data.
 
 [Capacity worksheet](docs/sizing.md) · [Test methodology and raw logs](docs/performance.md)
 
@@ -190,7 +236,7 @@ sift --dir ./demo search storage --explore
 ```sh
 curl -sS http://127.0.0.1:8787/api/search \
   -H 'Content-Type: application/json' \
-  -d '{"q":"storage","site":"energy.example","limit":3,"lexical":true}'
+  -d '{"q":"storage","site":"energy.example","limit":3,"lexical":true,"evidence":true}'
 ```
 
 The response includes ranked hits, source URLs, snippets, timestamps, response time and model warnings. Use the [function definition](docs/search-tool.json) and [Python adapter](docs/api.md#connect-a-language-model) to connect an agent. Treat retrieved text as untrusted data. Check that the actual excerpt supports a claim before citing it.
@@ -221,6 +267,7 @@ python -I tests/sharing.py ./target/release/sift
 python -I tests/http.py ./target/release/sift
 python -I tests/cache.py ./target/release/sift
 python -I tests/runtime.py ./target/release/sift
+python -I tests/sites.py ./target/release/sift
 ```
 
 SIFT runs on one machine. It ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See [benchmark commands and limitations](docs/performance.md) before planning a deployment.

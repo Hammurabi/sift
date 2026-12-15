@@ -1,0 +1,528 @@
+{
+  "commit": "0c7e7e11da0d89118e938ff11c45b7ebd05d4d1e",
+  "baseline": "9dbd638933fd464e47e5b7d3e9eed6d4574952d4",
+  "run": 49443133278,
+  "live": [
+    {
+      "type": "LIVE_SETUP",
+      "cpu": 0,
+      "documents": 20000,
+      "input": "tools/benchmark.py seed 83",
+      "iterations": 80,
+      "queries": [
+        "solar",
+        "\"radio field\"",
+        "w313",
+        "w999 OR w177",
+        "ecology -w107",
+        "observation 42",
+        "w25 site:journal5.example",
+        "intitle:robotics",
+        "field",
+        "field OR radio"
+      ],
+      "rounds": 4,
+      "timestamp": 4000000000,
+      "versions": [
+        "sift 0.8.0",
+        "sift 0.9.0"
+      ]
+    },
+    {
+      "type": "BULK",
+      "accounting": "wait4",
+      "build": "baseline",
+      "bytes_by_phase": {
+        "import": 127635456,
+        "pack": 11214848
+      },
+      "direct": false,
+      "documents": 20000,
+      "live_bytes": 16347136,
+      "segments": 1,
+      "total_bytes": 138850304
+    },
+    {
+      "type": "BULK",
+      "accounting": "wait4",
+      "build": "candidate",
+      "bytes_by_phase": {
+        "import": 127717376,
+        "pack": 11202560
+      },
+      "direct": false,
+      "documents": 20000,
+      "live_bytes": 16375808,
+      "segments": 1,
+      "total_bytes": 138919936
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 250.88150000000002,
+      "p95_us": 1234.3584999999998,
+      "p99_us": 1263.3825000000002,
+      "parity": 10,
+      "pending": 0,
+      "qps_max": 2799.5374744161645,
+      "qps_min": 2760.7444637324625,
+      "queries_per_second": 2780.1149519449373,
+      "retired": 0
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 228.196,
+      "p95_us": 1246.649,
+      "p99_us": 1285.8025,
+      "parity": 10,
+      "pending": 0,
+      "qps_max": 2828.908731483378,
+      "qps_min": 2786.936056086252,
+      "queries_per_second": 2813.240860825098,
+      "retired": 0
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 1.0119153018679987,
+      "pending": 0,
+      "retired": 0
+    },
+    {
+      "type": "BULK",
+      "accounting": "wait4",
+      "build": "candidate",
+      "bytes_by_phase": {
+        "import": 39641088,
+        "pack": 17293312
+      },
+      "direct": true,
+      "documents": 20000,
+      "live_bytes": 16375808,
+      "segments": 1,
+      "total_bytes": 56934400
+    },
+    {
+      "type": "BULK_COMPARE",
+      "direct_vs_regular": 0.4098360655737705,
+      "parity": 10
+    },
+    {
+      "type": "LINK_REFRESH",
+      "accounting": "wait4",
+      "build": "baseline",
+      "ids_unchanged": false,
+      "linked": 500,
+      "pending": 500,
+      "stale": 500,
+      "write_bytes": 7376896
+    },
+    {
+      "type": "LINK_REFRESH",
+      "accounting": "wait4",
+      "build": "candidate",
+      "ids_unchanged": true,
+      "linked": 500,
+      "pending": 0,
+      "stale": 0,
+      "write_bytes": 3465216
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 391.1705,
+      "p95_us": 1733.9375,
+      "p99_us": 1765.6399999999999,
+      "parity": 10,
+      "pending": 0,
+      "qps_max": 1498.3734781301528,
+      "qps_min": 1481.3032313259787,
+      "queries_per_second": 1490.7079699103313,
+      "retired": 1
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 305.851,
+      "p95_us": 1388.585,
+      "p99_us": 1404.71,
+      "parity": 10,
+      "pending": 0,
+      "qps_max": 2314.438785480889,
+      "qps_min": 2286.315717394573,
+      "queries_per_second": 2301.558835041931,
+      "retired": 1
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 1.5439367612560453,
+      "pending": 0,
+      "retired": 1
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 310.501,
+      "p95_us": 1632.0755,
+      "p99_us": 1668.0225,
+      "parity": 10,
+      "pending": 1,
+      "qps_max": 1725.0644467904842,
+      "qps_min": 1675.4188803749455,
+      "queries_per_second": 1714.6973018131644,
+      "retired": 0
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 277.97900000000004,
+      "p95_us": 1270.419,
+      "p99_us": 1301.765,
+      "parity": 10,
+      "pending": 1,
+      "qps_max": 2512.5865668516526,
+      "qps_min": 2486.5690304976138,
+      "queries_per_second": 2506.510273855072,
+      "retired": 0
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 1.4617800303322483,
+      "pending": 1,
+      "retired": 0
+    },
+    {
+      "type": "RETENTION",
+      "baseline": 0.6167720872885423,
+      "candidate": 0.8909689563942759,
+      "pending": 1
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 335.3645,
+      "p95_us": 1672.797,
+      "p99_us": 1703.8155,
+      "parity": 10,
+      "pending": 128,
+      "qps_max": 1625.912029948324,
+      "qps_min": 1612.3613293677306,
+      "queries_per_second": 1622.8188719579302,
+      "retired": 0
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 281.0505,
+      "p95_us": 1271.7365,
+      "p99_us": 1343.1529999999998,
+      "parity": 10,
+      "pending": 128,
+      "qps_max": 2523.7582659786945,
+      "qps_min": 2489.8970094562865,
+      "queries_per_second": 2506.0374482144007,
+      "retired": 0
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 1.5442496334731846,
+      "pending": 128,
+      "retired": 0
+    },
+    {
+      "type": "RETENTION",
+      "baseline": 0.5837236589165582,
+      "candidate": 0.8908008848838498,
+      "pending": 128
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 996.009,
+      "p95_us": 3006.7174999999997,
+      "p99_us": 3289.9849999999997,
+      "parity": 10,
+      "pending": 4096,
+      "qps_max": 657.1371484985714,
+      "qps_min": 651.2159867142822,
+      "queries_per_second": 653.7981731807552,
+      "retired": 0
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 279.45400000000006,
+      "p95_us": 1047.658,
+      "p99_us": 1066.2925,
+      "parity": 10,
+      "pending": 4096,
+      "qps_max": 2676.3146919205506,
+      "qps_min": 2660.513962077965,
+      "queries_per_second": 2670.593645483171,
+      "retired": 0
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 4.084737087120667,
+      "pending": 4096,
+      "retired": 0
+    },
+    {
+      "type": "RETENTION",
+      "baseline": 0.23516947481735073,
+      "candidate": 0.9492943468409277,
+      "pending": 4096
+    },
+    {
+      "type": "LIVE",
+      "build": "baseline",
+      "p50_us": 1096.7275,
+      "p95_us": 3362.486,
+      "p99_us": 3475.9494999999997,
+      "parity": 10,
+      "pending": 4096,
+      "qps_max": 611.5854091867222,
+      "qps_min": 608.3113719621243,
+      "queries_per_second": 609.5889582763915,
+      "retired": 1
+    },
+    {
+      "type": "LIVE",
+      "build": "candidate",
+      "p50_us": 286.345,
+      "p95_us": 1187.9545,
+      "p99_us": 1212.1484999999998,
+      "parity": 10,
+      "pending": 4096,
+      "qps_max": 2485.9308742173666,
+      "qps_min": 2469.296535382504,
+      "queries_per_second": 2483.0372014844697,
+      "retired": 1
+    },
+    {
+      "type": "LIVE_RATIO",
+      "factor": 4.073297535613571,
+      "pending": 4096,
+      "retired": 1
+    }
+  ],
+  "scale_run": 49443133266,
+  "scale": [
+    {
+      "phase": "automatic",
+      "bounds": {
+        "bound_hits": 81137,
+        "cache_bytes": 118544,
+        "candidates": 99350,
+        "invalidations": 0,
+        "metadata_lookups": 3325,
+        "pruned": 96025,
+        "queries": 100
+      },
+      "first_ids": [],
+      "iterations": 100,
+      "mode": "warm lexical, one client, top 10",
+      "p50_us": 1712.0449999999998,
+      "p95_us": 7732.657,
+      "p99_us": 7843.203,
+      "queries": [
+        "solar",
+        "\"radio field\"",
+        "w313",
+        "w999 OR w177",
+        "ecology -w107",
+        "observation 42",
+        "w25 site:journal5.example",
+        "intitle:robotics",
+        "field",
+        "field OR radio"
+      ],
+      "queries_per_second": 452.0973596727545,
+      "results_returned": 1000,
+      "warmup": 10,
+      "index_bytes": 24363008,
+      "documents": 120000,
+      "used_bytes": 100282368,
+      "tiers": {
+        "compact": 60000,
+        "full": 30000,
+        "passage": 30000
+      },
+      "blocks": 1816,
+      "format": "positional-v3",
+      "legacy_segments": 0,
+      "packed_documents": 114688,
+      "packed_payload_bytes": 21240386,
+      "pending_documents": 5312,
+      "placements": 0,
+      "reused_tokens": 0,
+      "routing_bytes": 55296,
+      "segments": 7,
+      "shared_bytes": 0,
+      "shared_chunks": 0,
+      "stale_documents": 0
+    },
+    {
+      "phase": "packed",
+      "bounds": {
+        "bound_hits": 81137,
+        "cache_bytes": 118544,
+        "candidates": 99350,
+        "invalidations": 0,
+        "metadata_lookups": 3325,
+        "pruned": 96025,
+        "queries": 100
+      },
+      "first_ids": [],
+      "iterations": 100,
+      "mode": "warm lexical, one client, top 10",
+      "p50_us": 1512.604,
+      "p95_us": 7295.123,
+      "p99_us": 7542.483,
+      "queries": [
+        "solar",
+        "\"radio field\"",
+        "w313",
+        "w999 OR w177",
+        "ecology -w107",
+        "observation 42",
+        "w25 site:journal5.example",
+        "intitle:robotics",
+        "field",
+        "field OR radio"
+      ],
+      "queries_per_second": 514.712447964373,
+      "results_returned": 1000,
+      "warmup": 10,
+      "index_bytes": 23678976,
+      "documents": 120000,
+      "used_bytes": 99594240,
+      "tiers": {
+        "compact": 60000,
+        "full": 30000,
+        "passage": 30000
+      },
+      "blocks": 1923,
+      "format": "positional-v3",
+      "legacy_segments": 0,
+      "packed_documents": 120000,
+      "packed_payload_bytes": 22006072,
+      "pending_documents": 0,
+      "placements": 0,
+      "reused_tokens": 0,
+      "routing_bytes": 87552,
+      "segments": 4,
+      "shared_bytes": 0,
+      "shared_chunks": 0,
+      "stale_documents": 0
+    },
+    {
+      "phase": "automatic",
+      "bounds": {
+        "bound_hits": 43540,
+        "cache_bytes": 22352,
+        "candidates": 89710,
+        "invalidations": 0,
+        "metadata_lookups": 1080,
+        "pruned": 88630,
+        "queries": 100
+      },
+      "first_ids": [],
+      "iterations": 100,
+      "mode": "warm lexical, one client, top 10",
+      "p50_us": 5838.648,
+      "p95_us": 8582.545,
+      "p99_us": 8641.916,
+      "queries": [
+        "news",
+        "information",
+        "travel",
+        "computer",
+        "contact",
+        "design",
+        "\"new york\"",
+        "science OR research",
+        "intitle:home",
+        "data -policy"
+      ],
+      "queries_per_second": 166.23383089656758,
+      "results_returned": 1000,
+      "warmup": 10,
+      "index_bytes": 66158592,
+      "documents": 20955,
+      "used_bytes": 93515776,
+      "tiers": {
+        "compact": 0,
+        "full": 2321,
+        "passage": 18634
+      },
+      "blocks": 2680,
+      "format": "positional-v3",
+      "legacy_segments": 0,
+      "packed_documents": 12403,
+      "packed_payload_bytes": 31831946,
+      "pending_documents": 8552,
+      "placements": 3039,
+      "reused_tokens": 201386,
+      "routing_bytes": 0,
+      "segments": 3,
+      "shared_bytes": 10021,
+      "shared_chunks": 630,
+      "stale_documents": 0
+    },
+    {
+      "phase": "packed",
+      "bounds": {
+        "bound_hits": 43540,
+        "cache_bytes": 22352,
+        "candidates": 89710,
+        "invalidations": 0,
+        "metadata_lookups": 1080,
+        "pruned": 88630,
+        "queries": 100
+      },
+      "first_ids": [],
+      "iterations": 100,
+      "mode": "warm lexical, one client, top 10",
+      "p50_us": 658.725,
+      "p95_us": 1288.127,
+      "p99_us": 1313.894,
+      "queries": [
+        "news",
+        "information",
+        "travel",
+        "computer",
+        "contact",
+        "design",
+        "\"new york\"",
+        "science OR research",
+        "intitle:home",
+        "data -policy"
+      ],
+      "queries_per_second": 1415.939448425602,
+      "results_returned": 1000,
+      "warmup": 10,
+      "index_bytes": 57581568,
+      "documents": 20955,
+      "used_bytes": 84914176,
+      "tiers": {
+        "compact": 0,
+        "full": 2321,
+        "passage": 18634
+      },
+      "blocks": 4547,
+      "format": "positional-v3",
+      "legacy_segments": 0,
+      "packed_documents": 20955,
+      "packed_payload_bytes": 54286944,
+      "pending_documents": 0,
+      "placements": 3586,
+      "reused_tokens": 234472,
+      "routing_bytes": 0,
+      "segments": 6,
+      "shared_bytes": 12079,
+      "shared_chunks": 782,
+      "stale_documents": 0
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # SIFT 0.8 measurements
 
+For the current comparison with 0.9, see [mixed search, write volume and larger collections](live.md).
+
 [Download the measurement data](measurements-0.8.json) · [Storage worksheet](sizing.md) · [Index design](index.md)
 
 The charts in the [README](../README.md) answer three different questions. How quickly can a search return a page of results? How much work reaches storage during an update? How quickly does each engine find ten document IDs? The cost of returning a useful excerpt is part of the first measurement only.
