@@ -4,6 +4,7 @@
 
 use crate::{atlas16, compile15, ingest, store::{self, Store}, tokens};
 use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use clap::Parser;
 use flate2::{Decompress, FlushDecompress, Status};
 use ring::digest::{Context as Hash, SHA256};
@@ -146,7 +147,7 @@ fn identity(lines: &[Line]) -> String {
     result
 }
 
-fn compile(work: &Path, output: &Path, lines: &[Line], allowance: u64) -> Result<u64> {
+fn compile(work: &Path, output: &Path, lines: &[Line], allowance: u64) -> Result<(u64, String)> {
     let stream = work.join("pages.jsonl");
     let store = work.join("index");
     let n = lines.len();
@@ -160,7 +161,9 @@ fn compile(work: &Path, output: &Path, lines: &[Line], allowance: u64) -> Result
         for row in lines { f.write_all(&row.raw)?; }
         f.flush()?;
     }
-    let report = compile15::run(&store, Some(budget.min(1 << 30)), &options(&stream)?)?;
+    let mut gaps = Vec::new();
+    let report = compile15::run_with_gaps(&store, Some(budget.min(1 << 30)),
+                                           &options(&stream)?, Some(&mut gaps))?;
     fs::remove_file(stream)?;
     ensure!(report["stop"] == "complete" && report["compiler"]["documents"] == n
         && ["indexed", "submitted", "records"].iter().all(|&k| report[k] == n)
@@ -179,7 +182,13 @@ fn compile(work: &Path, output: &Path, lines: &[Line], allowance: u64) -> Result
         && audit["columns"] == built["verified_operands"]
         && audit["columns_blake3"] == built["columns_blake3"],
         "Atlas verification failed after source removal");
-    Ok(size)
+    let guard = if !gaps.is_empty() && built["policy"]["input_keys"] == built["verified_operands"] {
+        let digest = blake3::hash(&gaps);
+        let mut frame = zstd::bulk::compress(&gaps,1)?;
+        frame.extend_from_slice(digest.as_bytes());
+        STANDARD.encode(frame)
+    } else { String::new() };
+    Ok((size, guard))
 }
 
 fn capacity(err: &anyhow::Error) -> bool {
@@ -207,9 +216,10 @@ fn emit(stage: &Path, lines: &[Line], remaining: &mut u64, parts: &mut Vec<Value
             emit(stage, right, remaining, parts)
         }
         other => {
-            *remaining -= other?;
+            let (size, gaps) = other?;
+            *remaining -= size;
             let ids = lines.iter().map(|line| line.source.id).collect::<Vec<_>>();
-            parts.push(json!({"file":format!("{name}/atlas.sft"), "ids":ids}));
+            parts.push(json!({"file":format!("{name}/atlas.sft"), "ids":ids, "gaps":gaps}));
             Ok(())
         }
     }

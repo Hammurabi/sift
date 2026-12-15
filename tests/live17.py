@@ -2,6 +2,9 @@
 from contextlib import closing, contextmanager
 from pathlib import Path
 import json
+import os
+import signal
+import time
 import runpy
 import sqlite3
 import subprocess
@@ -14,6 +17,22 @@ server, wait_until = runtime["server"], runtime["wait_until"]
 ENGINE = "atlas-balanced"
 ORIGIN = "https://fixture.example/"
 BUDGET = 3_000_000_000_000
+
+
+def worker_pid(publisher):
+    # This is the compiler spawned by our own temporary one-shot publisher.
+    children=Path(f"/proc/{publisher.pid}/task/{publisher.pid}/children")
+    if children.exists():
+        pids=children.read_text().split()
+        return int(pids[0]) if pids else None
+    # Some Linux environments do not expose task/children.
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            if int(stat.read_text().rsplit(")",1)[1].split()[1])==publisher.pid:
+                return int(stat.parent.name)
+        except (OSError,ValueError,UnicodeError):
+            continue
+    return None
 
 
 @contextmanager
@@ -121,12 +140,14 @@ def exercise(binary, root):
     # segment-local ordinal or return a superseded copy during compilation.
     updated = put(2, "amber crystal", 201)
     assert not call("search", "indigo")["results"]
+    expect(call("search", "violet"), before)
     refresh(1, 2)
     second = publications()
     assert second[0] == first[0] and second[1] != first[1]
     expect(call("search", "amber"), updated)
     assert call("remove", ORIGIN + "2")["removed"]
     assert not call("search", "amber")["results"]
+    expect(call("search", "violet"), before)
     refresh(1, 1)
     expect(call("search", "crystal"), before)
 
@@ -155,6 +176,57 @@ def exercise(binary, root):
         db.execute("UPDATE atlas_feed SET payload=? WHERE id=?", (payload, before))
         db.commit()
     refresh(1, 1)
+
+    # Freeze only the compiler belonging to this test. While it cannot make
+    # progress, a separate HTTP client must still see the pinned Atlas result.
+    if sys.platform=="linux" and Path("/proc/self/task").is_dir():
+        with server(base, "serve", "--query-cache-mib", "0") as get:
+            wait_until(lambda: get("/api/search?q=violet"),
+                       lambda page: page.get("engine")==ENGINE, "resident reader")
+            put(4, "durable quartz " * 12000, 220)
+            saved=publications()
+            started=time.monotonic()
+            publisher = subprocess.Popen([*base, "--snapshot-timeout", "2s", "atlas", "refresh"],
+                                         env=runtime["ENV"], stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+            child = None
+            try:
+                frozen = False
+                while publisher.poll() is None and time.monotonic()-started<1.6:
+                    try:
+                        child=worker_pid(publisher)
+                        if child and b"snapshot-worker" in Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0"):
+                            os.kill(child, signal.SIGSTOP)
+                            stat = Path(f"/proc/{child}/stat")
+                            wait_until(lambda: stat.read_text().rsplit(")", 1)[1].split()[0],
+                                       lambda state: state == "T", "compiler stopped", seconds=1)
+                            frozen = True
+                            break
+                    except (FileNotFoundError, ProcessLookupError):
+                        break
+                    time.sleep(.0005)
+                for _ in range(10):
+                    expect(get("/api/search?q=violet"),before)
+                assert frozen and publisher.poll() is None and get("/health")["ok"]
+                _,err=publisher.communicate(timeout=6)
+                assert publisher.returncode > 0 and b"timed out" in err, err
+            finally:
+                if publisher.poll() is None:
+                    try:
+                        if child and worker_pid(publisher) == child:
+                            os.kill(child, signal.SIGCONT)
+                    except (ProcessLookupError, FileNotFoundError):
+                        pass
+                    publisher.kill()
+                    publisher.wait(timeout=5)
+                publisher.stdout.close()
+                publisher.stderr.close()
+            assert publications()==saved
+            assert get()["atlas"]["pending_ranges"]==1
+            refresh(1,2)
+            assert get()["atlas"]["pending_ranges"]==0
+            assert call("remove", ORIGIN + "4")["removed"]
+            refresh(1,1)
 
     options = ["--balanced", "--no-crawl", "--no-seed", "--snapshot-interval", "2s",
                "--snapshot-timeout", "60", "--query-cache-mib", "0"]

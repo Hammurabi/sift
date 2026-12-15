@@ -4,6 +4,7 @@ use super::{Atlas, Candidate, Doc, MAX_FILE, Plan, Profile, Rows, Search, WINDOW
             compile15, matcher, packed, read_file, store};
 use super::super::{Hit, MAX_LIMIT, MAX_OFFSET};
 use anyhow::{ensure, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use crate::matcher::{Atom, Expr};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
@@ -123,6 +124,7 @@ pub struct Segment {
     ids: Vec<i64>,
     tokens: u64,
     projected: BTreeMap<String, Projection>,
+    gaps: Vec<u8>,
     memory: usize,
 }
 
@@ -158,7 +160,27 @@ impl Segment {
         let columns = Dictionary::pack(index.columns)?;
         memory += columns.keys.capacity() + 8*(columns.rows.capacity()+columns.bounds.capacity());
         let index = Resident { docs:index.docs, lens:index.lens, avg:index.avg, columns };
-        Ok(Self { index, ids, tokens, projected, memory })
+        Ok(Self { index, ids, tokens, projected, memory, gaps:Vec::new() })
+    }
+
+    pub(crate) fn with_gaps(mut self, data:&str) -> Result<Self> {
+        if !data.is_empty() {
+            let frame=STANDARD.decode(data)?;
+            ensure!(frame.len()>32,"truncated gap table");
+            let (body,tag)=frame.split_at(frame.len()-32);
+            let gaps=zstd::bulk::decompress(body,compile15::GAP_CELLS)?;
+            ensure!(gaps.len()==compile15::GAP_CELLS && blake3::hash(&gaps).as_bytes()==tag,
+                    "invalid gap table");
+            self.memory+=gaps.capacity()+32;
+            self.gaps=gaps;
+        }
+        Ok(self)
+    }
+
+    fn certifies_absent(&self,key:&str)->bool {
+        !self.gaps.is_empty() && (1..=128).contains(&key.len())
+            && key.chars().all(char::is_alphabetic)
+            && key.len()<usize::from(self.gaps[compile15::gap_cell(key)])
     }
 
     pub fn memory_bytes(&self) -> usize { self.memory }
@@ -310,7 +332,7 @@ fn rank(segments:&[Arc<Segment>], plan:&Plan, atoms:&[Atom], keys:&[String],
         tokens += seg.tokens;
         for (i,key) in keys.iter().enumerate() {
             if let Some(list) = seg.index.columns.get(key) { df[i]+=list.len() as u64; }
-            else { partial=true; }
+            else if !seg.certifies_absent(key) { partial=true; }
         }
     }
     // A missing operand is not a certificate of absence. A gap on NOT
@@ -477,6 +499,23 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_exclusions_require_a_one_sided_proof() -> Result<()> {
+        let mut small=Segment::new(fixture(0..1),vec![41])?;
+        assert!(small.with_gaps("broken").is_err());
+        small=Segment::new(fixture(0..1),vec![41])?;
+        small.gaps=vec![129;compile15::GAP_CELLS];
+        assert!(!small.certifies_absent("^a b") && !small.certifies_absent(":1b"));
+        let q=Search { q:"a -b".into(), lexical:true, ..Search::default() };
+        let mut segments=[Arc::new(small),seg(1..10)?];
+        let result=search_segments(&segments,&q)?.unwrap();
+        assert_eq!(result["partial"],false);
+        assert_eq!(result["candidates"],4);
+        Arc::get_mut(&mut segments[0]).unwrap().gaps[compile15::gap_cell("b")]=1;
+        assert!(search_segments(&segments,&q)?.is_none());
         Ok(())
     }
 

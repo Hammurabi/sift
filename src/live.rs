@@ -31,6 +31,7 @@ pub fn duration(raw:&str)->std::result::Result<u64,String> {
 struct Part {
     file:String,
     ids:Vec<i64>,
+    #[serde(default)] gaps:String,
     #[serde(default)] modified_ns:u64,
 }
 #[derive(Deserialize,Serialize)]
@@ -161,7 +162,7 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
         let log=fs::read_to_string(&errors).unwrap_or_default();
         bail!("Atlas worker failed ({status}): {}",log.chars().rev().take(1200).collect::<String>().chars().rev().collect::<String>());
     }
-    ensure!(output.metadata()?.len()<=1<<20,"unexpected snapshot report");
+    ensure!(output.metadata()?.len()<=32<<20,"unexpected snapshot report");
     let mut manifest:Manifest=serde_json::from_slice(&fs::read(&output)?)?;
     manifest.name=name;
     manifest.validate(bucket)?;
@@ -290,6 +291,7 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
 struct View {
     generation:i64,
     over_limit:bool,
+    check_hits:bool,
     invalidated:i64,
     segments:Vec<Arc<Segment>>,
     ranges:BTreeMap<String,std::ops::Range<usize>>,
@@ -332,14 +334,14 @@ impl Reader {
         for (bucket,body,rev) in rows {
             let m:Manifest=serde_json::from_str(&body)?;
             m.validate(bucket)?;
-            if rev>m.invalidated {return Ok(());}
+            next.check_hits |= rev>m.invalidated;
             let start=next.segments.len();
             if let Some(range)=old.ranges.get(&m.name) {
                 next.segments.extend_from_slice(&old.segments[range.clone()]);
             } else {
                 ensure!(m.measure(&root)?==m.bytes,"missing or truncated Atlas range");
                 for part in m.parts {
-                    let seg=Segment::open(&root.join(&m.name).join(part.file),part.ids)?;
+                    let seg=Segment::open(&root.join(&m.name).join(part.file),part.ids)?.with_gaps(&part.gaps)?;
                     next.segments.push(Arc::new(seg));
                 }
             }
@@ -396,10 +398,24 @@ impl Reader {
         // An append can wait for the next snapshot. Withdrawals cannot.
         // Querying after ranking also covers an edit during a long search.
         let result=atlas16::search_segments(&current.segments,q)?;
-        if result.is_some() {
+        if let Some(page)=&result {
             let changed:i64=db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?
                 .query_row([],|r|r.get(0))?;
-            if changed!=current.invalidated {return Ok(None);}
+            if current.check_hits || changed!=current.invalidated {
+                // A retired hit before this page could have shifted its start.
+                if q.offset!=0 {return Ok(None);}
+                // IDs in docs are AUTOINCREMENT. A body or title replacement
+                // retires that ID. A metadata-only change may keep the ID.
+                // Recheck the returned page in one consistent read instead
+                // of disabling Atlas globally for every unrelated update.
+                let _tx=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+                let mut visible=db.prepare_cached(
+                    "SELECT 1 FROM docs WHERE id=? AND timestamp=? AND lang=?")?;
+                for hit in page["results"].as_array().context("missing result page")? {
+                    if !visible.exists(params![hit["id"].as_i64(),hit["timestamp"].as_i64(),
+                                               hit["lang"].as_str()])? {return Ok(None);}
+                }
+            }
         }
         Ok(result)
     }

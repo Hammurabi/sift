@@ -391,7 +391,16 @@ pub(crate) fn passage_tag(id:i64,gen:i64,digest:&[u8],data:&[u8])->blake3::Hash 
     h.update(&id.to_le_bytes()).update(&gen.to_le_bytes()).update(digest).update(data).finalize()
 }
 
-fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
+// A hash collision can only lower the minimum, making absence harder
+// to prove. Never use a missing dictionary key by itself as a negative.
+pub(crate) const GAP_CELLS:usize=4096;
+pub(crate) fn gap_cell(term:&str)->usize {
+    let digest=blake3::hash(term.as_bytes());
+    let b=digest.as_bytes();
+    usize::from(u16::from_le_bytes([b[0],b[1]])) % GAP_CELLS
+}
+
+fn publish(db:&Connection,tape:&mut Tape,opts:&Options,mut gaps:Option<&mut Vec<u8>>)->Result<Value> {
     let max:u32=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
     ensure!((1..=1_000_000).contains(&max),"empty input or excessive document ID");
     let mut lens=vec![0u32;max as usize+1];
@@ -463,6 +472,16 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         }
     }
     let script_candidates=tail.len()-base_tail;
+    if let Some(table)=gaps.as_deref_mut() {
+        table.clear();
+        table.resize(GAP_CELLS,129);
+        for (word,&code) in &tape.ids {
+            if map[code as usize]==0 && word.chars().all(char::is_alphabetic) {
+                let cell=gap_cell(word);
+                table[cell]=table[cell].min(word.len() as u8);
+            }
+        }
+    }
     drop(stats);
     let mut rare=vec![Vec::<Row>::new();tail.len()];
     let vocabulary=tape.ids.len();
@@ -611,6 +630,11 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
             tail_postings+=lists.iter().map(Vec::len).sum::<usize>();
         }
     }
+    // A selected but unwritten key is also a gap. Disable this proof
+    // altogether when either posting budget was exhausted.
+    if included!=words.len() || tail_terms!=tail.len() {
+        if let Some(table)=gaps {table.clear();}
+    }
     drop(rare);
     let tail_bytes=before-sink.remaining;
     sink.flush()?;
@@ -639,6 +663,11 @@ impl Drop for Stage {
 }
 
 pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
+    run_with_gaps(dir,budget,options,None)
+}
+
+pub(crate) fn run_with_gaps(dir:&Path,budget:Option<u64>,options:&Options,
+                            gaps:Option<&mut Vec<u8>>)->Result<Value> {
     ensure!((1..=16384).contains(&options.terms) && options.field_terms<=16384,
             "choose 1..16384 words and at most 16384 operands per field");
     ensure!(options.script_tail<=131072,"script tail exceeds 131072 additional words");
@@ -662,7 +691,7 @@ pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
     tape.db.execute_batch("COMMIT")?;
     store.pack()?;
     let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut compiled=publish(&tx,&mut tape,options)?;
+    let mut compiled=publish(&tx,&mut tape,options,gaps)?;
     let before=store::used(&tx)?;
     tx.commit()?;
     drop(tape);

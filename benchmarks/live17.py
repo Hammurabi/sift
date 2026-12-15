@@ -185,7 +185,10 @@ def trial(root, current, previous, offline):
         lists = {k: v[:len(questions)] for k, v in controls.items()}
         medians = measure(root, pairs, questions, repeats, lists, samples)
         agreement = {k: overlap(lists["full"], lists[k]) for k in pairs}
-        output["tests"][group] = dict(rounds=samples, medians=medians, agreement=agreement)
+        different = [i for i, (a, b) in enumerate(zip(lists["full"], lists["atlas"])) if a != b]
+        output["tests"][group] = dict(rounds=samples, medians=medians, agreement=agreement,
+                                      atlas_differences=different)
+        emit("DIFF17", dict(group=group, indices=different))
         emit("MATCH17", dict(group=group, medians=medians, agreement=agreement))
     output["update"] = delta(current, store)
     return output
