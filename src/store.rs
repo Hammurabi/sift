@@ -289,6 +289,7 @@ impl Store {
 
     fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
         let feed_requested = crate::atlas_feed::requested(dir);
+        let projecting = crate::atlas_feed::projecting(dir);
         ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
                 "use a separate directory for mutable stores");
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
@@ -337,7 +338,7 @@ impl Store {
         // Assigning even an unchanged user_version dirties page one.
         if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
         if version < 9 { tx.execute_batch("PRAGMA user_version=9;")?; }
-        if fresh && crate::atlas_feed::projecting(dir) && !compact {
+        if fresh && projecting && !compact {
             urls::init_sampled(&tx)?;
         } else {
             tx.execute_batch(SCHEMA)?;
@@ -364,7 +365,7 @@ impl Store {
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
         tx.execute_batch(include_str!("epoch.sql"))?;
-        crate::atlas_feed::initialize(&tx, feed_requested, crate::atlas_feed::projecting(dir))?;
+        crate::atlas_feed::initialize(&tx, feed_requested, projecting)?;
         crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
