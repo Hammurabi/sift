@@ -1,0 +1,44 @@
+[Unit]
+Description=Refresh SIFT Atlas Balanced snapshots
+After=sift-live.service
+RequiresMountsFor=@MOUNT@ @ROOT@
+ConditionPathIsMountPoint=@MOUNT@
+ConditionFileNotEmpty=@ROOT@/live/sift.sqlite3
+
+[Service]
+Type=oneshot
+User=sift
+Group=sift
+UMask=0077
+Slice=sift.slice
+MemoryAccounting=yes
+MemoryMax=8G
+MemorySwapMax=0
+OOMPolicy=kill
+Nice=10
+CPUWeight=25
+IOWeight=25
+WorkingDirectory=@ROOT@
+Environment=TMPDIR=@ROOT@/tmp SQLITE_TMPDIR=@ROOT@/tmp
+ExecStartPre=/usr/bin/mountpoint -q @MOUNT@
+ExecStartPre=:/usr/bin/bash -ec 'dev=$(stat -Lc %%d @MOUNT@); test "$dev" != "$(stat -Lc %%d /)"; for dir in @ROOT@ @ROOT@/live @ROOT@/atlas @ROOT@/tmp; do test "$(stat -Lc %%d "$dir")" = "$dev"; done'
+ExecStart=/usr/bin/python3 -I /opt/sift/tools/atlas_hourly.py refresh --root @ROOT@ --binary /opt/sift/bin/sift
+
+# A timer activation cannot overlap an active oneshot. Defer failures to
+# the next tick instead of continually retrying an unready source.
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadOnlyPaths=@ROOT@/live
+ReadWritePaths=@ROOT@/atlas @ROOT@/tmp
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX

@@ -1,0 +1,241 @@
+//! Optional source records for rebuilding immutable Atlas shards. The stored
+//! document display may be a short passage, so capture the accepted fields
+//! before discarding the input. All feed writes use the document transaction.
+use crate::store::Document;
+use anyhow::{ensure, Result};
+use flate2::{write::ZlibEncoder, Compression};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+// Only the initial open needs the CLI option. Other writers (including
+// connections created on worker threads) detect the setting in the database.
+static REQUEST: OnceLock<PathBuf> = OnceLock::new();
+
+/// Request a feed for one directory, without enabling it on unrelated stores.
+pub fn request(dir: &Path) -> Result<()> {
+    ensure!(REQUEST.get_or_init(|| dir.to_owned()).as_path() == dir,
+            "an Atlas feed was requested for another directory");
+    Ok(())
+}
+
+pub(crate) fn requested(dir: &Path) -> bool {
+    REQUEST.get().is_some_and(|p| p.as_path() == dir)
+}
+
+const SCHEMA: &str = "
+    CREATE TABLE atlas_feed_meta(
+        id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL CHECK(version=1)
+    );
+    INSERT INTO atlas_feed_meta VALUES(1,1);
+    CREATE TABLE atlas_feed(
+        id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE CHECK(id>0),
+        payload BLOB NOT NULL CHECK(length(payload)>0)
+    );
+    CREATE TABLE atlas_versions(
+        bucket INTEGER PRIMARY KEY CHECK(bucket>=0),
+        token BLOB NOT NULL CHECK(length(token)=16)
+    );
+    CREATE TRIGGER atlas_feed_insert AFTER INSERT ON atlas_feed BEGIN
+        INSERT INTO atlas_versions VALUES((new.id-1)/4096,randomblob(16))
+        ON CONFLICT(bucket) DO UPDATE SET token=excluded.token;
+    END;
+    CREATE TRIGGER atlas_feed_update AFTER UPDATE OF payload ON atlas_feed
+    WHEN old.payload<>new.payload BEGIN
+        INSERT INTO atlas_versions VALUES((new.id-1)/4096,randomblob(16))
+        ON CONFLICT(bucket) DO UPDATE SET token=excluded.token;
+    END;
+    CREATE TRIGGER atlas_feed_delete AFTER DELETE ON atlas_feed BEGIN
+        INSERT INTO atlas_versions VALUES((old.id-1)/4096,randomblob(16))
+        ON CONFLICT(bucket) DO UPDATE SET token=excluded.token;
+    END;
+";
+
+pub(crate) fn enabled(db: &Connection) -> Result<bool> {
+    Ok(db.prepare_cached(
+        "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='atlas_feed_meta'"
+    )?.exists([])?)
+}
+
+pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM main.sqlite_schema WHERE name IN
+            ('atlas_feed_meta','atlas_feed','atlas_versions',
+             'atlas_feed_insert','atlas_feed_update','atlas_feed_delete')",
+        [], |r| r.get(0))?;
+    if count > 0 {
+        ensure!(count == 6 && db.prepare(
+            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=1"
+        )?.exists([])?, "incomplete or unsupported Atlas feed");
+    } else if requested {
+        ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
+                "--atlas-feed requires an empty store or an existing feed. Reimport the original documents into a new directory");
+        db.execute_batch(SCHEMA)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    url: &'a str,
+    title: &'a str,
+    text: &'a str,
+    quality: f64,
+    lang: &'a str,
+    timestamp: i64,
+}
+
+pub(crate) fn encode(d: &Document) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(&Record {
+        url: &d.url, title: &d.title, text: &d.text, quality: d.quality,
+        lang: &d.lang, timestamp: d.timestamp,
+    })?;
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&bytes)?;
+    Ok(encoder.finish()?)
+}
+
+pub(crate) fn save(db: &Connection, id: i64, data: &[u8]) -> Result<()> {
+    // Metadata unrelated to the feed, such as outgoing links, can change
+    // without requiring a new snapshot. Never invalidate a bucket on a no-op.
+    db.prepare_cached(
+        "INSERT INTO atlas_feed(id,payload) VALUES(?,?)
+         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
+         WHERE atlas_feed.payload<>excluded.payload"
+    )?.execute(params![id, data])?;
+    Ok(())
+}
+
+pub(crate) fn check(db: &Connection) -> Result<()> {
+    if enabled(db)? {
+        // pragma_foreign_key_check in Store::check already covers orphan rows.
+        ensure!(!db.prepare(
+            "SELECT 1 FROM docs d
+             LEFT JOIN atlas_feed f ON f.id=d.id
+             LEFT JOIN atlas_versions v ON v.bucket=(d.id-1)/4096
+             WHERE f.id IS NULL OR v.token IS NULL LIMIT 1"
+        )?.exists([])?, "incomplete Atlas feed or missing bucket token");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Outcome, Store};
+    use flate2::read::ZlibDecoder;
+    use serde_json::{json, Value};
+
+    fn document(name: &str) -> Document {
+        Document {
+            url: format!("https://example.test/records/{name}#fragment"),
+            title: "  Long   title ".into(),
+            text: format!("{name} {} مادة", "full page text ".repeat(128)),
+            tier: "compact".into(), quality: 0.625, lang: "AR".into(),
+            timestamp: 100, ..Document::default()
+        }
+    }
+
+    fn token(db: &Connection, bucket: i64) -> Result<Vec<u8>> {
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT token FROM atlas_versions WHERE bucket=?", [bucket], |r| r.get(0))?;
+        assert_eq!(bytes.len(), 16);
+        Ok(bytes)
+    }
+
+    fn record(db: &Connection, id: i64) -> Result<Value> {
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT payload FROM atlas_feed WHERE id=?", [id], |r| r.get(0))?;
+        Ok(serde_json::from_reader(ZlibDecoder::new(bytes.as_slice()))?)
+    }
+
+    #[test]
+    fn canonical_feed_survives_reopen_and_updates_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        request(dir.path())?;
+        let mut s = Store::open_compact(dir.path(), None)?;
+        assert_eq!(s.stats()?["atlas_feed"], true);
+        let mut d = document("one");
+        assert_eq!(s.put(d.clone())?, Outcome::Indexed);
+        assert_eq!(record(&s.db, 1)?, json!({
+            "url":"https://example.test/records/one","title":"Long title",
+            "text":d.text,"quality":0.625,"lang":"ar","timestamp":100
+        }));
+        let original = token(&s.db, 0)?;
+        assert_eq!(s.put(d.clone())?, Outcome::Updated);
+        assert_eq!(token(&s.db, 0)?, original);
+        drop(s);
+        let mut s = Store::open(dir.path(), None)?;
+        d.timestamp += 1;
+        s.put(d.clone())?;
+        assert_eq!(record(&s.db, 1)?["timestamp"], 101);
+        let revised = token(&s.db, 0)?;
+        assert_ne!(original, revised);
+        d.quality = 0.75;
+        d.lang = "en".into();
+        s.put(d.clone())?;
+        let row = record(&s.db, 1)?;
+        assert_eq!(row["quality"], 0.75);
+        assert_eq!(row["lang"], "en");
+        let changed = token(&s.db, 0)?;
+        assert_ne!(changed, revised);
+        d.timestamp -= 1;
+        assert_eq!(s.put(d.clone())?, Outcome::Duplicate);
+        assert_eq!(changed, token(&s.db, 0)?);
+        assert!(s.block(&d.url)?);
+        assert!(!s.db.prepare("SELECT 1 FROM atlas_feed")?.exists([])?);
+        assert_ne!(changed, token(&s.db, 0)?);
+        s.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn opt_in_requires_empty_or_journaled_store() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        assert_eq!(s.stats()?["atlas_feed"], false);
+        s.put(document("before"))?;
+        let tx = s.db.transaction()?;
+        assert!(init(&tx, true).is_err());
+        tx.rollback()?;
+        assert!(!enabled(&s.db)?);
+        assert_eq!(s.stats()?["documents"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_import_deletions_and_rollback_preserve_bucket_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let tx = s.db.transaction()?;
+        init(&tx, true)?;
+        tx.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('docs',4095)", [])?;
+        tx.commit()?;
+        let first = document("first");
+        let mut second = document("second");
+        s.put_direct_batch(vec![first.clone(),second.clone()])?;
+        assert_eq!(record(&s.db, 4096)?["text"], first.text);
+        assert_eq!(record(&s.db, 4097)?["text"], second.text);
+        let a = token(&s.db, 0)?;
+        let b = token(&s.db, 1)?;
+        {
+            let tx = s.db.transaction()?;
+            tx.execute("DELETE FROM docs WHERE id=4096", [])?;
+            assert_ne!(a, token(&tx, 0)?);
+            tx.rollback()?;
+        }
+        assert_eq!(a, token(&s.db, 0)?);
+        second.text = first.text.clone();
+        assert_eq!(s.put(second)?, Outcome::Duplicate);
+        assert_eq!(a, token(&s.db, 0)?);
+        assert_ne!(b, token(&s.db, 1)?);
+        assert!(!s.db.prepare("SELECT 1 FROM atlas_feed WHERE id=4097")?.exists([])?);
+        assert!(s.remove(&first.url)?);
+        assert!(!s.db.prepare("SELECT 1 FROM atlas_feed")?.exists([])?);
+        assert_ne!(a, token(&s.db, 0)?);
+        s.check()?;
+        Ok(())
+    }
+}

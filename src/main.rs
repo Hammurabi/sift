@@ -43,6 +43,9 @@ struct Cli {
     /// Keep term frequencies and longer passages for automatic-tier pages.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
+    /// Retain accepted source documents for Atlas refreshes. Enable on an empty store.
+    #[arg(long, global = true)]
+    atlas_feed: bool,
     /// Select lexical evidence and display passages independently for automatic tiers.
     #[arg(long, global = true, conflicts_with_all = ["discovery", "balanced"])]
     impact: bool,
@@ -307,6 +310,12 @@ fn run() -> Result<Value> {
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
+    if args.atlas_feed {
+        ensure!(!args.auto.emergency_read_only &&
+                matches!(&args.action, None | Some(Action::Init { .. } | Action::Import(_))),
+                "--atlas-feed is for automatic collection, init or import");
+        sift::atlas_feed::request(&dir)?;
+    }
     let Some(action) = args.action else {
         return runtime::run(&dir, args.budget_bytes, args.auto);
     };

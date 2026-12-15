@@ -1,0 +1,24 @@
+#!/usr/bin/bash
+# SIFT's stop command requests shutdown asynchronously. Keep ExecStop alive
+# until the collector actually exits, bounded by the unit's TimeoutStopSec.
+set -euo pipefail
+
+if (( $# < 1 || $# > 2 )); then
+    echo "Usage: stop-live LIVE_DIR [MAINPID]" >&2
+    exit 2
+fi
+live=$1
+pid=${2:-}
+# After a crash systemd may invoke ExecStop without a running main process.
+[[ -n $pid ]] || exit 0
+[[ $pid =~ ^[1-9][0-9]*$ ]] || exit 2
+
+requested=0
+while kill -0 "$pid" 2>/dev/null; do
+    # A stop during bootstrap may precede the first service heartbeat.
+    if (( ! requested )) && [[ -s "$live/sift.sqlite3" ]] &&
+        /opt/sift/bin/sift --dir "$live" stop; then
+        requested=1
+    fi
+    sleep 1
+done

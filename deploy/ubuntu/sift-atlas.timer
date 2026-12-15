@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh SIFT Atlas shortly after boot and hourly
+
+[Timer]
+Unit=sift-atlas.service
+OnBootSec=5min
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

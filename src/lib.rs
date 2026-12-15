@@ -13,6 +13,7 @@ pub mod seeds;
 pub mod segments;
 pub mod server;
 pub mod store;
+pub mod atlas_feed;
 pub mod vector;
 mod packed;
 mod matcher;

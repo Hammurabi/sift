@@ -1,0 +1,7 @@
+[Unit]
+Description=SIFT combined crawler and Atlas memory ceiling
+
+[Slice]
+MemoryAccounting=yes
+MemoryMax=40G
+MemorySwapMax=0

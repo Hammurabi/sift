@@ -1,0 +1,46 @@
+[Unit]
+Description=SIFT Balanced live collector and local search
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=@MOUNT@ @ROOT@
+ConditionPathIsMountPoint=@MOUNT@
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=sift
+Group=sift
+UMask=0077
+Slice=sift.slice
+MemoryAccounting=yes
+MemoryMax=32G
+MemorySwapMax=0
+OOMPolicy=kill
+WorkingDirectory=@ROOT@
+Environment=TMPDIR=@ROOT@/tmp SQLITE_TMPDIR=@ROOT@/tmp
+
+# Check both the mount and the filesystem behind each writable directory.
+ExecStartPre=/usr/bin/mountpoint -q @MOUNT@
+ExecStartPre=:/usr/bin/bash -ec 'dev=$(stat -Lc %%d @MOUNT@); test "$dev" != "$(stat -Lc %%d /)"; for dir in @ROOT@ @ROOT@/live @ROOT@/tmp; do test "$(stat -Lc %%d "$dir")" = "$dev"; done'
+ExecStart=/opt/sift/bin/sift --dir @ROOT@/live --balanced --atlas-feed --ram-mib 28672 --max-storage 2TB --bind 127.0.0.1:8787
+ExecStop=/opt/sift/bin/stop-live @ROOT@/live $MAINPID
+TimeoutStopSec=60s
+Restart=always
+RestartSec=15s
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=@ROOT@/live @ROOT@/tmp
+ProtectHome=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

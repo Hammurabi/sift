@@ -278,6 +278,7 @@ impl Store {
     }
 
     fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
+        let feed_requested = crate::atlas_feed::requested(dir);
         ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
                 "use a separate directory for mutable stores");
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
@@ -336,6 +337,7 @@ impl Store {
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
         tx.execute_batch(include_str!("epoch.sql"))?;
+        crate::atlas_feed::init(&tx, feed_requested)?;
         crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
@@ -416,6 +418,7 @@ impl Store {
             "index":crate::packed::stats(&self.db)?,
             "density":density::stats(&self.db, live, (full + passage + compact) as u64)?,
             "compact_urls":urls::enabled(&self.db)?,
+            "atlas_feed":crate::atlas_feed::enabled(&self.db)?,
             "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
@@ -583,6 +586,9 @@ impl Store {
             let mut input = 0u64;
             let mut samples = Vec::new();
             let mut display = crate::columns::Batch::for_docs(&docs);
+            // Recheck inside every writer transaction. Another process can
+            // enable the feed on an empty store while this handle is open.
+            let feed = crate::atlas_feed::enabled(&tx)?;
             if source == Source::Direct { begin_direct(&tx)?; }
             for d in docs {
                 if source != Source::Live && withdrawal(&tx, &d.url, Marker::Check)? {
@@ -593,7 +599,7 @@ impl Store {
                 let sample=crate::admission::Sample::new(&d.text);
                 let bytes = (d.url.len() + d.title.len() + d.text.len()) as u64;
                 let replay = self.tape.as_ref().map(|_| d.clone());
-                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy())?;
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display,density::policy(),feed)?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let (Some(tape), Some(doc)) = (&mut self.tape, replay) {
@@ -687,6 +693,7 @@ impl Store {
         }
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
+        crate::atlas_feed::check(&tx)?;
         density::check(&tx)?;
         crate::vector::check(&tx)?;
         crate::ranking::check(&tx)?;
@@ -901,7 +908,7 @@ fn make_room(
 
 #[cfg(test)]
 fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
-    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None)
+    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default(),None,crate::atlas_feed::enabled(db)?)
 }
 
 // A direct title can be longer than a derived title, so measure both
@@ -999,7 +1006,8 @@ fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()
 }
 
 fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
-                  display: &mut crate::columns::Batch, policy: Option<density::Policy>) -> Result<Outcome> {
+                  display: &mut crate::columns::Batch, policy: Option<density::Policy>,
+                  feed: bool) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -1018,6 +1026,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             if ts != d.timestamp {
                 db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
                     .execute(params![d.timestamp,id])?;
+                if feed { crate::atlas_feed::save(db, id, &crate::atlas_feed::encode(&d)?)?; }
             }
             return Ok(Outcome::Updated);
         }
@@ -1064,7 +1073,10 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         Some(terms) => (terms, host),
         None => (d.text.as_str(), d.url.as_str()),
     };
-    let size = fixed + packed.len() + body_terms.len() / 3;
+    // The full source is additional storage, including on sparse tiers.
+    let payload = feed.then(|| crate::atlas_feed::encode(&d)).transpose()?;
+    let size = fixed + packed.len() + body_terms.len() / 3
+        + payload.as_ref().map_or(0, Vec::len);
     let admission_quality=((d.quality+0.05)*novelty-0.05).max(0.0);
     if !make_room(db, old, size as u64, admission_quality, pool)? {
         return Ok(Outcome::Full);
@@ -1110,6 +1122,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             }
             db.prepare_cached("UPDATE docs SET lang=?,signature=? WHERE id=?")?
                 .execute(params![d.lang, &stamp[..], id])?;
+            if let Some(data) = &payload { crate::atlas_feed::save(db, id, data)?; }
             crate::ranking::record(db, id, &d)?;
             if !ranked {
                 // A legacy row acquired its first SEO score. Ordinary rank
@@ -1142,6 +1155,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
     )?.execute(params![urls::key(db, &d.url, true)?,host,row_title,d.lang,tier,d.timestamp,d.quality,row_body,
         digest.as_bytes().as_slice(),"",size as i64,utility,&stamp[..],class])?;
     let id = db.last_insert_rowid();
+    if let Some(data) = &payload { crate::atlas_feed::save(db, id, data)?; }
     display.add(db, id, (&d.title, stored_title), kept, packed, parsed.host_str().unwrap_or_default())?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
         .execute(params![id, d.title, body_terms, url_terms])?;
