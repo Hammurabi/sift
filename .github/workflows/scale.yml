@@ -16,5 +16,5 @@ jobs:
       - run: cargo build --release --locked
       - name: Check 0.9 consolidation, broad-query replay and exact ordering
         run: python -I benchmarks/scale.py target/release/sift
-      - name: Stream a larger web sample and verify consolidation
+      - name: Verify consolidation and compare compact storage with retained evidence
         run: python -I benchmarks/scale.py target/release/sift --wet

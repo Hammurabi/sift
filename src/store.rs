@@ -749,7 +749,7 @@ fn signature(d: &Document) -> [u8; 16] {
     h.update(&d.quality.to_bits().to_le_bytes());
     if matches!(d.tier.as_str(), "" | "auto") {
         if let Some(bytes) = crate::memory::display_budget() {
-            h.update(b"display-v1");
+            h.update(b"display-v2");
             h.update(&bytes.to_le_bytes());
         }
     }
@@ -843,6 +843,17 @@ fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
 // frames can reduce the eventual cost further, after the batch closes.
 type Display<'a> = (&'a str, &'a str, &'a str, Vec<u8>);
 
+// A short passage is evidence only if its last word is complete. Do not
+// claim a body prefix for a single token longer than the available space.
+fn whole_words(text: &str, limit: usize) -> Option<&str> {
+    let span = prefix(text, limit);
+    if text[span.len()..].chars().next().is_none_or(char::is_whitespace) {
+        return Some(span);
+    }
+    span.rsplit_once(char::is_whitespace).map(|(complete, _)| complete)
+        .filter(|s| !s.is_empty())
+}
+
 fn choose_display(d: &Document, novelty: f64, target: Option<u32>) -> Result<Display<'_>> {
     let encode = |tier: &'static str| -> Result<Display<'_>> {
         let kept = match tier {
@@ -868,11 +879,32 @@ fn choose_display(d: &Document, novelty: f64, target: Option<u32>) -> Result<Dis
     let cost = |x: &Display<'_>| x.2.len() + x.3.len();
     let mut best = encode("full")?;
     if cost(&best) <= allowance { return Ok(best); }
+    let mut sample_cost = cost(&best);
     if d.text.len() > 1536 {
         let passage = encode("passage")?;
-        if cost(&passage) <= allowance { return Ok(passage); }
-        if cost(&passage) < cost(&best) { best = passage; }
+        sample_cost = cost(&passage);
+        if sample_cost <= allowance { return Ok(passage); }
+        if sample_cost < cost(&best) { best = passage; }
     }
+
+    // Estimate one shorter window from the measured byte price. The
+    // second probe covers fixed title and codec costs on very tight budgets.
+    let span = d.text.len().min(1536);
+    let estimate = ((span as f64 * 0.80 * allowance as f64 / sample_cost.max(1) as f64)
+        as usize).clamp(240, 1280);
+    for limit in [estimate, 240].into_iter().take(if estimate == 240 { 1 } else { 2 }) {
+        if limit >= span { continue; }
+        let Some(text) = whole_words(&d.text, limit) else { continue };
+        if text.len() < 96 || text == best.1 { continue; }
+        let (title, frame) = crate::columns::encode(text, &d.title, &d.url)?;
+        let candidate = ("passage", text, title, frame);
+        if cost(&candidate) <= allowance { return Ok(candidate); }
+        if cost(&candidate) < cost(&best) { best = candidate; }
+    }
+    // A body prefix with known boundaries can support verbatim evidence.
+    // An unmarked compact row could be a publisher summary. Keep the
+    // original tier on a short body instead of losing that distinction.
+    if d.description.is_empty() && best.1.len() <= 240 { return Ok(best); }
     let compact = encode("compact")?;
     Ok(if cost(&compact) < cost(&best) { compact } else { best })
 }
@@ -884,7 +916,15 @@ fn measured_display_prices_repetition_and_respects_explicit_tiers() -> Result<()
     assert_eq!(choose_display(&d, 1.0, Some(256))?.0, "full");
     d.text = (0..2000).map(|i| format!("record{i} ")).collect::<String>();
     let small = choose_display(&d, 1.0, Some(64))?;
-    assert_eq!(small.0, "compact");
+    assert_eq!(small.0, "passage");
+    assert!(d.text[small.1.len()..].starts_with(' '));
+    assert_eq!(whole_words("بغداد الطاقة", 13), Some("بغداد"));
+    assert_eq!(whole_words("بغداد الطاقة", 10), Some("بغداد"));
+    assert_eq!(whole_words("الطاقة", 6), None);
+    let medium = choose_display(&d, 1.0, Some(256))?;
+    assert_eq!(medium.0, "passage");
+    assert!(medium.1.len() >= small.1.len());
+    assert!(medium.1.len() <= 1536);
     assert!(small.1.len() <= 240);
     assert_eq!(choose_display(&d, 1.0, Some(30_000))?.0, "full");
     d.tier = "passage".into();
