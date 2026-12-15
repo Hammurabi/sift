@@ -46,7 +46,20 @@ def main():
                        "field", "field OR radio"]
 
         start = time.monotonic()
-        source = stream([binary], [store], 50000, env)[0] if args.wet else call(*cmd)
+        if args.wet:
+            # One download, three independent stores. Compare URL interning
+            # before changing retention. Ingestion time is shared across all three.
+            plain = store
+            variants = [root / "prefixes", root / "prefixes-256"]
+            for store in variants:
+                assert call("init", "--compact-urls")["compact_urls"]
+            store = plain
+            reports = stream([binary] * 3, [plain, *variants], 50000, env,
+                             import_options=[(), (), ("--display-budget-bytes", "256")])
+            source = reports[0]
+            assert all(r["indexed"] == source["indexed"] for r in reports), reports
+        else:
+            source = call(*cmd)
         print("LOAD", round(time.monotonic() - start, 3), json.dumps(source), flush=True)
         assert source["indexed"] > 0 and not list(root.rglob("*.wet*"))
         if not args.wet:
@@ -84,6 +97,19 @@ def main():
         assert new["documents"] == source["indexed"]
         assert baseline == comparison, "result order changed after consolidation"
         print("PARITY", len(queries), "ordered result lists matched", flush=True)
+        if args.wet:
+            def supported():
+                hits = [call("search", q, "--lexical", "--limit", "10", "--evidence") for q in queries]
+                return sum(hit["evidence"]["spans_cover_query"]
+                           for page in hits for hit in page["results"])
+            print("SUPPORTED packed", supported(), flush=True)
+            for store, phase in zip(variants, ["prefixes", "prefixes-256"], strict=True):
+                call("pack")
+                row, order_after = measure(phase)
+                assert row["documents"] == new["documents"] and row["pending_documents"] == 0
+                assert comparison == order_after, "storage policy changed ordered URLs"
+                print("SUPPORTED", phase, supported(), flush=True)
+            assert not list(root.rglob("*.wet*"))
         if not args.wet:
             after = [order(q) for q in extra]
             assert before == after and len(after[-1]) == 100, "block-max replay diverged"

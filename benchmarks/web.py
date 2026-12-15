@@ -46,7 +46,7 @@ def pipe_closed(error):
         os.name == "nt" and error.errno == errno.EINVAL)
 
 
-def stream(binaries, stores, limit, env):
+def stream(binaries, stores, limit, env, *, import_options=None):
     """Send the same byte stream to each independent importer with bounded buffers."""
     if not binaries or len(binaries) != len(stores):
         raise ValueError("one destination per binary is required")
@@ -58,10 +58,12 @@ def stream(binaries, stores, limit, env):
         if not 0 < remaining <= BUDGET:
             raise ValueError("unexpected WET size")
         jobs = []
-        for binary, store in zip(binaries, stores):
+        if import_options is None:
+            import_options = [()] * len(stores)
+        for binary, store, flags in zip(binaries, stores, import_options, strict=True):
             job = stack.enter_context(subprocess.Popen(
                 [binary, "--dir", store, "import", "-", "--format", "wet",
-                 "--tier", "auto", "--limit", str(limit)], env=env,
+                 "--tier", "auto", "--limit", str(limit), *flags], env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE))
             jobs.append(job)
         active = jobs.copy()
