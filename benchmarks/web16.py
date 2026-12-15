@@ -24,7 +24,7 @@ import web15
 from web15 import (ACTIVE, DOCS_SHA256, ENV, EXPECTED, EXTRA, MORE, QUERIES,
                    TIMER, compare, emit, overlap, require, usage)
 
-PROFILES = ("complete", "balanced", "dense", "compact")
+PROFILES = ("complete", "balanced", "dense", "compact", "focus", "passages")
 CONTROLS = ("full", "layered")
 FAMILIES = {"original": QUERIES, **EXTRA, **MORE}
 PROBES = [q for queries in FAMILIES.values() for q in queries]
@@ -52,14 +52,20 @@ def identity(store):
     return digest.hexdigest(), urls
 
 
-def controlled_build(root, binary):
-    stores = {name: root/name for name in CONTROLS}
-    plans = web15.PLANS
+def controlled_build(root, binary, with_passages):
+    plans = {name: web15.PLANS[name] for name in CONTROLS}
+    if with_passages:
+        args, flags = plans["layered"]
+        args = list(args)
+        args[args.index("--evidence-bytes")+1] = "0"
+        plans["passage_stage"] = ((*args, "--atlas-passages"), flags)
+    stores = {name: root/name for name in plans}
+    previous = web15.PLANS
     try:
-        web15.PLANS = {name: plans[name] for name in CONTROLS}
+        web15.PLANS = plans
         archive, seconds = web15.ingest(root, binary, stores)
     finally:
-        web15.PLANS = plans
+        web15.PLANS = previous
     rows = {}
     anchor = None
     for name, store in stores.items():
@@ -188,8 +194,9 @@ def atlas_read(binary, store, row, queries, known, reference):
     checked, check_time = timed(binary, store, "check")
     require(checked["integrity"] == "ok" and checked["documents"] == COUNT
             and checked["bytes"] == row["file_bytes"], "reopened snapshot failed integrity")
-    if "docs_sha256" in checked:
-        require(checked["docs_sha256"] == row["docs_sha256"], "reopened documents changed")
+    require(checked["docs_sha256"] == row["docs_sha256"], "reopened documents changed")
+    require(checked["columns_blake3"] == row["compiler"]["columns_blake3"],
+            "reopened columns changed")
     audit, audit_time = timed(binary, store, "audit", queries)
     results = audit.pop("results")
     require(len(results) == len(PROBES) and size(store) == row["file_bytes"],
@@ -207,10 +214,16 @@ def atlas_read(binary, store, row, queries, known, reference):
 def trial(root, binary, profiles):
     with TemporaryDirectory(dir=root) as staging:
         scratch = Path(staging)
-        archive, seconds, runs, (digest, known) = controlled_build(scratch, binary)
+        archive, seconds, runs, (digest, known) = controlled_build(scratch, binary, "passages" in profiles)
         # No probe file exists when any of the snapshots are built.
         for name in profiles:
-            runs[name] = atlas_build(binary, root/name, scratch/"layered", digest)
+            stage = "passage_stage" if name == "passages" else "layered"
+            runs[name] = atlas_build(binary, root/name, scratch/stage, digest)
+            runs[name]["built_from"] = stage
+        stage_report = runs.pop("passage_stage", None)
+        identities = {runs[name]["compiler"]["columns_blake3"] for name in profiles
+                      if name in ("complete", "balanced", "passages")}
+        require(len(identities) <= 1, "full-vocabulary operand sets differ")
         for name in CONTROLS:
             lists, times = query_control(binary, scratch/name, known)
             if name == "full":
@@ -239,7 +252,7 @@ def trial(root, binary, profiles):
                 queries=QUERIES, probes=EXTRA, new_queries=MORE, diagnostic_order=list(FAMILIES),
                 diagnostic_columns=["ref", "hits", "shared", "exact", "strict_ref", "strict_hits",
                                     "strict_shared", "strict_exact", "missing_operands"],
-                profiles=profiles, runs=runs)
+                profiles=profiles, passage_stage=stage_report, runs=runs)
 
 
 def main():

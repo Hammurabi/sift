@@ -168,10 +168,80 @@ pub(super) fn inspect(plan: &Plan, main: Range<usize>, title: &str, url: &str,
     })
 }
 
+// Several verified intervals from one document can jointly establish an AND.
+// Each literal must occur inside a single interval. Only the match masks are
+// combined, so even adjacent fragments cannot invent a quoted phrase.
+pub(super) fn separate(plan: &Plan, tier: &str, display: &str,
+                       quotes: &[(usize, String)], digest: String) -> Option<(Evidence, String)> {
+    let expr = plan.expression.as_ref()?;
+    let include = positive(expr, true);
+    if include.count_ones() < 2 || quotes.is_empty() { return None; }
+    let body = match tier {
+        "full" => display,
+        "passage" if display.len() >= 1533 => display.trim_end_matches(word),
+        "passage" => display,
+        _ => "",
+    };
+    let mut bits = 0u64;
+    let mut spans = Vec::new();
+    for (offset, text) in std::iter::once((0, body))
+        .chain(quotes.iter().map(|(off, q)| (*off, q.as_str()))) {
+        if text.is_empty() { continue; }
+        let mut folded = None;
+        for (i, literal) in plan.literals.iter().enumerate() {
+            let bit = 1u64 << i;
+            if include & !bits & bit == 0 || literal.field.is_some() { continue; }
+            let Some(at) = find(text, 0..text.len(), literal, &mut folded) else { continue; };
+            let range = centered(text, at, literal.text.len());
+            let mask = matches(plan, include, 0, text, range.clone());
+            if mask & !bits == 0 { continue; }
+            let (start_byte, end_byte) = (offset + range.start, offset + range.end);
+            if spans.iter().any(|s: &Span| s.start_byte < end_byte && start_byte < s.end_byte) {
+                continue;
+            }
+            spans.push(Span { start_byte, end_byte, text: text[range].to_owned() });
+            bits |= mask;
+            if proves(expr, bits, true) {
+                let mut quoted = 0;
+                for (j, item) in plan.literals.iter().enumerate() {
+                    if item.quoted { quoted |= 1u64 << j; }
+                }
+                let snippet = spans[0].text.clone();
+                return Some((Evidence {
+                    source: Some("reference_passage"), match_field: "body",
+                    spans_cover_query: true, excerpt_contains_match: spans.len() == 1,
+                    exact_phrase_verified: quoted != 0 && bits & quoted == quoted,
+                    body_digest: digest, spans,
+                }, snippet));
+            }
+            if spans.len() == 3 { return None; }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::query::Search;
+
+    #[test]
+    fn separate_intervals_never_bridge_phrases() -> anyhow::Result<()> {
+        let fragments = vec![(7, "ماء alpha".to_owned()), (92, "beta oak".to_owned())];
+        let check = |q: &str| -> anyhow::Result<_> {
+            let plan = Plan::parse(&Search { q: q.into(), lexical: true, ..Search::default() })?;
+            Ok(separate(&plan, "compact", "pretend alpha beta", &fragments, "hash".into()))
+        };
+        let (proof, _) = check("alpha AND beta")?.unwrap();
+        assert_eq!(proof.spans.len(), 2);
+        assert_eq!(proof.spans[0].start_byte, 7);
+        assert_eq!(proof.spans[1].start_byte, 92);
+        assert!(!proof.excerpt_contains_match);
+        assert!(check("\"alpha beta\" AND oak")?.is_none());
+        assert!(check("pretend AND beta")?.is_none());
+        assert!(check("(alpha -omega) OR pretend")?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn optional_exclusions_cannot_certify_a_different_branch() -> anyhow::Result<()> {

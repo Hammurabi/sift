@@ -28,7 +28,7 @@ def test(root, exe):
     stream = root / "input.jsonl"
     stream.write_text("".join(json.dumps(d, ensure_ascii=False) + "\n" for d in docs), encoding="utf-8")
     call("source", *fixture["COMPILE"], stream, "--tier", "auto", "--terms", "8192",
-         "--layered-evidence", "--deep-evidence", flags=fixture["SPARSE"])
+         "--layered-evidence", "--deep-evidence", "--atlas-passages", flags=fixture["SPARSE"])
     stream.unlink()
     questions = ["diamond", "غيث", "violet OR indigo", "indigo AND violet",
                  '"violet indigo"', "violet -indigo", "intitle:violet"]
@@ -39,7 +39,7 @@ def test(root, exe):
             page = call("source", "search", "--lexical", "--limit", "10", *extra,
                         "--", q, flags=fixture["PROOFS"])
             expected[q, strict] = fixture["urls"](page)
-    profiles = ("complete", "balanced", "compact", "dense")
+    profiles = ("complete", "balanced", "compact", "dense", "focus", "passages")
     reports = {}
     for name in profiles:
         reports[name] = call(name, "atlas", "build", root / "source", "--profile", name)
@@ -49,6 +49,7 @@ def test(root, exe):
     for name in profiles:
         checked = call(name, "atlas", "check")
         assert checked["docs_sha256"] == reports[name]["docs_sha256"]
+        assert checked["columns_blake3"] == reports[name]["columns_blake3"]
         assert checked["documents"] == len(docs) and checked["integrity"] == "ok"
         assert checked["bytes"] == (root / name / "atlas.sft").stat().st_size
         page = call(name, "atlas", "search", "violet -neverfound")
@@ -61,14 +62,21 @@ def test(root, exe):
         assert not result["missing"], (q, result)
         for strict, key in ((False, "urls"), (True, "strict")):
             assert result[key] == expected[q, strict], (q, strict, result[key], expected[q, strict])
-    page = call("complete", "atlas", "search", "--evidence-only", "diamond")
-    assert page["results"] and fixture["urls"](page) == expected["diamond", True]
-    for hit in page["results"]:
-        proof = hit["evidence"]
-        assert proof["spans_cover_query"] and proof["match_field"] == "body"
-        for span in proof["spans"]:
-            start, end = span["start_byte"], span["end_byte"]
-            assert original[hit["url"]][start:end] == span["text"].encode("utf-8")
+    call("complete", "init", fail=True)
+    assert not (root / "complete" / "sift.sqlite3").exists()
+    for name in profiles:
+        for q, output in [("diamond AND neverfound", []),
+                          ("diamond OR neverfound", expected["diamond", False])]:
+            result = call(name, "atlas", "search", q)
+            assert result["partial"] and fixture["urls"](result) == output, (name, q, result)
+        page = call(name, "atlas", "search", "--evidence-only", "diamond")
+        assert page["results"] and fixture["urls"](page) == expected["diamond", True]
+        for hit in page["results"]:
+            proof = hit["evidence"]
+            assert proof["spans_cover_query"] and proof["match_field"] == "body"
+            for span in proof["spans"]:
+                start, end = span["start_byte"], span["end_byte"]
+                assert original[hit["url"]][start:end] == span["text"].encode("utf-8")
     file = root / "complete" / "atlas.sft"
     data = bytearray(file.read_bytes())
     data[len(data) // 2] ^= 1

@@ -28,6 +28,12 @@ pub struct Options {
     /// Number of additional exact, infrequent words to pool in sorted blocks.
     #[arg(long,default_value_t=0)]
     tail_terms:usize,
+    /// Also let pure numbers compete for the existing tail budget.
+    #[arg(long)]
+    numeric_tail:bool,
+    /// Retain the tape's eligible text for a later Atlas passages build.
+    #[arg(long)]
+    atlas_passages:bool,
     /// Pool additional alphabetic non-ASCII terms after global tail selection.
     #[arg(long,default_value_t=0)]
     script_tail:usize,
@@ -355,6 +361,36 @@ fn encoded(rows:&[Row],model:&Corpus)->Result<Vec<u8>> {
     Ok(output)
 }
 
+// Optional staging data, priced separately from the scoring supplement.
+// The tape already checked document signatures during the column passes.
+fn save_passages(db:&Connection,tape:&Tape,gen:i64)->Result<usize> {
+    db.execute_batch("CREATE TABLE atlas_passages(
+        id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, payload BLOB NOT NULL,
+        tag BLOB NOT NULL)")?;
+    let mut ids=db.prepare("SELECT id,digest FROM docs ORDER BY id")?;
+    let mut get=tape.db.prepare("SELECT excerpt,signature FROM tape WHERE id=?")?;
+    let mut add=db.prepare("INSERT INTO atlas_passages VALUES(?,?,?,?)")?;
+    let mut entries=ids.query([])?;
+    let mut total=0usize;
+    while let Some(row)=entries.next()? {
+        let id:i64=row.get(0)?;
+        let digest=row.get_ref(1)?.as_blob()?;
+        let mut rows=get.query([id])?;
+        let entry=rows.next()?.context("missing tape document")?;
+        ensure!(entry.get_ref(1)?.as_blob()?==digest,"passage identity mismatch");
+        let data=entry.get_ref(0)?.as_blob()?;
+        let tag=passage_tag(id,gen,digest,data);
+        add.execute(params![id,gen,data,tag.as_bytes().as_slice()])?;
+        total+=data.len()+32;
+    }
+    Ok(total)
+}
+
+pub(crate) fn passage_tag(id:i64,gen:i64,digest:&[u8],data:&[u8])->blake3::Hash {
+    let mut h=blake3::Hasher::new();
+    h.update(&id.to_le_bytes()).update(&gen.to_le_bytes()).update(digest).update(data).finalize()
+}
+
 fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     let max:u32=db.query_row("SELECT coalesce(max(id),0) FROM docs",[],|r|r.get(0))?;
     ensure!((1..=1_000_000).contains(&max),"empty input or excessive document ID");
@@ -392,7 +428,9 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         let mut candidates=tape.ids.iter().filter_map(|(word,&code)| {
             let df=stats[code as usize].1;
             (map[code as usize]==0 && (1..=512).contains(&df) &&
-             word.chars().any(char::is_alphabetic)).then_some((std::cmp::Reverse(df),word,code))
+             (word.chars().any(char::is_alphabetic) ||
+              (opts.numeric_tail && word.chars().all(char::is_numeric))))
+                .then_some((std::cmp::Reverse(df),word,code))
         }).collect::<Vec<_>>();
         if candidates.len()>opts.tail_terms {
             candidates.select_nth_unstable(opts.tail_terms);
@@ -578,6 +616,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     sink.flush()?;
     let evidence=proofs::from_tape(db,tape,wants,opts.layered_evidence.then_some(core),&phrase_names,&phrase_docs,gen,max as usize,
         sink.remaining.min(opts.evidence_bytes))?;
+    let passage_stage=if opts.atlas_passages {save_passages(db,tape,gen)?} else {0};
     let quote_bytes=evidence["payload_bytes"].as_u64().unwrap_or(0) as usize;
     let payload=budget-sink.remaining+quote_bytes;
     ensure!(payload<=budget,"exceeded supplement cap");
@@ -585,7 +624,7 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     Ok(json!({"documents":model.total,"universe":max,"tokens":tape.tokens,
         "vocabulary":vocabulary,"selected":words.len(),"terms":included,
         "script_tail_candidates":script_candidates,"layered_evidence":opts.layered_evidence,
-        "tail_bytes":tail_bytes,"tail_terms":tail_terms,"tail_postings":tail_postings,
+        "passage_stage_payload_bytes":passage_stage,"numeric_tail":opts.numeric_tail,"tail_bytes":tail_bytes,"tail_terms":tail_terms,"tail_postings":tail_postings,
         "postings":postings,"term_bytes":term_bytes,"phrases":phrases,"phrase_bytes":phrase_bytes,
         "fields":field_count,"field_bytes":field_bytes,"evidence":evidence,"metadata_bytes":root.len(),
         "payload_bytes":payload,"budget_bytes":budget,"temporary_tape_bytes":tape_bytes,

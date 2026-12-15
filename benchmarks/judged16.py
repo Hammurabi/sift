@@ -71,7 +71,7 @@ def grade(lists, probes, reference=None):
 
 def build_controls(exe, scratch, source, ids):
     runs = {}
-    for name in ("full", "tail15"):
+    for name in ("full", "tail15", "number_source"):
         path = scratch/name
         build = Runner(exe, path, {})
         if name == "full":
@@ -81,14 +81,15 @@ def build_controls(exe, scratch, source, ids):
             report = build.call("--impact", "--target-page-bytes", "256", "compile", source,
                                 "--terms", "8192", "--tier", "auto", "--tail-terms", "57343",
                                 "--supplement-bytes", "12000000", "--evidence-bytes", "0",
-                                "--field-terms", "0", "--phrase-bytes", "0")
+                                "--field-terms", "0", "--phrase-bytes", "0",
+                                *(["--numeric-tail"] if name == "number_source" else []))
             require(report["compiler"]["tail_terms"] > 0, "missing rare term blocks")
         check = Runner(exe, path, {})
         require(check.call("check")["integrity"] == "ok", "SQLite integrity failure")
         info = storage(path, ids)
         info["docs_sha256"] = identity(path)
         row = runs[name] = dict(storage=info, build=build.usage())
-        if name == "tail15":
+        if name != "full":
             row.update(compiler=report["compiler"], build_only=True)
             for key in ("ordered_sha256", "docs_sha256"):
                 require(info[key] == runs["full"]["storage"][key], "document identity changed")
@@ -120,51 +121,58 @@ def measure_file(store):
 
 
 def trial(exe, root, parts, official=True):
-    store = root/"atlas"
+    variants = {"complete": "tail15", "numbers": "number_source"}
     with TemporaryDirectory(dir=root) as folder:
         scratch = Path(folder)
         source = scratch/"input.jsonl"
         ids, probes, meta = prepare(parts, source, official=official)
         runs = build_controls(exe, scratch, source, ids)
         expected = runs["full"]["storage"]["docs_sha256"]
-        build = Runner(exe, store, {})
-        compiler = build.call("atlas", "build", scratch/"tail15", "--profile", "complete")
-        size = measure_file(store)
-        require(compiler["bytes"] == size > 0 and compiler["documents"] == len(ids)
-                and compiler["docs_sha256"] == expected, "Atlas input or byte count changed")
-        row = runs["complete"] = dict(
-            compiler=compiler, build=build.usage(), profile="complete", built_from="tail15",
-            storage=dict(live_bytes=size, live_bpp=size/len(ids), directory_bytes=size,
-                         docs_sha256=expected))
+        for variant, base in variants.items():
+            store = root/variant
+            build = Runner(exe, store, {})
+            compiler = build.call("atlas", "build", scratch/base, "--profile", "complete")
+            size = measure_file(store)
+            require(compiler["bytes"] == size > 0 and compiler["documents"] == len(ids)
+                    and compiler["docs_sha256"] == expected, "Atlas input or byte count changed")
+            row = runs[variant] = dict(
+                compiler=compiler, build=build.usage(), profile="complete", built_from=base,
+                storage=dict(live_bytes=size, live_bpp=size/len(ids), directory_bytes=size,
+                             docs_sha256=expected))
         ref = baseline(exe, scratch/"full", ids, probes, runs["full"])
 
     # No SQLite store or input JSONL remains when the reader starts.
-    check = Runner(exe, store, {})
-    verified = check.call("atlas", "check")
-    require(verified["integrity"] == "ok" and verified["documents"] == len(ids)
-            and verified["bytes"] == size and verified.get("docs_sha256", expected) == expected,
-            "reopened snapshot failed integrity")
-    queries = root/"queries.txt"
-    queries.write_text("".join(p[i]+"\n" for i in range(len(COHORTS)) for p in probes),
-                       encoding="utf-8")
-    run = Runner(exe, store, {})
-    audit = run.call("atlas", "audit", queries, "--limit", str(TOP))
-    hits = audit.pop("results")
-    n = len(probes)
-    require(len(hits) == n*len(COHORTS) and measure_file(store) == size,
-            "incorrect audit length or modified snapshot")
-    row.update(check_process=check.usage(), audit_process=run.usage(), audit=audit)
-    row["audit_process"].update(queries=len(hits), processes=1)
-    for i, cohort in enumerate(COHORTS):
-        batch = hits[i*n:(i+1)*n]
-        lists = [translate(hit["urls"], ids) for hit in batch]
-        require(all(isinstance(h["missing"], list) and
-                    all(isinstance(s, str) for s in h["missing"]) for h in batch),
-                "missing operand list required for every probe")
-        result, _ = grade(lists, probes, ref[cohort])
-        result.update(queries_with_missing=sum(bool(h["missing"]) for h in batch),
-                      missing_operands=sum(len(h["missing"]) for h in batch))
-        row[cohort] = result
+    for variant in variants:
+        store = root/variant
+        row = runs[variant]
+        size = row["storage"]["live_bytes"]
+        check = Runner(exe, store, {})
+        verified = check.call("atlas", "check")
+        require(verified["integrity"] == "ok" and verified["documents"] == len(ids)
+                and verified["bytes"] == size and verified["docs_sha256"] == expected
+                and verified["columns_blake3"] == row["compiler"]["columns_blake3"],
+                "reopened snapshot failed integrity")
+        queries = root/"queries.txt"
+        queries.write_text("".join(p[i]+"\n" for i in range(len(COHORTS)) for p in probes),
+                           encoding="utf-8")
+        run = Runner(exe, store, {})
+        audit = run.call("atlas", "audit", queries, "--limit", str(TOP))
+        hits = audit.pop("results")
+        n = len(probes)
+        require(len(hits) == n*len(COHORTS) and measure_file(store) == size,
+                "incorrect audit length or modified snapshot")
+        row.update(check_process=check.usage(), audit_process=run.usage(), audit=audit)
+        row["audit_process"].update(queries=len(hits), processes=1)
+        for i, cohort in enumerate(COHORTS):
+            batch = hits[i*n:(i+1)*n]
+            lists = [translate(hit["urls"], ids) for hit in batch]
+            require(all(isinstance(h["missing"], list) and
+                        all(isinstance(s, str) for s in h["missing"]) for h in batch),
+                    "missing operand list required for every probe")
+            result, _ = grade(lists, probes, ref[cohort])
+            result.update(queries_with_missing=sum(bool(h["missing"]) for h in batch),
+                          missing_operands=sum(len(h["missing"]) for h in batch))
+            row[cohort] = result
     return meta, runs
 
 

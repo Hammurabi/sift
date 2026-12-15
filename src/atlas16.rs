@@ -16,7 +16,7 @@ use std::time::Instant;
 
 type Rows = Vec<(u32,u32)>;
 type Columns = BTreeMap<String,Rows>;
-const MAGIC: &[u8] = b"SIFT-ATLAS\x01";
+const MAGIC: &[u8] = b"SIFT-ATLAS\x02";
 const MAX_DOCS:usize = 100_000;
 const MAX_ROWS:usize = 50_000_000;
 const MAX_KEYS:usize = 500_000;
@@ -25,7 +25,7 @@ const MAX_FILE:usize = 512 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 #[repr(u8)]
-pub enum Profile { Complete, Balanced, Compact, Dense }
+pub enum Profile { Complete, Balanced, Compact, Dense, Focus, Passages }
 
 #[derive(Subcommand,Debug)]
 pub enum Command {
@@ -108,6 +108,31 @@ fn read_docs(db:&Connection,model:&Corpus)->Result<Vec<Doc>> {
     Ok(docs)
 }
 
+fn attach_passages(db:&Connection,docs:&mut [Doc],gen:i64)->Result<()> {
+    let mut stmt=db.prepare("SELECT id,payload,tag FROM atlas_passages
+            WHERE generation=? ORDER BY id").context("compile with --atlas-passages first")?;
+    let mut rows=stmt.query([gen])?;
+    let mut total=0usize;
+    for (i,d) in docs.iter_mut().enumerate() {
+        let row=rows.next()?.context("incomplete passage stage")?;
+        let id:i64=row.get(0)?;
+        let data=row.get_ref(1)?.as_blob()?;
+        ensure!(id as usize==i+1 && data.len()<=32768 &&
+            row.get_ref(2)?.as_blob()?==compile15::passage_tag(id,gen,&d.digest,data).as_bytes(),
+            "passage identity mismatch");
+        let text=String::from_utf8(zstd::bulk::decompress(data,16384)?)?;
+        total+=text.len();
+        ensure!(total<=MAX_RAW,"split large passage snapshot");
+        // These are intact byte prefixes ending at a token boundary.
+        // Leave the original tier intact for the display verifier.
+        d.quotes.clear();
+        if !text.is_empty() {d.quotes.push((0,text));}
+        if d.tier=="compact" {d.display.clear();}
+    }
+    ensure!(rows.next()?.is_none(),"unexpected passage rows");
+    Ok(())
+}
+
 // Word lists, field lists and adjacent phrases are all decoded back to
 // exact typed rows. Never derive rare memberships from a hash or a prefix.
 fn read_keys(db:&Connection,model:&Corpus,gen:i64)->Result<(Columns,BTreeSet<String>)> {
@@ -162,6 +187,7 @@ fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<Strin
     let mut budget=match profile {
         Profile::Dense => (12_000usize, 1_600usize),
         Profile::Compact => (36_000,4_800),
+        Profile::Focus => (32_768,MAX_KEYS),
         _ => (MAX_KEYS,MAX_KEYS),
     };
     let mut order=keys.iter().filter(|(k,_)|!head.contains(*k) && !k.starts_with(':'))
@@ -169,7 +195,11 @@ fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<Strin
             // Corpus-only marginal gain. Tilt toward script coverage and
             // reusable, short literal phrases without giving IDs to queries.
             let n=rows.len() as u64;
-            let utility=if key.starts_with('^') {
+            // The bilingual profile reserves priority for alphabetic Arabic
+            // script words, even at very low document frequencies.
+            let arabic=profile==Profile::Focus && key.chars().all(char::is_alphabetic) &&
+                key.chars().any(|c|matches!(c,'\u{0600}'..='\u{06ff}'|'\u{0750}'..='\u{077f}'|'\u{08a0}'..='\u{08ff}'));
+            let utility=if arabic {1_000_000+n} else if key.starts_with('^') {
                 (1+n)*if key.matches(' ').count()==1 {3} else {1}
             } else {
                 (n+1)*if key.is_ascii(){1}else{15}*
@@ -185,7 +215,7 @@ fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<Strin
     }
     keys.retain(|k,_|head.contains(k)||k.starts_with(':')||kept.contains(k));
     let before=docs.iter().map(|d| d.display.len()+d.quotes.iter().map(|x|x.1.len()).sum::<usize>()).sum::<usize>();
-    if profile!=Profile::Complete {
+    if !matches!(profile,Profile::Complete|Profile::Passages) {
         let mut wanted=vec![Vec::<&str>::new();docs.len()];
         let avg=docs.iter().map(|d|u64::from(d.len)).sum::<u64>() as f64/docs.len() as f64;
         let mut choices=0usize;
@@ -196,6 +226,7 @@ fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<Strin
             let depth=match (profile,phrase) {
                 (Profile::Balanced,true)=>512, (Profile::Balanced,false)=>100,
                 (Profile::Compact,true)=>256, (Profile::Compact,false)=>64,
+                (Profile::Focus,true)=>256, (Profile::Focus,false)=>72,
                 (_,true)=>96, (_,false)=>36,
             };
             let mut candidates=rows.iter().filter_map(|&(id,weight)|{
@@ -212,7 +243,7 @@ fn select(profile:Profile,docs:&mut [Doc],keys:&mut Columns,head:&BTreeSet<Strin
                 if choices<8_000_000 {wanted[id as usize].push(word);choices+=1;}
             }
         }
-        let radius=match profile {Profile::Balanced=>32,Profile::Compact=>12,_=>4};
+        let radius=match profile {Profile::Balanced=>32,Profile::Compact=>12,Profile::Focus=>8,_=>4};
         for (d,needs) in docs.iter_mut().zip(wanted) {
             let mut out=Vec::new();
             for (offset,s) in std::mem::take(&mut d.quotes) {
@@ -472,6 +503,9 @@ fn pack_columns(docs:&[Doc],columns:&Columns)->Result<(Vec<u8>,Value)> {
         prior.insert(name.clone(),rows.clone());
         depth.insert(name.clone(),h);
     }
+    drop(prior);
+    drop(predictor);
+    drop(nearest);
     let bytes=frame(&raw)?;
     Ok((bytes,json!({"modes":modes,"mode_payload_bytes":sizes,"max_depth":depth.values().max(),
         "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
@@ -508,6 +542,24 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     Ok(out)
 }
 
+// Predictor output can vary across toolchains if Unicode tables change.
+// Verify the reconstructed postings as well as the encoded bytes.
+fn fingerprint(columns:&Columns)->blake3::Hash {
+    let mut hash=blake3::Hasher::new();
+    let mut buf=Vec::with_capacity(65_536);
+    for (key,rows) in columns {
+        put(&mut buf,key.len());
+        buf.extend_from_slice(key.as_bytes());
+        put(&mut buf,rows.len());
+        for &(id,w) in rows {
+            buf.extend_from_slice(&id.to_le_bytes());
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        if buf.len()>=65_536 {hash.update(&buf);buf.clear();}
+    }
+    hash.update(&buf).finalize()
+}
+
 impl Atlas {
     fn load(bytes:&[u8])->Result<Self> {
         ensure!(bytes.len()>=MAGIC.len()+33 && bytes.len()<=MAX_FILE,"invalid atlas length");
@@ -517,12 +569,15 @@ impl Atlas {
         ensure!(input.take(MAGIC.len())?==MAGIC,"unknown atlas version");
         let profile=match input.byte()? {
             0=>Profile::Complete,1=>Profile::Balanced,2=>Profile::Compact,3=>Profile::Dense,
+            4=>Profile::Focus,5=>Profile::Passages,
             _=>bail!("unknown atlas profile")
         };
         let n=input.num(MAX_DOCS)?;
         ensure!(n>0,"empty atlas");
         let docs=unpack_docs(&input.frame()?,n)?;
         let columns=unpack_columns(&input.frame()?,&docs)?;
+        ensure!(input.take(32)?==fingerprint(&columns).as_bytes(),
+                "reconstructed postings differ from writer");
         input.done()?;
         let lens=docs.iter().map(|d|d.len).collect::<Vec<_>>();
         let avg=lens.iter().map(|&len|u64::from(len)).sum::<u64>() as f64/n as f64;
@@ -550,11 +605,13 @@ fn build(dir:&Path,source:&Path,profile:Profile)->Result<Value> {
     ensure!((1..=MAX_DOCS).contains(&(max as usize)),"split atlas at 100k documents");
     let model=Corpus::decode(max as usize,header.strip_prefix(b"SD15").context("requires streaming compile")?)?;
     let mut docs=read_docs(&tx,&model)?;
+    if profile==Profile::Passages {attach_passages(&tx,&mut docs,gen)?;}
     let (mut columns,head)=read_keys(&tx,&model,gen)?;
     tx.commit()?;
     drop(db);
     let identity=sha(&docs);
     let policy=select(profile,&mut docs,&mut columns,&head);
+    drop(head);
     let order=plan_layout(&docs,&columns);
     ensure!(order.len()==docs.len() && order.iter().all(|&i|i<docs.len()),"invalid placement");
     let source_frame=doc_frame(&docs,&(0..docs.len()).collect::<Vec<_>>())?;
@@ -567,6 +624,11 @@ fn build(dir:&Path,source:&Path,profile:Profile)->Result<Value> {
     put(&mut data,docs.len());
     data.extend_from_slice(&pages);
     data.extend_from_slice(&scores);
+    let identity_columns=fingerprint(&columns);
+    data.extend_from_slice(identity_columns.as_bytes());
+    let (page_bytes,score_bytes)=(pages.len(),scores.len());
+    drop(pages);
+    drop(scores);
     let tag=blake3::hash(&data);
     data.extend_from_slice(tag.as_bytes());
     ensure!(data.len()<=MAX_FILE,"atlas size limit exceeded");
@@ -592,7 +654,8 @@ fn build(dir:&Path,source:&Path,profile:Profile)->Result<Value> {
     publish?;
     Ok(json!({"profile":format!("{profile:?}"),"bytes":data.len(),"documents":docs.len(),
         "docs_sha256":identity,"bytes_per_document":data.len() as f64/docs.len() as f64,
-        "document_bytes":pages.len(),"posting_bytes":scores.len(),"policy":policy,"coding":stats,
+        "columns_blake3":hex(identity_columns.as_bytes()),
+        "document_bytes":page_bytes,"posting_bytes":score_bytes,"policy":policy,"coding":stats,
         "source_frame_bytes":baseline,"geometric_frame_bytes":geometric,"geometry_selected":geometric<baseline,
         "verified_operands":columns.len(),"verified_documents":docs.len()}))
 }
@@ -667,6 +730,12 @@ impl Atlas {
                         }
                     }
                 }
+                if proof.is_none() {
+                    if let Some((e,first))=evidence::separate(&plan,&d.tier,&d.display,&d.quotes,digest) {
+                        proof=Some(e);
+                        if !report {snippet=first;}
+                    }
+                }
                 if proof.is_some() {strict.push(&d.url);}
             } else {
                 snippet=passage::excerpt(&d.display,&anchors);
@@ -697,6 +766,7 @@ pub fn run(dir:&Path,command:&Command)->Result<Value> {
     match command {
         Command::Check=>Ok(json!({"integrity":"ok","docs_sha256":sha(&atlas.docs),
             "documents":atlas.docs.len(),"columns":atlas.columns.len(),"bytes":len,
+            "columns_blake3":hex(fingerprint(&atlas.columns).as_bytes()),
             "profile":format!("{:?}",atlas.profile),"load_ms":load_ms})),
         Command::Search{query,limit,evidence_only}=>atlas.result(query,*limit,false,*evidence_only),
         Command::Audit{questions,limit}=>{
@@ -722,6 +792,14 @@ pub fn run(dir:&Path,command:&Command)->Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fingerprint_covers_keys_ordinals_and_weights() {
+        let f=|k:&str,d:u32,w:u32|fingerprint(&BTreeMap::from([(k.to_owned(),vec![(d,w)])]));
+        let base=f("oak",0,5);
+        assert_ne!(base,f("oaks",0,5));
+        assert_ne!(base,f("oak",1,5));
+        assert_ne!(base,f("oak",0,10));
+    }
     #[test]
     fn refuses_corrupt_frames_and_overlong_integers() {
         let mut tmp=Vec::new();
