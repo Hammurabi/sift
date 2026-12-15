@@ -119,7 +119,41 @@ def trial(root, binary):
         if name != "full":
             row.update(survival(call, full["lexical"], hits[name]["lexical"]))
         runs[name] = row
-    return dict(archive=archive, fanout_seconds=seconds, ingest=EXPECTED, docs_sha256=DOCS_SHA256,
+    # Select solely by corpus DF. The compiler has no query or judgment file.
+    for name in ("impact512","improved"):
+        store=stores[name]
+        env=ENV | {"SIFT_CHAMPIONS":"1"}
+        def call(*args):
+            return json.loads(subprocess.check_output([binary,"--dir",store,*args],
+                                                      env=env,timeout=480))
+        compiled=call("champions",stores["full"],"--terms","4096","--keep","32")
+        assert call("check")["integrity"]=="ok"
+        info=compare["inspect"](store,call("stats"))
+        if info["docs_sha256"]!=DOCS_SHA256:
+            raise RuntimeError("champion build changed the document set")
+        actual=rankings(call)
+        if actual["strict"]!=hits[name]["strict"]:
+            raise RuntimeError("strict evidence retrieval changed after champion build")
+        row={key:info[key] for key in ("documents","index_bytes","used_bytes","bytes_per_document",
+                                      "file_bytes","directory_bytes")}
+        row.update(compiler=compiled,
+                   overlap={k:overlap(hits["full"][k],v) for k,v in actual.items()},
+                   **survival(call,hits["full"]["lexical"],actual["lexical"]))
+        runs[name+"-champions"]=row
+    print("WEB13_VERIFIED",json.dumps(runs,separators=(",",":")),flush=True)
+    # Refuse to re-index incomplete excerpts as complete originals.
+    snap=root/"tensor"
+    result=subprocess.run([binary,"--dir",snap,"tensor","build",stores["full"],"--steps","8000",
+                           "--bits","255"],env=ENV,capture_output=True,timeout=480)
+    if result.returncode:
+        if b"incomplete source text" not in result.stderr:
+            raise RuntimeError(result.stderr[:1000])
+        tensor={"status":"incomplete source text"}
+    else:
+        tensor=json.loads(result.stdout)
+        check=json.loads(subprocess.check_output([binary,"--dir",snap,"tensor","check"],env=ENV,timeout=360))
+        assert check["integrity"]=="ok"
+    return dict(tensor=tensor,archive=archive, fanout_seconds=seconds, ingest=EXPECTED, docs_sha256=DOCS_SHA256,
                 binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                 queries=QUERIES, depths=DEPTHS, runs=runs)
 

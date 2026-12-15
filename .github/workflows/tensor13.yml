@@ -29,4 +29,6 @@ jobs:
           persist-credentials: false
       - run: cargo build --locked --release --bin sift --timings
       - run: python3 -I tests/tensor13.py target/release/sift
+      - run: python3 -I benchmarks/tensor13.py target/release/sift
       - run: python3 -I benchmarks/web13.py target/release/sift
+        if: "!cancelled() && hashFiles('target/release/sift') != ''"

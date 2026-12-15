@@ -1,0 +1,145 @@
+//! Optional distillation of high-impact postings from a complete, matching
+//! sealed corpus. Selection uses document frequencies, never benchmark queries.
+//! Dirty snapshots bypass the supplement. Delete triggers also erase the data.
+use crate::{matcher::{Atom,Expr},packed,store::{self,Store},tensor_score};
+use anyhow::{ensure,Result};
+use rusqlite::{params,Connection,OptionalExtension,TransactionBehavior};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::path::Path;
+
+fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
+    ensure!(db.query_row("SELECT pending=0 AND stale=0 FROM packed_state WHERE id=1",[],
+        |r|r.get::<_,bool>(0))? && packed::active(db)?,"pack both stores first");
+    let sql=store::urls::expand(db,"SELECT d.id,d.url,d.digest FROM docs d ORDER BY d.id")?;
+    let mut stmt=db.prepare(&sql)?;
+    let mut rows=stmt.query([])?;
+    let mut digest=blake3::Hasher::new();
+    let (mut n,mut max)=(0,0);
+    while let Some(row)=rows.next()? {
+        let id:u32=row.get(0)?;
+        ensure!(id>0,"invalid document ordinal");
+        let url=row.get_ref(1)?.as_str()?;
+        let body=row.get_ref(2)?.as_blob()?;
+        ensure!(body.len()==32,"missing body fingerprint");
+        digest.update(&id.to_le_bytes());
+        digest.update(&(url.len() as u64).to_le_bytes());
+        digest.update(url.as_bytes());
+        digest.update(body);
+        n+=1;
+        max=id as usize;
+    }
+    ensure!(n>0,"empty source");
+    Ok((*digest.finalize().as_bytes(),n,max))
+}
+
+pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Value> {
+    ensure!((1..=16_384).contains(&terms) && (1..=256).contains(&keep),
+            "terms must be 1..16384 and keep must be 1..256");
+    ensure!(target.dir!=source.canonicalize()?,"provide a separate reference store");
+    ensure!(!target.pressured()?,"insufficient free space");
+    let teacher=Store::reader(source)?;
+    let reader=teacher.db.unchecked_transaction()?;
+    ensure!(!reader.prepare("SELECT 1 FROM docs WHERE discovery<>0 LIMIT 1")?.exists([])?,
+            "reference needs complete positional postings");
+    let anchor=fingerprint(&reader)?;
+    let budget=target.budget;
+    let tx=target.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(fingerprint(&tx)?==anchor,"source and destination ID, URL or body digest differs");
+    let (_,n,universe)=anchor;
+    // Refuse to silently bias high-frequency selection by an incomplete
+    // lexicographic scan. This offline compiler has a bounded vocabulary.
+    let mut words=packed::vocabulary(&reader,"",2_000_001)?;
+    ensure!(words.len()<=2_000_000,"partition this corpus before compiling champions");
+    words.retain(|(word,df)|*df>1 && word.len()<=128 && word.chars().all(char::is_alphanumeric));
+    words.sort_unstable_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    words.truncate(terms);
+    ensure!(!words.is_empty(),"no shared terms");
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS packed_champions(
+            term TEXT PRIMARY KEY, universe INTEGER NOT NULL, generation INTEGER NOT NULL,
+            payload BLOB NOT NULL) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS clear_champions_delete AFTER DELETE ON docs
+         WHEN EXISTS(SELECT 1 FROM packed_champions)
+         BEGIN DELETE FROM packed_champions; END;
+         CREATE TRIGGER IF NOT EXISTS clear_champions_insert AFTER INSERT ON docs
+         WHEN EXISTS(SELECT 1 FROM packed_champions)
+         BEGIN DELETE FROM packed_champions; END;
+         DELETE FROM packed_champions;
+         UPDATE sift_mutation SET visible=random() WHERE id=1;")?;
+    let mut entries=0;
+    let mut payload=0;
+    let gen:i64=tx.query_row("SELECT visible FROM sift_mutation WHERE id=1",[],|row|row.get(0))?;
+    {
+        let mut insert=tx.prepare("INSERT INTO packed_champions VALUES(?1,?2,?3,?4)")?;
+        for (term,_) in &words {
+            let atom=Atom{terms:vec![term.clone()],field:None,prefix:false};
+            let hits=packed::search(&reader,&[atom],&Expr::Atom(0),"",&[],keep)?;
+            let list=hits.iter().map(|&(id,v)|((id-1) as u32,v)).collect::<Vec<_>>();
+            let blob=tensor_score::encode(universe,&list,keep)?;
+            entries+=list.len();
+            payload+=blob.len();
+            insert.execute(params![term,universe as i64,gen,blob])?;
+        }
+    }
+    let used:u64=tx.query_row(
+        "SELECT (page_count-freelist_count)*page_size FROM pragma_page_count(),
+            pragma_freelist_count(),pragma_page_size()",[],|r|r.get(0))?;
+    ensure!(used<=budget*9/10,"champions exceed the storage reserve");
+    tx.commit()?;
+    Ok(json!({"documents":n,"terms":words.len(),"postings":entries,"payload_bytes":payload,
+        "database_used_bytes":used,"keep":keep,"activate":"SIFT_CHAMPIONS=1"}))
+}
+
+type Hits=Vec<(i64,f64)>;
+
+/// Restrict the supplement to positive unqualified single terms and flat
+/// disjunctions. No substitutions in a structured, filtered or evidence query.
+pub(crate) fn lookup(db:&Connection,atoms:&[Atom],expr:&Expr)->Result<Option<Hits>> {
+    if std::env::var("SIFT_CHAMPIONS").as_deref()!=Ok("1") {return Ok(None)}
+    let allowed=match expr {
+        Expr::Atom(0)=>atoms.len()==1,
+        Expr::Or(nodes)=>nodes.len()==atoms.len() && nodes.iter().enumerate()
+                            .all(|(i,node)|matches!(node,Expr::Atom(t) if *t==i)),
+        _=>false,
+    };
+    if !allowed || atoms.is_empty() || atoms.len()>16 ||
+       atoms.iter().any(|a|a.field.is_some() || a.prefix || a.terms.len()!=1) {
+        return Ok(None)
+    }
+    if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_champions'")?.exists([])? {
+        return Ok(None)
+    }
+    let mut stmt=db.prepare_cached(
+        "SELECT c.universe,c.payload FROM packed_champions c JOIN sift_mutation m
+            ON m.id=1 AND m.visible=c.generation WHERE c.term=?")?;
+    let mut result=BTreeMap::<i64,f64>::new();
+    let mut seen=BTreeSet::new();
+    for a in atoms {
+        if !seen.insert(a.terms[0].as_str()) {continue}
+        let entry:Option<(u32,Vec<u8>)>=stmt.query_row([&a.terms[0]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let Some((universe,data))=entry else {return Ok(None)};
+        let rows=tensor_score::search(universe as usize,&[&data],256,true)?;
+        for (id,value) in rows.hits {
+            *result.entry(i64::from(id)+1).or_default()+=value;
+        }
+    }
+    Ok((!result.is_empty()).then(||result.into_iter().collect()))
+}
+
+/// The known single-term contributions are exact. Scale unprotected candidates
+/// to the bottom of the protected band, preserving their relative scores.
+/// Multi-term totals are lower bounds on contributions and remain approximate.
+pub(crate) fn merge(mut hits:Hits,protected:Hits,limit:usize)->Hits {
+    let ids:BTreeSet<_>=protected.iter().map(|p|p.0).collect();
+    hits.retain(|p|!ids.contains(&p.0));
+    let cut=protected.iter().map(|p|p.1).fold(f64::INFINITY,f64::min);
+    let peak=hits.iter().map(|p|p.1).fold(0.0,f64::max);
+    if peak>cut {
+        for p in &mut hits {p.1*=cut/peak;}
+    }
+    hits.extend(protected);
+    hits.sort_unstable_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    hits.truncate(limit);
+    hits
+}

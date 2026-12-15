@@ -58,7 +58,7 @@ def test(root,exe):
     for bits in (0,4,255):
         name='tensor'+str(bits)
         lucene=bits==255
-        opts=['--lucene-idf','--hot-entries','17'] if lucene else []
+        opts=['--lucene-idf','--hot-entries','17'] if lucene else ['--pair-bytes','2048']
         r=call(name,'tensor','build',source,'--steps','1000','--bits',str(bits),'--keep','3',*opts)
         assert r['verified_bodies']==len(texts)
         assert r['bytes']==(root/name/'tensor.sft').stat().st_size
@@ -95,6 +95,19 @@ def test(root,exe):
     call('full','tensor','build',source,fail=True)
     call('compact','--impact','import',source,extra={'SIFT_IMPACT_EXACT':'1'}|extra)
     call('compact','pack',extra=extra)
+    assert call('compact','check')['integrity']=='ok'
+    before=call('compact','search','alpha','--lexical','--evidence-only')
+    result=call('compact','champions',root/'full','--terms','100','--keep','16')
+    assert result['postings']>0
+    use={'SIFT_CHAMPIONS':'1'}
+    after=call('compact','search','alpha','--lexical','--evidence-only',extra=use)
+    assert [r['url'] for r in before['results']]==[r['url'] for r in after['results']]
+    page=call('compact','search','alpha','--lexical',extra=use)
+    assert len(page['results'])==10
+    removed=page['results'][0]['url']
+    call('compact','remove',removed)
+    assert removed not in [r['url'] for r in call('compact','search','alpha','--lexical',extra=use)['results']]
+    call('compact','champions',root/'full',fail=True)
     assert call('compact','check')['integrity']=='ok'
     print('Independent rankings, phrase order, Unicode, snapshot corruption, CLI and full store passed.')
 

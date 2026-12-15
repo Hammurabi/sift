@@ -520,8 +520,21 @@ fn candidates(
         let expr = plan.expression.as_ref().context("missing lexical plan")?;
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
-        let hits = packed::search_bounded(db, &plan.atoms()?, expr, &plan.filters, &plan.args,
-            window, if vector.is_none() && !plan.recent { end.min(window) } else { 0 })?;
+        let atoms = plan.atoms()?;
+        let supplementary = if plan.filters.is_empty() && !plan.recent
+            && !plan.has_exclusions && plan.literals.iter().all(|l| !l.quoted)
+            && vector.is_none() && end != usize::MAX {
+            crate::champions::lookup(db, &atoms, expr)?
+        } else { None };
+        let bound = if vector.is_none() && !plan.recent && supplementary.is_none() {
+            end.min(window)
+        } else { 0 };
+        let hits = packed::search_bounded(db, &atoms, expr, &plan.filters, &plan.args,
+            window, bound)?;
+        let hits = match supplementary {
+            Some(extra) => crate::champions::merge(hits,extra,window),
+            None => hits,
+        };
         let mut meta = db.prepare_cached(&format!(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;

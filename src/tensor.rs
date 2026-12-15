@@ -6,6 +6,7 @@ use crate::{columns, geometry, store::{self, Document, Store}, tensor_order as b
             tensor_score as score};
 use anyhow::{ensure, Context, Result};
 use clap::Subcommand;
+use crate::tensor_pairs::Pairs;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -36,6 +37,9 @@ pub enum Command {
         /// Additional global cap on the number of hot entries. Zero disables it.
         #[arg(long,default_value_t=0)]
         hot_entries: usize,
+        /// Budget in bytes for optional conservative ordered-pair masks.
+        #[arg(long,default_value_t=0)]
+        pair_bytes: usize,
         /// Number of placement proposals. Zero preserves source order.
         #[arg(long,default_value_t=0)]
         steps: usize,
@@ -63,6 +67,9 @@ pub enum Command {
     /// Compare approximate vs exact lists for UTF-8 queries, one per line.
     Audit {
         queries: PathBuf,
+        /// Include ranked ordinals for independent relevance evaluation.
+        #[arg(long)]
+        include_ids: bool,
         #[arg(long)]
         score_bits: Option<u8>,
     },
@@ -234,12 +241,13 @@ fn grouped(rows:&[Vec<u8>], order:&[usize])->Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn build(dir:&Path, source:&Path,bits:u8, keep:usize,budget:usize,steps:usize,lucene:bool)->Result<Value> {
+fn build(dir:&Path, source:&Path,bits:u8, keep:usize,budget:usize,pair_bytes:usize,steps:usize,lucene:bool)->Result<Value> {
     ensure!(bits<=6 || bits==255,"bits must be 0..6 or 255");
     ensure!((1..=5000).contains(&keep) && budget<=MAX_WORDS && steps<=32_768,
             "keep must be 1..5000, hot entries <=20M, steps <=32768");
     ensure!(!dir.join("sift.sqlite3").exists() && !dir.join(NAME).exists(),
             "choose a separate new tensor directory");
+    ensure!(pair_bytes<=2_621_440,"pair filter budget exceeds 2.5 MiB");
     let input=Input::read(source)?;
     let n=input.rows.len();
     let mut dict=HashMap::<String,u32>::new();
@@ -266,7 +274,7 @@ fn build(dir:&Path, source:&Path,bits:u8, keep:usize,budget:usize,steps:usize,lu
         for t in ids.iter_mut() { *t=remap[*t as usize]; }
         let blob=body::encode(&d.text,ids,bits)?;
         ensure!(body::decode(&blob,&vocab)?==d.text,"display roundtrip failed");
-        modes[*blob.first().context("missing mode")? as usize]+=1;
+        *modes.get_mut(*blob.first().context("missing mode")? as usize).context("invalid mode")?+=1;
         let mut row=Vec::new();
         frame(&mut row,d.url.as_bytes());
         frame(&mut row,d.title.as_bytes());
@@ -291,6 +299,18 @@ fn build(dir:&Path, source:&Path,bits:u8, keep:usize,budget:usize,steps:usize,lu
         if alt.len()<selected.len() {selected=alt;}
     }
     bytes.extend_from_slice(&selected);
+    if pair_bytes>0 {
+        let mut pairs=Pairs::new();
+        for (d,row) in rows.iter().enumerate() {pairs.observe(d as u32,row);}
+        pairs.finish(pair_bytes);
+        let filter=pairs.save();
+        if !filter.is_empty() {
+            bytes.extend_from_slice(b"PAIR");
+            frame(&mut bytes,&filter);
+        }
+    }
+    drop(rows);
+    drop(encoded);
     bytes.extend_from_slice(blake3::hash(&bytes).as_bytes());
     ensure!(bytes.len()<=MAX_FILE,"snapshot too large");
     let ix=Snapshot::parse(&bytes)?;
@@ -333,6 +353,7 @@ struct Snapshot {
     keep:usize,
     hot:usize,
     lucene:bool,
+    pairs:Pairs,
     generation:String,
 }
 
@@ -412,6 +433,10 @@ impl Snapshot {
             }
             docs.end()?;
         }
+        let pairs=if cursor.0.is_empty() {Pairs::new()} else {
+            ensure!(cursor.take(4)?==b"PAIR","unknown tensor extension");
+            Pairs::load(cursor.frame()?)?
+        };
         cursor.end()?;
         let rows=rows.into_iter().collect::<Option<Vec<_>>>().context("missing ordinal")?;
         let avg=total as f64/n as f64;
@@ -426,7 +451,7 @@ impl Snapshot {
         let quotas=allocate(&mut postings,keep,budget);
         let lists=postings.into_iter().zip(&quotas).map(|(list,&count)|
             score::encode(n,&list,count)).collect::<Result<Vec<_>>>()?;
-        Ok(Self{vocab,rows,lengths,dfs,keep,hot:quotas.iter().sum(),lists,lucene,
+        Ok(Self{vocab,rows,lengths,dfs,pairs,keep,hot:quotas.iter().sum(),lists,lucene,
                 generation:hash.to_hex().to_string()})
     }
     fn open(dir:&Path)->Result<Self> {
@@ -438,7 +463,7 @@ impl Snapshot {
     }
     fn stats(&self)->Value {
         json!({"documents":self.rows.len(),"terms":self.vocab.len(),"tokens":self.lengths.iter().sum::<usize>(),
-               "postings":self.dfs.iter().sum::<usize>(),"hot_postings":self.hot,"keep":self.keep,
+               "pair_bytes":self.pairs.bytes(),"postings":self.dfs.iter().sum::<usize>(),"hot_postings":self.hot,"keep":self.keep,
                "lucene_idf":self.lucene,"resident_score_bytes":self.lists.iter().map(Vec::len).sum::<usize>(),
                "generation":self.generation})
     }
@@ -476,15 +501,17 @@ impl Snapshot {
         let ids=self.terms(q,phrase)?;
         let outcome=self.rank(&ids,if phrase {self.rows.len()} else {k},!hot,bits)?;
         let mut results=Vec::new();
+        let mut rejected=0;
         for (d,s) in outcome.hits {
             let i=d as usize;
+            if phrase && !self.pairs.possible(d,&ids) {rejected+=1; continue}
             if phrase && !body::phrase(&self.rows[i].blob,&ids)? {continue}
             let mut row=self.row(i,text)?;
             row["score"]=json!(s);
             results.push(row);
             if results.len()==k {break}
         }
-        Ok(json!({"results":results,"exact":!hot,
+        Ok(json!({"results":results,"pair_rejections":rejected,"exact":!hot,
                   "hot_membership_certified":if phrase {None} else {Some(outcome.certified)},
                   "cold_scores_decoded":outcome.restored,"generation":self.generation}))
     }
@@ -495,8 +522,13 @@ impl Snapshot {
         for (d,page) in self.rows.iter().enumerate() {
             let text=body::decode(&page.blob,&self.vocab)?;
             let mut bag=BTreeMap::<u32,u32>::new();
+            let mut last=None;
             for w in body::words(&text) {
                 let id=self.vocab.binary_search(&w).map_err(|_|anyhow::anyhow!("unknown decoded term"))?;
+                if let Some(previous)=last {
+                    ensure!(self.pairs.possible(d as u32,&[previous,id as u32]),"false pair rejection");
+                }
+                last=Some(id as u32);
                 *bag.entry(id as u32).or_default()+=1;
             }
             ensure!(body::counts(&page.blob)?==bag.iter().map(|(&t,&c)|(t,c)).collect::<Vec<_>>(),
@@ -513,7 +545,7 @@ impl Snapshot {
         Ok(json!({"integrity":"ok","snapshot":self.stats()}))
     }
 
-    fn audit(&self,path:&Path,bits:Option<u8>)->Result<Value> {
+    fn audit(&self,path:&Path,bits:Option<u8>,include:bool)->Result<Value> {
         let file=File::open(path)?;
         ensure!(file.metadata()?.len()<=8<<20,"query file too large");
         let depths=[10,25,50,100,500,1000];
@@ -525,6 +557,7 @@ impl Snapshot {
         let mut count=0;
         let mut total_terms=0;
         let mut sample=Vec::new();
+        let mut ranked=Vec::new();
         for line in BufReader::new(file).lines() {
             let q=line?;
             if q.trim().is_empty(){continue}
@@ -545,25 +578,29 @@ impl Snapshot {
                 sample.push(json!({"row":count,"reference":ten.len(),"shared":matches,
                     "certified":first.certified,"cold_scores_decoded":reference.restored}));
             }
+            if include {
+                ensure!(count<50_000,"too many queries for --include-ids");
+                ranked.push((ten,first.hits.iter().map(|p|p.0).collect::<Vec<_>>()));
+            }
             count+=1;
         }
         ensure!(count>0,"empty query file");
         Ok(json!({"queries":count,"reference_hits":refs,"depths":depths,"hot_shared":common,
             "ordered_top10_equal":exact_orders,"certified_sets":certified,"score_bits":bits,
             "exact_cold_scores_decoded":cold,"full_query_postings":total_terms,
-            "snapshot":self.stats(),"first_100":sample}))
+            "snapshot":self.stats(),"first_100":sample,"ranked_ids":ranked}))
     }
 }
 
 pub fn run(dir:&Path,command:&Command)->Result<Value> {
     match command {
-        Command::Build{source,bits,keep,hot_entries,steps,lucene_idf}=>
-            build(dir,source,*bits,*keep,*hot_entries,*steps,*lucene_idf),
+        Command::Build{source,bits,keep,hot_entries,pair_bytes,steps,lucene_idf}=>
+            build(dir,source,*bits,*keep,*hot_entries,*pair_bytes,*steps,*lucene_idf),
         Command::Read{id}=>Snapshot::open(dir)?.row(*id,true),
         Command::Check=>Snapshot::open(dir)?.check(),
         Command::Search{query,limit,phrase,hot_only,score_bits,text}=>
             Snapshot::open(dir)?.search(query,*limit,*phrase,*hot_only,*score_bits,*text),
-        Command::Audit{queries,score_bits}=>Snapshot::open(dir)?.audit(queries,*score_bits),
+        Command::Audit{queries,score_bits,include_ids}=>Snapshot::open(dir)?.audit(queries,*score_bits,*include_ids),
     }
 }
 

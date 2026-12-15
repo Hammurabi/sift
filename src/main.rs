@@ -77,6 +77,14 @@ enum Action {
         #[command(subcommand)]
         command: sift::tensor::Command,
     },
+    /// Distill leading postings from a matching, fully indexed reference directory.
+    Champions {
+        source: PathBuf,
+        #[arg(long, default_value_t=2048)]
+        terms: usize,
+        #[arg(long, default_value_t=32)]
+        keep: usize,
+    },
     /// Create a store or set its persistent budget.
     Init {
         /// Store repetitive URL prefixes once. For new stores only.
@@ -293,7 +301,7 @@ fn run() -> Result<Value> {
     }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
-    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::MapSegments | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
+    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::Champions { .. } | Action::MapSegments | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
         Some(runtime::acquire(&dir)?)
     } else {
         None
@@ -367,6 +375,8 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
+        Action::Champions { source, terms, keep } =>
+            sift::champions::build(&mut store, &source, terms, keep),
         Action::Pack => store.pack(),
         Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {

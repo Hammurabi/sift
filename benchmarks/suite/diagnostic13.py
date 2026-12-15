@@ -7,6 +7,7 @@ then merge into a single segment. This is a storage test, not a timing test.
 """
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 JAVA = ["java", "-Xmx384m", "-XX:ActiveProcessorCount=1", "-cp",
-        str(ROOT / "target/suite/lucene/*"), "SuiteLucene"]
+        os.pathsep.join(str(ROOT / p) for p in ("target/suite/lucene","target/suite/lucene/*")), "SuiteLucene"]
 EXTENSIONS = {
     "fields": {"fdt", "fdm", "fdx"},
     "terms": {"tim", "tip", "tmd"},

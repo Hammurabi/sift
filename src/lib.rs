@@ -32,3 +32,5 @@ mod geometry;
 mod tensor_order;
 mod tensor_score;
 pub mod tensor;
+pub mod champions;
+mod tensor_pairs;

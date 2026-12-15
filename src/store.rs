@@ -277,6 +277,7 @@ impl Store {
     }
 
     fn open_mode(dir: &Path, budget: Option<u64>, compact: bool) -> Result<Self> {
+        ensure!(!dir.join("tensor.sft").exists(), "use a separate directory for mutable stores");
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
         if let Some(n) = budget {
             ensure!(
