@@ -165,7 +165,7 @@ def decode(code, centers, rotated, trial=False):
     return j, mode, entries, inv, distance
 
 
-def encode_options(v, centers, rotated, fixed_width=None):
+def encode_options(v, centers, rotated, fixed_width=None, ranking=False):
     """One optimum among tested representations at every byte width."""
     j = nearest(v, centers)
     base = inner(v, centers[j])
@@ -179,6 +179,7 @@ def encode_options(v, centers, rotated, fixed_width=None):
             continue
         # A zero step always represents the prototype itself.
         best = base, CODE.pack(j, slot, 0, 0) + bytes(width-CODE.size)
+        best_loss = 1-base + (len(v)*(1-base)**2 if ranking else 0)
         if choices and choices[-1][0] >= 1-1e-12:
             break
         for mode in range(5):
@@ -203,17 +204,33 @@ def encode_options(v, centers, rotated, fixed_width=None):
                          for i, (a, d) in enumerate(zip(axes, digits)))
             payload = packed.to_bytes(width-CODE.size, "little")
             tag = (mode << 3) | slot
-            code = CODE.pack(j, tag, step, 0) + payload
-            # Only compare reconstructions derived from the serialized values.
-            parts = decode(code, centers, rotated, trial=True)
-            if parts is None:
-                continue
-            _, _, entries, inv, distance = parts
-            x = v if mode == 4 else rv
-            quality = (base + math.fsum(x[i]*r for i, r in entries))*inv
-            if quality > best[0]:
-                best = min(1.0, quality), CODE.pack(j, tag, step, min(254, math.ceil(127*distance))) + payload
-        if not choices or best[0] > choices[-1][0] + 1e-12:
+            steps = [step]
+            if ranking and 0 < base < 1:
+                # Match the angle to the prototype by scaling the tangent
+                # component. Solving sin(theta)*(1+t*p)=cos(theta)*t*r
+                # requires a positive denominator and a representable step.
+                c = centers[j] if mode == 4 else rotated[j]
+                p = math.fsum(c[a]*d for a, d in zip(axes, digits))
+                r = math.sqrt(max(0., inner(digits, digits)-p*p))
+                sine = math.sqrt(1-base*base)
+                denom = base*r - sine*p
+                if denom > 0 and 1e-8 < sine/denom <= 4:
+                    steps.append(sine/denom)
+            for scale in steps:
+                code = CODE.pack(j, tag, scale, 0) + payload
+                # Only compare reconstructions derived from the serialized values.
+                parts = decode(code, centers, rotated, trial=True)
+                if parts is None:
+                    continue
+                _, _, entries, inv, distance = parts
+                x = v if mode == 4 else rv
+                quality = min(1., (base + math.fsum(x[i]*r for i, r in entries))*inv)
+                radial_error = 1-distance*distance/2-base
+                loss = 1-quality + (len(v)*radial_error**2 if ranking else 0)
+                if loss < best_loss:
+                    best_loss = loss
+                    best = quality, CODE.pack(j, tag, scale, min(254, math.ceil(127*distance))) + payload
+        if ranking or not choices or best[0] > choices[-1][0] + 1e-12:
             choices.append(best)
     return choices
 
@@ -256,7 +273,56 @@ def allocate(options, capacity, weights):
     return assignment
 
 
-def build(rows, k=8, budget=None, fixed_width=None, relative=False):
+def rank_allocate(meta, vecs, options, centers, rotated, capacity):
+    """Approximate leave-one-document-out ranking loss at each byte width.
+
+    One deterministic sample of at most 64 document vectors supplies
+    probes. Thresholds use the nearest distinct documents, excluding all
+    sibling vectors. The second pass computes each width's directional
+    score error relative to the margin. No query or label data enters fit.
+    """
+    owner = [i for i, (_, n, _) in enumerate(meta) for _ in range(n)]
+    probes = []
+    rng = random.Random(731)
+    if len(meta) > 2:
+        for i in sorted(rng.sample(range(len(vecs)), min(64, len(vecs)))):
+            q = vecs[i]
+            scores = [-1.] * len(meta)
+            for doc, v in zip(owner, vecs):
+                scores[doc] = max(scores[doc], inner(v, q))
+            scores.pop(owner[i])
+            k = min(10, len(scores)-1)
+            leaders = heapq.nlargest(k+1, scores)
+            cutoff = (leaders[k-1]+leaders[k])/2
+            # A local half-gap regularizes ties and near-zero margins.
+            gap = max(1e-6, (leaders[k-1]-leaders[k])/2)
+            probes.append((owner[i], q, rotate(q), cutoff, gap,
+                           [inner(q, c) for c in centers]))
+    curves = []
+    for doc, v, row in zip(owner, vecs, options):
+        margins = []
+        for source, q, rq, cutoff, gap, bases in probes:
+            if source != doc:
+                score = inner(v, q)
+                margins.append((q, rq, score, gap+abs(score-cutoff), bases))
+        curve = []
+        for cosine, code in row:
+            j, mode, entries, inv, _ = decode(code, centers, rotated)
+            # Own-vector angular distortion is a guard for directions
+            # absent from the sample. Cap each probe's penalty at one.
+            risk = 1-cosine
+            for q, rq, score, margin, bases in margins:
+                x = q if mode == 4 else rq
+                estimate = (bases[j]+math.fsum(x[a]*r for a,r in entries))*inv
+                risk += min(1., abs(score-estimate)/margin)**2
+            if not curve or -risk > curve[-1][0]+1e-12:
+                curve.append((-risk, code))
+        curves.append(curve)
+    fitted = allocate(curves, capacity, [1.]*len(curves))
+    return [next(item for item in row if item[1] == chosen[1]) for row, chosen in zip(options, fitted)]
+
+
+def build(rows, k=8, budget=None, fixed_width=None, relative=False, ranking=False):
     meta, vecs = documents(rows)
     dim = len(vecs[0])
     require(1 <= k <= 256, "prototypes must be 1..256")
@@ -276,13 +342,17 @@ def build(rows, k=8, budget=None, fixed_width=None, relative=False):
             f"budget must be at least {fixed+8*len(vecs)} bytes and at most {MAX_INDEX}")
     if fixed_width:
         require(fixed_width in WIDTHS and fixed+fixed_width*len(vecs)<=budget, "bad fixed width or budget")
-    options = [encode_options(v, centers, rotated, fixed_width) for v in vecs]
+    require(sum((fixed_width is not None, relative, ranking)) <= 1, "conflicting allocation options")
+    options = [encode_options(v, centers, rotated, fixed_width, ranking) for v in vecs]
     # Relative error gives a small deviation in a tight cluster a chance
     # to compete with a large but already distinctive outlier. Bound the
     # weighting for exact or near-duplicate vectors.
     weights = [1/max(1e-6, 1-inner(v, centers[row[0][1][0]])) if relative else 1.0
                for v, row in zip(vecs, options)]
-    assignment = [row[0] for row in options] if fixed_width else allocate(options, budget-fixed, weights)
+    if ranking:
+        assignment = rank_allocate(meta, vecs, options, centers, rotated, budget-fixed)
+    else:
+        assignment = [row[0] for row in options] if fixed_width else allocate(options, budget-fixed, weights)
     blob = head + b"".join(code for _, code in assignment)
     result = blob + hashlib.sha256(blob).digest()
     require(len(result) <= budget, "allocation overflow")
@@ -444,8 +514,9 @@ def self_test():
     result = {}
     with tempfile.TemporaryDirectory() as root:
         path = Path(root) / "mini.s15"
-        for label, width in (("fixed",32), ("adaptive",None), ("relative",None)):
-            blob, report = build(rows, k=6, fixed_width=width, relative=(label == "relative"))
+        for label, width in (("fixed",32), ("adaptive",None), ("relative",None), ("ranking",None)):
+            blob, report = build(rows, k=6, fixed_width=width, relative=(label == "relative"),
+                                 ranking=(label == "ranking"))
             path.write_bytes(blob)
             index = open_index(path)
             report.update(evaluate(index, rows, queries, 10))
@@ -494,9 +565,44 @@ def self_test():
     return result
 
 
+def holdout_test():
+    """A second synthetic corpus. Query vectors never come from stored rows."""
+    seed = 912705
+    rng = random.Random(seed)
+
+    def noise():
+        return unit([rng.uniform(-1, 1) for _ in range(96)])
+
+    topics = [noise() for _ in range(8)]
+
+    def sample():
+        a, b = rng.sample(topics, 2)
+        mixing = rng.uniform(0., 0.5)
+        strength = rng.uniform(0.1, 0.8)
+        return unit([(1-mixing)*x + mixing*y + strength*z
+                     for x,y,z in zip(a, b, noise())])
+
+    rows = [dict(id=i, vectors=[sample() for _ in range(1+(i%4 == 0))]) for i in range(144)]
+    experiments = {}
+    for name in ("fixed", "adaptive", "relative", "ranking"):
+        blob, report = build(rows, k=8, fixed_width=32 if name == "fixed" else None,
+                             relative=name == "relative", ranking=name == "ranking")
+        experiments[name] = Index(blob), report
+    # Draw once, only after every allocation has been serialized and reloaded.
+    queries = [dict(vectors=[sample() for _ in range(1+(i%4 == 0))]) for i in range(40)]
+    output = {"seed": seed}
+    for name, (index, report) in experiments.items():
+        report.update(evaluate(index, rows, queries, 10))
+        output[name] = report
+        require(report["budget_bytes"] == output["fixed"]["budget_bytes"], "unequal budgets")
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", action="store_true")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--self-test", action="store_true")
+    tests.add_argument("--holdout-test", action="store_true", help="independent synthetic mixture benchmark")
     sub = parser.add_subparsers(dest="action")
     create = sub.add_parser("build")
     create.add_argument("documents", type=Path)
@@ -506,6 +612,7 @@ def main():
     policy = create.add_mutually_exclusive_group()
     policy.add_argument("--fixed-width", type=int, choices=WIDTHS)
     policy.add_argument("--relative", action="store_true", help="weight by inverse prototype distortion")
+    policy.add_argument("--ranking", action="store_true", help="preserve angular and local ranking margins")
     query = sub.add_parser("search")
     query.add_argument("index", type=Path)
     query.add_argument("query", help="one JSON object")
@@ -522,9 +629,11 @@ def main():
     args = parser.parse_args()
     if args.self_test:
         return self_test()
+    if args.holdout_test:
+        return holdout_test()
     if args.action == "build":
         blob, report = build(read_rows(args.documents), args.prototypes,
-                             args.budget_bytes, args.fixed_width, args.relative)
+                             args.budget_bytes, args.fixed_width, args.relative, args.ranking)
         Index(blob)
         with args.index.open("xb") as file:
             file.write(blob)

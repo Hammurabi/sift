@@ -126,6 +126,8 @@ def trial(root,binary):
         assert check["integrity"]=="ok" and check["snapshot"]==data["snapshot"]
         parts.append(data)
         print("PART14",start,data["bytes"],data["verified_bodies"],flush=True)
+    if sum(p["verified_bodies"] for p in parts) != EXPECTED["indexed"]:
+        raise RuntimeError("incomplete reversible control")
     total=sum(p["bytes"] for p in parts)
     tensor=dict(parts=parts,bytes=total,bytes_per_document=total/EXPECTED["indexed"],
                 verified_bodies=sum(p["verified_bodies"] for p in parts),

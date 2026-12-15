@@ -548,6 +548,11 @@ def self_test(binary):
             result = search(root, binary, "zephyr", True)
             assert result["results"][0]["url"] == a and not result["partial"]
             test_federation(root, binary, a)
+            compiled = root / "compact-ci"
+            summary = update(compiled, rows, binary, 16, compact=True)
+            assert summary["indexed"] == 2
+            live = search(compiled, binary, "zephyr", True)
+            assert live["results"][0]["url"] == a and not live["partial"]
 
         def edit(*changes):
             return update(root, changes, binary, compiler=compile_leaf if binary else fixture)

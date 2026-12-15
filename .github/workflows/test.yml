@@ -36,6 +36,11 @@ jobs:
         run: cargo test --locked --release --lib blocks15 -- --nocapture
       - name: Exercise adaptive vector codes
         run: python -I tools/semantic15.py --self-test
+      - name: Check ranking allocation on independent vectors
+        if: runner.os == 'Linux'
+        run: python -I tools/semantic15.py --holdout-test
+      - name: Verify measured profile selection and family separation
+        run: python -I tools/tune15.py --self-test --binary ${{ matrix.binary }}
       - name: Exercise incremental local shards and routing
         run: python -I tools/shards15.py --self-test --binary ${{ matrix.binary }}
       - name: Verify confidence fitting
