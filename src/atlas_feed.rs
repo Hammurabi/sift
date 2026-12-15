@@ -215,7 +215,9 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
         )?.exists([if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
-        ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
+        ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?
+                && !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?
+                && !db.prepare("SELECT 1 FROM packed_dead LIMIT 1")?.exists([])?,
                 "--balanced requires an empty store or an existing Atlas feed. Reimport the original documents into a new directory");
         db.execute_batch(SCHEMA)?;
         db.execute_batch(UNIFIED)?;

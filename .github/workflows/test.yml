@@ -36,6 +36,8 @@ jobs:
         run: python -I tests/atlas16.py ${{ matrix.binary }}
       - name: Verify live capture and incremental Atlas refresh
         run: python -I tests/live17.py ${{ matrix.binary }}
+      - name: Verify searchable documents and backup integrity
+        run: python -I tests/balanced18.py ${{ matrix.binary }}
       - name: Verify delta publication, masking and compaction
         run: python -I tests/deltas17.py ${{ matrix.binary }}
       - name: Verify compressed retrieval against exhaustive scoring

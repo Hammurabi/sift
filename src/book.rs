@@ -9,6 +9,7 @@ use rusqlite::{params,Connection,OptionalExtension};
 use std::cell::{OnceCell,RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::mem::size_of;
 
 pub(crate) const TAG:u8=0xed;
 const WIDTH:usize=64;
@@ -246,22 +247,69 @@ pub(crate) fn forget(db:&Connection,url:&str)->Result<()> {
     Ok(())
 }
 
-// The last decoded grammar is reusable only on exact frame equality, even
-// across databases, rollbacks or the removal of one member of a book.
+// Compare the entire frame on cache hits, even across databases, rollbacks,
+// and edits to one member. Charge the decoded grammar, including an allowance
+// for tokenizing each literal. Oversized books remain transient.
+struct Entry { frame:Box<[u8]>, book:Rc<Book>, cost:usize }
 thread_local! {
-    static LAST:RefCell<Option<(Vec<u8>,Rc<Book>)>> = const {RefCell::new(None)};
+    static HOT:RefCell<std::collections::VecDeque<Entry>> = const {RefCell::new(std::collections::VecDeque::new())};
 }
-fn cached(data:Vec<u8>)->Result<Rc<Book>> {
-    LAST.with(|slot| {
-        if let Some((frame,book))=slot.borrow().as_ref() {
-            if frame==&data {return Ok(book.clone());}
+
+fn cached(db:&Connection,tag:&[u8])->Result<Rc<Book>> {
+    let mut stmt=db.prepare_cached("SELECT data FROM atlas_books WHERE id=?")?;
+    let mut rows=stmt.query([key(tag)?])?;
+    let data=rows.next()?.context("missing document book")?.get_ref(0)?.as_blob()?;
+    HOT.with(|slot| {
+        let mut hot=slot.borrow_mut();
+        if let Some(i)=hot.iter().position(|e|e.frame.as_ref()==data) {
+            let item=hot.remove(i).unwrap();
+            let hit=item.book.clone();
+            hot.push_front(item);
+            return Ok(hit);
         }
-        let book=Rc::new(decode(&data)?);
-        if data.len()<=TARGET && crate::memory::display_cache()>0 {
-            slot.replace(Some((data,book.clone())));
+        let book=Rc::new(decode(data)?);
+        let budget=crate::memory::display_cache();
+        if budget>0 && data.len()<=TARGET {
+            let mut cost=data.len()+256+book.dict.capacity()*size_of::<Symbol>()
+                +book.rows.capacity()*size_of::<Record>();
+            for r in &book.rows {
+                for f in &r.fields {cost+=f.capacity()*4+32;}
+            }
+            for sym in &book.dict {
+                // ASCII word starts plus non-ASCII bytes bound token count.
+                let mut ascii=false;
+                let mut count=0;
+                for b in sym.raw.bytes() {
+                    let word=b.is_ascii_alphanumeric();
+                    count+=usize::from(!b.is_ascii() || (word && !ascii));
+                    ascii=word;
+                }
+                cost+=160+sym.raw.capacity()*4+count*96;
+                if cost>budget {break;}
+            }
+            if cost<=budget {
+                let mut bytes=hot.iter().map(|e|e.cost).sum::<usize>()+cost;
+                while bytes>budget || hot.len()>=64 {bytes-=hot.pop_back().unwrap().cost;}
+                hot.push_front(Entry{frame:data.into(),book:book.clone(),cost});
+            }
         }
         Ok(book)
     })
+}
+
+pub(crate) fn display(db:&Connection,id:i64,tag:&[u8])->Result<(String,String)> {
+    cached(db,tag)?.fields(id)
+}
+
+pub(crate) fn normalized(db:&Connection,id:i64,tag:&[u8],url:&str)->Result<[String;3]> {
+    let book=cached(db,tag)?;
+    let r=book.record(id)?;
+    let mut fields=["\0".to_owned(),"\0".to_owned(),"\0".to_owned()];
+    for (out,codes) in fields.iter_mut().zip(r.fields.iter().rev()) {
+        for word in book.words(codes)? {out.push_str(word);out.push('\0');}
+    }
+    for word in tokenize::stream_words(url)? {fields[2].push_str(&word);fields[2].push('\0');}
+    Ok(fields)
 }
 
 pub(crate) fn score(words:&[&str],field:u32,atoms:&[Atom],counts:&mut [u32]) {
@@ -278,7 +326,7 @@ pub(crate) fn score(words:&[&str],field:u32,atoms:&[Atom],counts:&mut [u32]) {
 // a document or storing a parallel list of positions. Flatten only references
 // to normalized dictionary entries, never the source text.
 pub(crate) fn frequencies(db:&Connection,id:i64,tag:&[u8],url:&str,atoms:&[Atom])->Result<(u32,Vec<u32>)> {
-    let book=cached(read(db,key(tag)?)?)?;
+    let book=cached(db,tag)?;
     let r=book.record(id)?;
     let mut counts=vec![0;atoms.len()];
     let mut len=0;

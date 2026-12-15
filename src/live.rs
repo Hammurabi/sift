@@ -792,7 +792,9 @@ impl Reader {
     }
 
     pub(crate) fn lookup(&self,db:&Connection,q:&Search)->Result<Option<Value>> {
-        let Ok(current)=self.view.try_read().map(|view|view.clone()) else {return Ok(None);};
+        // The writer only swaps an Arc here. A failed try_read would turn
+        // a nanosecond collision into a scan of all unpublished documents.
+        let current=self.view.read().unwrap().clone();
         if current.count==0 {return Ok(None);}
         // An append can wait for the next snapshot. Withdrawals cannot.
         // Querying after ranking also covers an edit during a long search.

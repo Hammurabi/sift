@@ -137,7 +137,12 @@ def measure(binary, pages, workers, root):
             # docs.url has a UNIQUE index. Count the distinct stored keys as well.
             urls = db.execute("SELECT COUNT(*) FROM (SELECT DISTINCT url FROM docs)").fetchone()[0]
             require(rows == urls == expected, f"rows={rows}, urls={urls}, expected={expected}")
-            return dict(rows=rows, unique_urls=urls)
+            books, frames = db.execute("SELECT COUNT(*), SUM(length(data)) FROM atlas_books").fetchone()
+            for table in ("fts_docsize", "fts_idx", "packed_segments", "packed_blocks"):
+                require(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, table)
+            require(0 < books <= rows and frames > 0, "missing searchable source")
+            return dict(rows=rows, unique_urls=urls, books=books, book_payload_bytes=frames,
+                        duplicate_postings=0)
 
     def serve():
         return RUNTIME["server"]([*base, "--balanced"], "serve", "--query-cache-mib", "0")

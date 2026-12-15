@@ -431,6 +431,10 @@ impl Reader {
         -> Result<(String,String)> {
         const SLOT:usize=4096;
         let start = match packed.first() {
+            Some(&crate::book::TAG) => {
+                ensure!(title.is_empty(),"unexpected document book title");
+                return crate::book::display(db,id,packed);
+            }
             Some(&JOINT) => 5,
             Some(&DERIVED) if packed.get(3)==Some(&crate::entropy::TAG) => 7,
             Some(&crate::entropy::TAG) => 4,

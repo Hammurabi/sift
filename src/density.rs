@@ -372,7 +372,7 @@ mod tests {
         {
             let tx = s.db.transaction()?;
             let mut batch = crate::columns::Batch::default();
-            super::super::write_weighted(&tx, d, 1_000_000, 1.0, &mut batch, Some(policy), false)?;
+            super::super::write_weighted(&tx, d, 1_000_000, 1.0, &mut batch, Some(policy), false, false)?;
             batch.finish(&tx)?;
             tx.commit()?;
         }
@@ -412,7 +412,7 @@ mod tests {
                     text: format!("Research lab result {i}"), quality: 0.92,
                     ..Default::default()
                 };
-                super::super::write_weighted(&tx, d, 1_000_000, 1.0, &mut batch, Some(policy), false)?;
+                super::super::write_weighted(&tx, d, 1_000_000, 1.0, &mut batch, Some(policy), false, false)?;
             }
             batch.finish(&tx)?;
             check(&tx)?;
