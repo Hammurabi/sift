@@ -315,6 +315,23 @@ impl Run {
                     hidden[i/8]|=1<<(i%8);
                 }
             }
+            // The projected file elides title and URL lists. Restore both
+            // from complete fields in RAM, including merged, exact deltas.
+            // A disk reader still has the field-aware SQLite fallback.
+            if crate::seal19::sealed(db,(base-1)/crate::live::WIDTH)? {
+                columns.retain(|name,_| !name.starts_with(':'));
+                for (i,d) in docs.iter().enumerate() {
+                    if d.url.is_empty() || dead(&hidden,i) {continue;}
+                    for (field,text,weight) in [(1,&d.title,25u32),(2,&d.url,2)] {
+                        for word in crate::tokenize::stream_words(text)? {
+                            let list=columns.entry(format!(":{field}{word}")).or_default();
+                            if let Some((_,w))=list.last_mut().filter(|(id,_)|*id==i as u32) {
+                                *w+=weight;
+                            } else {list.push((i as u32,weight));}
+                        }
+                    }
+                }
+            }
             filter_deleted(&mut columns,&hidden);
             let avg=(tokens as f64/live.max(1) as f64).max(1.0);
             let index=Atlas { docs, columns, lens:lens.to_vec(), avg, profile:Profile::Balanced };
@@ -964,7 +981,7 @@ pub(crate) fn routing_keys(q:&Search)->Result<Option<Vec<String>>> {
         return Ok(None);
     }
     let atoms=plan.atoms()?;
-    if atoms.is_empty() || atoms.iter().any(|a|a.terms.len()!=1) {return Ok(None);}
+    if atoms.is_empty() || atoms.iter().any(|a|a.terms.len()!=1 || a.field.is_some()) {return Ok(None);}
     Ok(atoms.iter().map(|a|compile15::key(&a.terms,a.field)).collect())
 }
 
@@ -1017,7 +1034,8 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
     let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field))
         .collect::<Option<Vec<_>>>() else { return Ok(None); };
     let compact = match db { Some(db)=>crate::seal19::any(db)?, None=>false };
-    if compact && atoms.iter().any(|a|a.field.is_some()) {return Ok(None);}
+    if compact && atoms.iter().any(|a|a.field.is_some())
+        && segments.iter().any(|s|matches!(s,Slice::Cold(_))) {return Ok(None);}
     let wanted = if q.evidence_only { 0 } else { end };
     let Some((points,count,partial)) = rank_views(db,segments,docs,tokens,&plan,&atoms,&keys,wanted,store::now())?
         else { return Ok(None); };

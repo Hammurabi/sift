@@ -2,15 +2,15 @@
 //! runs onto exactly those axes. No search requests enter either pass.
 //! The census can discard candidates. Published weights and document lengths
 //! are counted on the original fields, never estimated from that census.
-use crate::{atlas_file::Columns, atlas_source, store::Document, tokenize};
+use crate::{atlas_file::Columns, atlas_source, packed, store::Document, tokenize};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
-const GLOBAL: usize = 36_864;
-const SCRIPT: usize = u16::MAX as usize - GLOBAL;
-const PHRASES: usize = 3_072;
+const GLOBAL: usize = 40_960;
+const SCRIPT: usize = 45_056;
+const PHRASES: usize = 5_632;
 const CANDIDATES: usize = 1_700_000;
 const LITERAL_BYTES: usize = 48 << 20;
 const MAX_TOKENS: usize = 16 << 20;
@@ -18,7 +18,7 @@ const WEIGHT: [u32; 3] = [5, 25, 2];
 
 // IDs are one-based. Zero is a hard boundary, including omitted words.
 // A pair is [0,b,c]. A triple is [a,b,c]. They never share an identity.
-type Gram = [u16; 3];
+type Gram = [u32; 3];
 type Rows = Vec<(u32, u32)>;
 
 #[derive(Default)]
@@ -26,13 +26,16 @@ struct Census {
     words: HashMap<Box<str>, (i64, u32)>,
     bytes: usize,
     documents: u32,
+    tokens: u64,
 }
 
 impl Census {
     fn record(&mut self, id: i64, doc: &Document) -> Result<()> {
         self.documents += 1;
         for field in [&doc.text, &doc.title, &doc.url] {
-            for word in tokenize::stream_words(field)? {
+            let stream = tokenize::stream_words(field)?;
+            self.tokens += stream.len() as u64;
+            for word in stream {
                 if word.is_empty() || word.len() > 128 { continue; }
                 if let Some((last, df)) = self.words.get_mut(word.as_str()) {
                     if *last != id {
@@ -75,7 +78,7 @@ impl Census {
             };
             (Reverse(df * priority), Reverse(df), key)
         }).collect::<Vec<_>>();
-        let mut out = Vocabulary { documents:self.documents, ..Vocabulary::default() };
+        let mut out = Vocabulary { documents:self.documents, tokens:self.tokens, ..Vocabulary::default() };
         if words.len() <= GLOBAL + SCRIPT {
             words.sort_unstable();
             for (_, Reverse(df), key) in words { out.admit(key, df); }
@@ -111,7 +114,12 @@ impl Census {
                 group.truncate(SCRIPT);
             }
             group.sort_unstable();
-            let mass: u64 = group.iter().map(|x| 1 + x.1.0.ilog2() as u64).sum();
+            // A script with many repeated words deserves more seats than
+            // an equally large pool of one-off strings.
+            let mass: u64 = group.iter().map(|x| {
+                let df = x.1.0.min(128) as u64;
+                1 + (df-1)*4
+            }).sum();
             groups.push((mass, 0u64, group.into_iter().peekable()));
         }
         for _ in 0..SCRIPT {
@@ -132,18 +140,51 @@ impl Census {
 #[derive(Default)]
 pub(crate) struct Vocabulary {
     documents: u32,
-    terms: HashMap<Box<str>, u16>,
+    terms: HashMap<Box<str>, u32>,
     support: Vec<u32>,
     phrases: HashMap<Gram, usize>,
+    tokens: u64,
+    // Compilation hints only. These are never written to disk.
+    champions: Vec<Vec<(i64, u32)>>,
+    pairs: HashMap<(i64, u32), u8>,
+    boosts: HashMap<i64, f64>,
+}
+
+// Reduce long posting lists in batches. Bound temporary storage even if
+// a single term is present in every document of a cohort.
+pub(crate) const DEPTH: usize = 128;
+fn by_score(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
+    b.1.total_cmp(&a.1).then(a.0.cmp(&b.0))
 }
 
 impl Vocabulary {
-    fn admit(&mut self, word: Box<str>, df: u32) {
-        self.support.push(df);
-        self.terms.insert(word, self.support.len() as u16);
+    pub(crate) fn mean(&self) -> Option<f64> {
+        (self.documents > 0).then(|| self.tokens as f64 / self.documents as f64)
     }
 
-    fn code(&self, word: &str) -> u16 {
+    pub(crate) fn boost(&self, id: i64) -> Option<f64> {
+        self.boosts.get(&id).copied()
+    }
+
+    pub(crate) fn axis(&self, key: &str) -> Option<(u32, f64)> {
+        let &code = self.terms.get(key)?;
+        let df = self.support[code as usize - 1];
+        Some((code, f64::from(df) * 4096.0 / f64::from(self.documents)))
+    }
+
+    pub(crate) fn witness(&self, code: u32, id: i64) -> (usize, u8) {
+        let list = &self.champions[code as usize];
+        let rank = list.binary_search_by_key(&id, |x| x.0)
+            .map_or(DEPTH, |i| list[i].1 as usize);
+        (rank, self.pairs.get(&(id, code)).copied().unwrap_or(0))
+    }
+
+    fn admit(&mut self, word: Box<str>, df: u32) {
+        self.support.push(df);
+        self.terms.insert(word, self.support.len() as u32);
+    }
+
+    fn code(&self, word: &str) -> u32 {
         self.terms.get(word).copied().unwrap_or(0)
     }
 
@@ -157,13 +198,13 @@ impl Vocabulary {
         self.terms.get(word).map_or(0, |&i| self.support[i as usize - 1])
     }
 
-    fn materialize_field(&self, code: u16) -> bool {
+    fn materialize_field(&self, code: u32) -> bool {
         // Large cohorts keep full title and URL in the primary record.
         // Query the originals on demand instead of duplicating both indexes.
         self.documents < 1024 && self.support[code as usize - 1] >= self.documents.div_ceil(400)
     }
 
-    fn walk(&self, doc: &Document, mut emit: impl FnMut(usize, u16, Gram)) -> Result<u32> {
+    fn walk(&self, doc: &Document, mut emit: impl FnMut(usize, u32, Gram)) -> Result<u32> {
         let mut length = 0;
         for (f, field) in [&doc.text, &doc.title, &doc.url].into_iter().enumerate() {
             let (mut a, mut b) = (0, 0);
@@ -191,11 +232,81 @@ impl Vocabulary {
         let mut selected = census.select();
         let mut counts = HashMap::<Gram, u32>::new();
         let mut events = Vec::new();
-        atlas_source::load_range(db, lo, hi, None, |_, doc| {
+        let mean = selected.mean().unwrap_or(1.0).max(1.0);
+        let mut signals = HashMap::new();
+        if db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ranks'")?.exists([])? {
+            let mut query = db.prepare(
+                "SELECT id,coalesce(seo,0),coalesce(pagerank,0) FROM ranks WHERE id BETWEEN ? AND ?")?;
+            let mut rows = query.query([lo, hi])?;
+            while let Some(row) = rows.next()? {
+                let seo = row.get::<_, f64>(1)?.clamp(0.0, 1.0);
+                let links = row.get::<_, f64>(2)?.clamp(0.0, 1.0);
+                signals.insert(row.get::<_, i64>(0)?, 0.03 * seo + 0.05 * links);
+            }
+        }
+        let now = crate::store::now();
+        let size = selected.support.len() + 1;
+        let mut weights = vec![0u32; size];
+        let mut touched = Vec::new();
+        let mut scores = vec![Vec::new(); size];
+        let mut idf = vec![0.0; size];
+        for (word, &code) in &selected.terms {
+            let df = selected.support[code as usize - 1];
+            if word.len() >= 3 && word.chars().all(char::is_alphabetic)
+                && df >= n.div_ceil(300) && df < n / 4 {
+                idf[code as usize] = packed::inverse_frequency(n.into(), df.into());
+            }
+        }
+        let mut bridges = Vec::new();
+        let mut pairs = Vec::with_capacity(n as usize * 66);
+        let mut ids = Vec::with_capacity(n as usize);
+        atlas_source::load_range(db, lo, hi, None, |id, doc| {
             events.clear();
-            selected.walk(&doc, |_, code, gram| {
+            let length = selected.walk(&doc, |f, code, gram| {
                 if code == 0 { events.push(gram); }
+                else {
+                    // Body is walked first. Only body witnesses are eligible,
+                    // but all three fields contribute to their lexical score.
+                    let w = &mut weights[code as usize];
+                    if f == 0 && *w == 0 { touched.push(code); }
+                    if f == 0 || *w != 0 { *w += WEIGHT[f]; }
+                }
             })?;
+            let age = now.saturating_sub(doc.timestamp).max(0) as f64;
+            let boost = 1.0 + 0.08 * doc.quality.clamp(0.0, 1.0)
+                + 0.04 / (1.0 + age / (30.0 * 86400.0))
+                + signals.get(&id).copied().unwrap_or(0.0);
+            selected.boosts.insert(id, boost);
+            let norm = 1.2 * (0.25 + 0.75 * length as f64 / mean);
+            bridges.clear();
+            for code in touched.drain(..) {
+                let i = code as usize;
+                let score = packed::saturation(std::mem::take(&mut weights[i]), norm) * boost;
+                let list = &mut scores[i];
+                list.push((id, score));
+                if list.len() == 2 * DEPTH {
+                    list.select_nth_unstable_by(DEPTH, by_score);
+                    list.truncate(DEPTH);
+                }
+                if idf[i] > 0.0 { bridges.push((code, score)); }
+            }
+            // Sparse two-axis projection. Enumerate at most 66 pairs per
+            // page among its strongest common content terms. Score each
+            // conjunction by the sum of its two IDF-weighted contributions.
+            if bridges.len() > 12 {
+                bridges.select_nth_unstable_by(12, |a, b|
+                    b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                bridges.truncate(12);
+            }
+            bridges.sort_unstable_by_key(|x| x.0);
+            let row = ids.len() as u32;
+            ids.push(id);
+            for (j, &(a, sa)) in bridges.iter().enumerate() {
+                for &(b, sb) in &bridges[..j] {
+                    let score = sa * idf[a as usize] + sb * idf[b as usize];
+                    pairs.push(([b,a], row, score));
+                }
+            }
             events.sort_unstable();
             events.dedup();
             for &gram in &events {
@@ -216,6 +327,25 @@ impl Vocabulary {
         })?;
         drop(events);
         selected.choose_phrases(counts, n);
+        selected.champions = scores.into_iter().map(|mut list| {
+            list.sort_unstable_by(by_score);
+            let mut top = list.into_iter().take(DEPTH).enumerate()
+                .map(|(i, (id, _))| (id, i as u32)).collect::<Vec<_>>();
+            top.sort_unstable_by_key(|x| x.0);
+            top
+        }).collect();
+        pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0)
+            .then_with(|| b.2.total_cmp(&a.2)).then(a.1.cmp(&b.1)));
+        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+            if group.len() < 3 { continue; }
+            for &(terms, row, _) in group.iter().take(5) {
+                let id = ids[row as usize];
+                for code in terms {
+                    let count = selected.pairs.entry((id, code)).or_default();
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
         Ok(selected)
     }
 
@@ -223,7 +353,7 @@ impl Vocabulary {
         // Multiply support by a clipped association bonus. A phrase whose
         // components occur mainly together is more useful per posting than
         // the accidental product of several ubiquitous function words.
-        let df = |i: u16| self.support[i as usize - 1] as u64;
+        let df = |i: u32| self.support[i as usize - 1] as u64;
         let mut lengths = vec![0; self.support.len()+1];
         for (word, &code) in &self.terms {
             lengths[code as usize] = word.chars().count();
@@ -240,9 +370,10 @@ impl Vocabulary {
             // more bytes than thousands of specific collocations. Estimate
             // value per encoded posting, with a square-root support prior.
             let words = key.iter().filter(|&&w| lengths[w as usize]>=3).count();
-            let gain = 2 + lift.max(1).ilog2().min(10);
+            let gain = 4 + lift.max(1).ilog2().min(8);
             let affinity = if words>=2 { 4 } else { 1 };
-            (Reverse(count.isqrt() * gain * affinity), Reverse(count), key)
+            let span = if a==0 { 2 } else { 1 };
+            (Reverse(count.isqrt() * gain * affinity * span), Reverse(count), key)
         }).collect::<Vec<_>>();
         if scores.len() > PHRASES {
             scores.select_nth_unstable(PHRASES);
@@ -268,7 +399,7 @@ pub(crate) fn build(docs: &[Document], vocab: &Vocabulary) -> Result<(Vec<u32>, 
     ensure!((1..=4096).contains(&docs.len()), "split atlas input");
     let mut terms = vec![Rows::new(); vocab.terms.len()];
     let mut grams = vec![Rows::new(); vocab.phrases.len()];
-    let mut fields = HashMap::<(usize, u16), Rows>::new();
+    let mut fields = HashMap::<(usize, u32), Rows>::new();
     let mut lengths = Vec::with_capacity(docs.len());
     let mut tokens = 0usize;
     for (i, doc) in docs.iter().enumerate() {
@@ -317,6 +448,35 @@ pub(crate) fn build(docs: &[Document], vocab: &Vocabulary) -> Result<(Vec<u32>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cohort_impact_and_joint_witnesses() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = crate::store::Store::open_compact(dir.path(), None)?;
+        crate::atlas_feed::init(&store.db, true)?;
+        for i in 1..=24 {
+            let topic = if i <= 3 { "amber garden" } else { "winter forest" };
+            let title = if i == 2 || i == 4 { "amber" } else { "guide" };
+            store.put(Document {
+                url: format!("https://example.test/items/{i}"),
+                text: format!("{topic} {}", format!("chapter {i} ").repeat(20)),
+                title: title.into(), quality: 0.75, tier: "full".into(), timestamp: 111,
+                lang: "en".into(), ..Document::default()
+            })?;
+        }
+        let v = Vocabulary::train(&store.db, 1, 24)?;
+        let a = v.code("amber");
+        let b = v.code("garden");
+        // Title signal breaks the equal body-frequency tie. An isolated
+        // title match can never establish a literal body quotation.
+        assert_eq!(v.witness(a, 2).0, 0);
+        assert_eq!(v.witness(a, 4), (DEPTH, 0));
+        for id in 1..=3 {
+            assert!(v.witness(a, id).1 > 0);
+            assert!(v.witness(b, id).1 > 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn exact_selected_weights_preserve_gaps_and_overlap() -> Result<()> {

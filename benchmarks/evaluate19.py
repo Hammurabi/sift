@@ -170,6 +170,7 @@ def build(root, engines, result, save):
         store = stores[name]
         call(binary, store, "pack")
         if flags:
+            out.setdefault("before_publication", {})[name] = storage(store, count)
             out["builds"][name] = publish(binary, store, count)
         if name == "current":
             with database(store) as db:
@@ -209,12 +210,15 @@ def update(root, name, engine, count):
         ready(get, count)
         stats["idle"] = publish(binary, store, count)
         require(stats["idle"]["report"]["compiled_documents"] == 0, "idle recompilation")
+        stats["serving"] = storage(store, count)
         changed = call(binary, store, *flags, "import", patch, "--tier", "auto")
         require(changed["updated"] == 1, "failed recrawl")
+        stats["pending_edit"] = storage(store, count)
         stats["edit"] = publish(binary, store, count)
         ready(get, count)
         require(stats["edit"]["report"]["compiled_documents"] == 1, "unrelated recompilation")
         require([h["url"] for h in search(get, marker)["results"]] == [url], "missing replacement")
+        stats["serving_edit"] = storage(store, count)
     stats["after_edit"] = storage(store, count)
     with serve(binary, store, flags) as get:
         ready(get, count)
@@ -224,6 +228,7 @@ def update(root, name, engine, count):
         stats["remove"] = publish(binary, store, count-1)
         ready(get, count-1)
         require(not search(get, marker)["results"], "withdrawn URL returned after publication")
+        stats["serving_removal"] = storage(store, count-1)
     require(call(binary, store, "check")["integrity"] == "ok", "failed post-edit integrity")
     stats["after_removal"] = storage(store, count-1)
     return stats
@@ -245,7 +250,10 @@ def finish(root, engines, result, save):
     audit = out["audit"]
     observed = [out[k]["current"] for k in ("sizes", "sizes_after_search")]
     observed.extend(out["updates"]["current"][k] for k in ("after_edit", "after_removal"))
+    online = [out["updates"]["current"][k] for k in
+              ("serving", "pending_edit", "serving_edit", "serving_removal")]
     result["checks"] = dict(
+        online_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in online),
         total_below_1000=all(m["directory_bytes"] < 1000*m["rows"] for m in observed),
         ordinary_matches_full=not audit["ordinary"]["differences"],
         strict_matches_prior=not audit["strict"]["differences"],
@@ -255,7 +263,16 @@ def finish(root, engines, result, save):
         live_recrawl_restart_remove=True)
     result["diagnostics"] = {k + "_match_prior": not audit[k]["differences"]
                              for k in ("terms", "phrases")}
-    print("CHECKS19", result["checks"], flush=True)
+    result["merge_eligible"] = all(result["checks"].values()) and all(result["diagnostics"].values())
+    print("CHECKS19", result["checks"], result["diagnostics"], flush=True)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print("## SIFT 0.19a release checks", file=summary)
+            print("\nAll measured criteria passed." if result["merge_eligible"] else
+                  "\n**Keep this candidate off main.**", file=summary)
+            print("\n| Check | Result |\n|---|---|", file=summary)
+            for key, passed in {**result["checks"], **result["diagnostics"]}.items():
+                print("|", key, "|", "Pass" if passed else "Fail", "|", file=summary)
 
 
 def main():

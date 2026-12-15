@@ -132,6 +132,16 @@ mod tests {
         let lookup = concat!("SELECT id FROM docs WHERE ", predicate!("?1"));
         let id = |url: &str| db.query_row(lookup, [url], |r| r.get::<_, i64>(0));
         assert_eq!((id(a)?, id(b)?), (1, 2));
+        crate::ranking::init(&db)?;
+        let rank = "INSERT INTO ranks(id,seo,pagerank,identity,signals) VALUES(?1,0,0,?2,0)";
+        let left = [1u8;16];
+        let mut right = left;
+        right[15] = 2;
+        db.execute(rank, rusqlite::params![1,&left[..]])?;
+        db.execute(rank, rusqlite::params![2,&right[..]])?;
+        assert!(db.execute("UPDATE ranks SET identity=? WHERE id=2", [&left[..]]).is_err());
+        assert_eq!(db.query_row("SELECT id FROM ranks WHERE substr(identity,1,5)=substr(?1,1,5)
+            AND identity=?1",[&right[..]],|r|r.get::<_,i64>(0))?, 2);
         let plan = db.query_row(&format!("EXPLAIN QUERY PLAN {lookup}"), [b],
             |r| r.get::<_, String>(3))?;
         assert!(plan.contains("SEARCH") && plan.contains("url_candidates"), "{plan}");

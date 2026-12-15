@@ -19,8 +19,10 @@ mod link_sets;
 pub(crate) fn check(db: &Connection) -> Result<()> { link_sets::check(db) }
 
 pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ranks(
+    // Never rewrite the full unique index of a pre-existing store.
+    let sampled = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='url_candidates'
+         AND type='index' AND tbl_name='docs'")?.exists([])?;
+    let schema = "CREATE TABLE IF NOT EXISTS ranks(
             id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
             seo REAL NOT NULL CHECK(seo BETWEEN 0 AND 1),
             pagerank REAL NOT NULL CHECK(pagerank BETWEEN 0 AND 1),
@@ -31,8 +33,24 @@ pub fn init(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS rank_sources ON ranks(id) WHERE links IS NOT NULL;
         CREATE TABLE IF NOT EXISTS rank_cursor(
             id INTEGER PRIMARY KEY CHECK(id=1), before_id INTEGER NOT NULL
-        );",
-    )?;
+        );";
+    if sampled {
+        // Keep all 128 bits in the row. A short indexed locator is sufficient
+        // for candidate enumeration, including any number of prefix collisions.
+        db.execute_batch(&schema.replace("BLOB NOT NULL UNIQUE", "BLOB NOT NULL"))?;
+        db.execute_batch("
+            CREATE INDEX IF NOT EXISTS rank_locator ON ranks(substr(identity,1,5));
+            CREATE TRIGGER IF NOT EXISTS rank_identity_insert BEFORE INSERT ON ranks
+            WHEN EXISTS(SELECT 1 FROM ranks WHERE substr(identity,1,5)=substr(new.identity,1,5)
+                        AND identity=new.identity AND id<>new.id)
+            BEGIN SELECT RAISE(ABORT,'duplicate rank identity'); END;
+            CREATE TRIGGER IF NOT EXISTS rank_identity_change BEFORE UPDATE OF identity ON ranks
+            WHEN EXISTS(SELECT 1 FROM ranks WHERE substr(identity,1,5)=substr(new.identity,1,5)
+                        AND identity=new.identity AND id<>old.id)
+            BEGIN SELECT RAISE(ABORT,'duplicate rank identity'); END;")?;
+    } else {
+        db.execute_batch(schema)?;
+    }
     db.execute_batch(include_str!("link_sets.sql"))?;
     Ok(())
 }
@@ -224,7 +242,7 @@ fn rebuild_with_cap(db: &mut Connection, iterations: u32, cap: usize) -> Result<
     let mut dangling = n;
     let mut delta = 0.0;
     if n > 0 {
-        let mut lookup = tx.prepare("SELECT id FROM ranks WHERE identity=?")?;
+        let mut lookup = tx.prepare("SELECT id FROM ranks WHERE substr(identity,1,5)=substr(?1,1,5) AND identity=?1")?;
         for i in 1..=iterations {
             tx.execute(&format!("DELETE FROM {next}"), [])?;
             let mut sources = tx.prepare(&format!(
@@ -375,7 +393,7 @@ impl Graph {
         } else {
             batch(i64::MAX, 1, cap)?;
         }
-        let mut lookup = db.prepare("SELECT id,pagerank FROM ranks WHERE identity=?")?;
+        let mut lookup = db.prepare("SELECT id,pagerank FROM ranks WHERE substr(identity,1,5)=substr(?1,1,5) AND identity=?1")?;
         for (source, value) in graph.observed.iter().enumerate().rev() {
             let Some(blob) = value else { continue; };
             let blob = link_sets::decode(db, blob)?;
@@ -622,7 +640,7 @@ fn inspect_snapshot(db: &Connection, url: &str) -> Result<Value> {
         factors[*name] = json!({"present":bits & (1 << i) != 0,"weight":weight});
     }
     let mut follow = db.prepare(
-        &crate::store::urls::expand(db, "SELECT d.url FROM ranks r JOIN docs d ON d.id=r.id WHERE r.identity=?")?,
+        &crate::store::urls::expand(db, "SELECT d.url FROM ranks r JOIN docs d ON d.id=r.id WHERE substr(r.identity,1,5)=substr(?1,1,5) AND r.identity=?1")?,
     )?;
     let mut resolved = Vec::new();
     let links = links.unwrap_or_default();

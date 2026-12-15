@@ -39,6 +39,7 @@ struct Axis<'a> {
     cursor: usize,
     hits: Vec<Hit>,
     phrase: bool,
+    global: Option<(u32, f64)>,
 }
 
 impl Axis<'_> {
@@ -72,10 +73,12 @@ fn compare(a: &Hit, b: &Hit) -> std::cmp::Ordering {
 // from the original lengths and exact weighted frequencies in the run.
 pub(crate) fn select(
     docs: &[Document], lens: &[u32], columns: &Columns,
+    vocabulary: &crate::sieve19::Vocabulary, ids: &[i64],
 ) -> Result<Vec<Vec<(usize, String)>>> {
-    ensure!(docs.len() == lens.len() && docs.len() <= 4096, "invalid witness domain");
+    ensure!(docs.len() == ids.len() && docs.len() == lens.len() && docs.len() <= 4096, "invalid witness domain");
     if docs.is_empty() { return Ok(Vec::new()); }
-    let mean = lens.iter().map(|&n| n as f64).sum::<f64>() / docs.len() as f64;
+    let mean = vocabulary.mean().unwrap_or_else(||
+        lens.iter().map(|&n| n as f64).sum::<f64>() / docs.len() as f64);
     ensure!(mean > 0.0, "invalid witness lengths");
     let mut axes = Vec::new();
     let mut keys = HashMap::new();
@@ -84,7 +87,7 @@ pub(crate) fn select(
         let phrase = name.starts_with('^');
         if !phrase && (!name.chars().all(char::is_alphabetic) || name.len() < 3) { continue; }
         keys.insert(name.as_str(), axes.len());
-        axes.push(Axis { rows, cursor: 0, hits: Vec::new(), phrase });
+        axes.push(Axis { rows, cursor: 0, hits: Vec::new(), phrase, global: vocabulary.axis(name) });
     }
     let mut leads = Vec::with_capacity(docs.len());
     let mut phrase = String::new();
@@ -92,7 +95,7 @@ pub(crate) fn select(
         let body = doc.text.as_str();
         leads.push(display(body).len());
         let norm = 1.2 * (0.25 + 0.75 * len as f64 / mean);
-        let boost = 1.0 + 0.08 * doc.quality.clamp(0.0, 1.0);
+        let boost = vocabulary.boost(ids[id]).unwrap_or(1.0 + 0.08 * doc.quality.clamp(0.0, 1.0));
         // Align unicode61 spellings to the independent literal verifier's
         // ranges. Where their token counts differ, use literal folding only.
         // An alignment is a selection hint, never a proof of a match.
@@ -140,16 +143,24 @@ pub(crate) fn select(
     let mut candidates = Vec::new();
     for mut axis in axes {
         if axis.hits.is_empty() { continue; }
-        let df = axis.rows.len() as f64 * 4096.0 / docs.len() as f64;
+        let df = axis.global.map(|(_, df)| df)
+            .unwrap_or(axis.rows.len() as f64 * 4096.0 / docs.len() as f64);
         let support = (df / 12.0).min(1.0) * (1.0 + (df / 12.0).max(1.0).ln() * 0.32);
-        let max_rank = if axis.phrase { 32 } else { 96 };
-        if axis.hits.len() > max_rank {
-            axis.hits.select_nth_unstable_by(max_rank, compare);
-            axis.hits.truncate(max_rank);
+        // Phrase axes become known only at the end of training. For
+        // these, keep the local rank. A global pair winner can be deep
+        // in either single-term list, so do not truncate those locally.
+        if axis.global.is_none() {
+            if axis.hits.len() > 32 {
+                axis.hits.select_nth_unstable_by(32, compare);
+                axis.hits.truncate(32);
+            }
+            axis.hits.sort_unstable_by(compare);
         }
-        axis.hits.sort_unstable_by(compare);
-        for (rank, mut hit) in axis.hits.into_iter().enumerate() {
+        for (local, mut hit) in axis.hits.into_iter().enumerate() {
             if hit.end <= leads[hit.row] { continue; }
+            let (rank, pairs) = axis.global.map_or((local, 0), |(code, _)|
+                vocabulary.witness(code, ids[hit.row]));
+            if rank >= crate::sieve19::DEPTH && pairs == 0 { continue; }
             let text = &docs[hit.row].text[hit.start..hit.end];
             let demand = if axis.phrase {
                 let content = text.split(' ').filter(|s| s.len() >= 3).count();
@@ -163,9 +174,18 @@ pub(crate) fn select(
             } else {
                 support
             };
-            // Tie priorities to a deterministic local ordinal. The square
-            // root dampens the preference for short single-byte spellings.
-            hit.merit = demand / ((rank as f64 + 2.0) * (text.len() as f64 + 6.0).sqrt());
+            // Keep a plateau through the first result page, then decay
+            // with rank. A witness shared by several competitive Boolean
+            // intersections has additional value, with diminishing returns.
+            let exposure = if axis.global.is_none() {
+                1.0 / (rank as f64 + 2.0)
+            } else {
+                let single = 1.0 / (rank.max(9) as f64 + 3.0)
+                    + 0.25 / (rank as f64 + 3.0);
+                let joint = 0.10 * f64::from(pairs) / (1.0 + f64::from(pairs));
+                single + joint
+            };
+            hit.merit = demand * exposure / (text.len() as f64 + 6.0).sqrt();
             candidates.push(hit);
         }
     }
@@ -220,7 +240,7 @@ mod tests {
         for key in ["orbit", "جدا", "jardin", "^prism garden", "radio"] {
             columns.insert(key.into(), vec![(0, 5)]);
         }
-        let spans = select(&docs, &[31], &columns)?;
+        let spans = select(&docs, &[31], &columns, &crate::sieve19::Vocabulary::default(), &[1])?;
         let text = &docs[0].text;
         assert!(spans[0].iter().any(|(_,s)| s.contains("prism garden")));
         assert!(spans[0].iter().any(|(_,s)| s.contains("jardín")));

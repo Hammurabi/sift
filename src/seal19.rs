@@ -84,7 +84,7 @@ pub(crate) fn prepare(db:&Connection,bucket:i64,stage:&Path,allowance:u64)
         Err(e) if e.to_string()=="split atlas input"=>return Ok(None),
         x=>x?
     };
-    let proofs=proof19::select(&docs,&lens,&columns)?;
+    let proofs=proof19::select(&docs,&lens,&columns,&vocabulary,&ids)?;
     leaf19::stage(stage,&ids,&docs,&proofs)?;
     let left=allowance.checked_sub(fs::metadata(stage.join(".leaves"))?.len())
         .context("insufficient stage space for evidence")?;
