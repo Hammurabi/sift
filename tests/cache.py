@@ -84,7 +84,15 @@ def exercise(binary, data):
         assert initial["hits"] == initial["misses"] == initial["entries"] == 1, initial
         assert 0 < initial["bytes"] <= initial["limit_bytes"] == 1024 * 1024, initial
 
+        # Queue-only commits cannot change visible results. The later removal must.
+        seeds = run("seeds", "--starter-sites", "--max-queue", "3")
+        assert seeds["queued"] == 3 and seeds["waiting"] > 0
+        assert request(solar)["cached"] is True
+        assert stats()["invalidations"] == initial["invalidations"]
+
         for option in [{"lang": "en"}, {"site": "research.example"}, {"limit": 1},
+                       {"category": "research"}, {"arabic": True},
+                       {"evidence": True}, {"evidence_only": True},
                        {"offset": 1}, {"explore": True}, {"lexical": True}]:
             cold = request(path, {"q": "solar", **option})
             warm = request(solar + "&" + urlencode(option).lower())

@@ -5,7 +5,9 @@ cd "$(dirname "$0")/.."
 
 project="sift-check-$(cat /proc/sys/kernel/random/uuid)"
 compose=(docker compose -f compose.yaml -p "$project" --env-file /dev/null)
-unset SIFT_DATA_DIR SIFT_START_URL SIFT_SERVE_ONLY
+unset SIFT_DATA_DIR SIFT_START_URL SIFT_SERVE_ONLY SIFT_SEED_LIST SIFT_STARTER_SITES
+unset SIFT_NO_STARTER_SITES SIFT_DIRECT_PACK SIFT_SSD_TBW SIFT_SSD_TARGET_YEARS
+unset SIFT_SSD_WRITTEN_TB SIFT_SSD_WRITE_BUDGET_GB_DAY SIFT_SSD_DEVICE SIFT_DISPLAY_BUDGET_BYTES
 export SIFT_NO_SEED=true SIFT_NO_CRAWL=true SIFT_BIND_IP=127.0.0.1
 # Exercise a host port different from the container's fixed port.
 SIFT_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')
@@ -73,6 +75,8 @@ check_search() {
 }
 
 docker run --rm --pull never --network none sift:local --help >/dev/null
+docker run --rm --pull never --network none sift:local seeds --starter-sites --max-queue 3 |
+    jq -e '.registered == 71 and .queued == 3 and .waiting == 68' >/dev/null
 start
 original=$container
 "${compose[@]}" exec -T sift sift --dir /data import - --format jsonl <examples/pages.jsonl |

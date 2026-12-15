@@ -19,7 +19,7 @@ The default is 1 decimal TB. The supported range is 16 MiB through 2 decimal TB.
 
 ### Upgrade and consolidate
 
-Stop all processes and back up the directory before the first 0.8 write. That write upgrades the schema to version 5. Switch all readers to 0.8 before resuming writes. A 0.7 segment stays readable in place. If you need to downgrade, restore the backup.
+Stop all processes and back up the directory before the first 0.9 write. This write upgrades the schema to version 6. Upgrade every reader to 0.9 before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
 
 ```sh
 sift --dir ./sift-data pack
@@ -29,7 +29,7 @@ sift --dir ./sift-data stats
 
 Automatic collection seals batches in the background as part of indexing and maintenance. The explicit `pack` command also consolidates small stores and migrates existing terms without fetching the original pages. Allow working space for the old and new versions of each run. See [thresholds and recovery](index.md#packing-an-existing-directory).
 
-Existing 0.6 and 0.7 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
+Existing 0.6, 0.7 and 0.8 directories support read-only search before migration. `pack` can resume after interruption. Confirm `index.legacy_segments`, `index.pending_documents` and `index.stale_documents` are all zero on a stopped store. Display copies are converted on new or changed records. The `check` command now decodes display copies in addition to validating the positional index.
 
 ### What the limit covers
 
@@ -42,6 +42,20 @@ At high occupancy, an incoming record can displace up to eight less useful pages
 The writer samples small windows of newly indexed bodies into a 64 KiB session-local frequency sketch. Once it has enough observations, familiar wording can reduce admission value by up to 20%. The ranking delivered to search clients keeps the original quality score. When space is tight, the writer sorts up to 32 eviction candidates again using their current PageRank and SEO. The base utility is `(adjusted quality + 0.05) / sqrt(estimated bytes)`. The protection multiplier is `1 + 0.35 × PageRank + 0.10 × SEO` for these candidates. It affects replacement only.
 
 Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. The model starts fresh on restart. Neither model needs a training service or a search log.
+
+### Choosing what to store
+
+```sh
+sift --dir ./papers init --compact-urls
+sift --dir ./papers --display-budget-bytes 512 import papers.jsonl --direct-pack
+sift --dir ./papers check
+```
+
+These three options are independent.
+
+* **URL prefixes.** Set `init --compact-urls` when creating a directory. The document table and its unique index reuse an exact prefix for eligible URLs, usually the scheme, host and first directory. Search, links, queue and removal requests use original canonical URLs. This can cost more space on collections with many unrelated hosts. Check `stats.compact_urls`. An existing plain store cannot be switched in place.
+* **Display text.** `--display-budget-bytes N` accepts 64–2,097,152. Set it on each writer that should use it. For an automatic tier, SIFT tries full text, a 1,536-byte prefix and a compact description or 240-byte prefix. It stops at the first encoded title and body that fit `N × (0.5 + quality) × novelty`. If none fits it uses the smallest encoding. This soft target excludes postings, URL, metadata, SQLite and later grouping. Explicit tiers win. Reprocessing unchanged pages with a changed policy can change the stored excerpt. Search retains positions from the entire indexed text. Shorter copies can leave fewer hits eligible for `--evidence-only`.
+* **Direct packing.** Set `--direct-pack` after `import` or `seed`, or on automatic mode for WET ingestion. A temporary in-memory FTS table supplies token positions before publication. This can save disk writes at the cost of extra temporary memory and more small segments. Measure the entire import and final consolidation on your data.
 
 ## Memory budget
 
@@ -78,6 +92,16 @@ An in-flight archive object can exceed the allowance by a large amount. Lower `-
 
 The counter excludes manual commands, control heartbeats, checkpoints, filesystem metadata and SSD-internal copying. A WAL file can be reused at the same size many times. Its size alone cannot tell you how much has been written.
 
+### Planning for drive endurance
+
+```sh
+sift --dir ./web --ssd-tbw 1200 --ssd-written-tb 200 --ssd-target-years 10 --ssd-write-budget-gb-day 100
+```
+
+For automatic collection, SIFT takes the lower of the daily target and the remaining rated TB written divided over the requested years. All TB and GB inputs are decimal. In the example, 1,000 TB left over 10 years is about 274 GB/day, so the 100 GB/day target wins. Half is reserved for unmetered work. Rounding down gives a WAL allowance of **1,986 MiB/h**. An explicit positive `--wal-mib-per-hour` can reduce it further. The minimum derived allowance is 1 MiB/h. Supply current usage again when restarting.
+
+On Linux, add `--ssd-device nvme0n1` using the actual device name without `/dev/`. SIFT samples the kernel's sector-write counter at intervals of at least five seconds. Inspect `runtime.write_pacing.device` for host bytes since startup and counter availability. With a daily target, excess writes on that device can also pause automatic collection. All applications on that device contribute. If the counter becomes unavailable, WAL accounting continues. Device counters measure host writes and cannot predict flash wear. Manual commands, in-flight jobs and restarts can exceed these targets.
+
 ### Keeping writes low
 
 - Run `serve` when you only need to search. In automatic mode an idle heartbeat renews about every 15 seconds. The collector samples changes every three seconds.
@@ -95,12 +119,38 @@ sift --dir ./web --max-storage 2TB --seed-workers 8 --crawl-workers 64
 
 Keep the process running. The search interface is available while the index fills. Skim starts as soon as the first batch of URLs arrives. The UI and `sift --dir ./web stats` report progress. From a second terminal use `sift --dir ./web stop` to request shutdown. Wait for the first process to exit before resizing the store or restarting. Configure your OS service manager separately if you want startup after a reboot.
 
+### Website seeds and restarts
+
+The [built-in starter list](../seeds/starter.txt) contains 71 public URLs. On the first automatic launch of an empty directory, SIFT registers them alongside the Common Crawl URL index. A previous service, saved websites, indexed pages, existing queue, explicit starting URLs, custom lists, `--no-seed`, `--no-crawl` or WET-only collection suppress the implicit list. Use `--starter-sites` to request it explicitly or `--no-starter-sites` to turn it off. `--no-seed` disables the archive pass and still allows explicit websites.
+
+```text
+# websites.txt
+arxiv.org
+https://www.nasa.gov/science/
+https://www.rust-lang.org/
+```
+
+```sh
+# Register offline, inspect the counts, then start live collection.
+sift --dir ./custom seeds websites.txt
+sift --dir ./custom seeds
+sift --dir ./custom --no-seed
+```
+
+Alternatively run `sift --dir ./custom --no-seed --seed-list websites.txt`. Repeat the flag to load several lists. With the same directory you can omit the files on restart. If you pass a file again, it must be readable. New entries are added. Removing a line leaves existing schedules intact. To withdraw a page explicitly, use [remove](#removal-and-recovery).
+
+Use one public HTTP(S) URL per line. Bare hosts use HTTPS. Blank lines and lines beginning with `#` are ignored. Each UTF-8 file may be up to 8 MiB. A registration accepts up to 256 files and 100,000 entries including explicitly supplied starting URLs and any included starter list. A malformed line rolls back the registration. The crawler applies its usual public network checks, robots rules and delays.
+
+`new` counts first-time registrations. `queued` counts actual additions on this call. `registered` includes previously handled entries. `waiting` counts pending websites outside the bounded frontier. See `site_seeds` in stats. Waiting entries get priority over discoveries as space opens. Use the intended queue capacity when registering offline with `seeds --max-queue N`. Starting with a limit below the existing queue size returns an error.
+
+SIFT commits each queue admission and its consumed marker together. Only a 128-bit key remains in the seed registry after admission. Repeating the same list or automatic `--start-url` cannot reset a deadline or resurrect a retired seed. Normal recrawls and rediscovery can still visit a site. A crash can replay an unfinished request. No command promises exactly one network fetch.
+
 ### Choose the first pass
 
 Use a different directory for each example. These commands make outbound requests.
 
 ```sh
-# Default. Sample the URL index and continuously fetch pages.
+# Default. Start with bundled websites, sample the URL index and keep crawling.
 sift --dir ./web
 
 # Sample 12 CCI shards and import 10 WET files. Share 4 transfer slots.
@@ -131,7 +181,9 @@ The initial selection is stored on the first automatic run with seeding enabled.
 | `--query-cache-mib` | 8 | Total in-memory budget for [HTTP search results](api.md#http-result-cache), 0–256 MiB. Also works with `serve`. |
 | `--delay-ms`, `--refresh-hours` | 2000, 168 | Minimum spacing at one site and base revisit time |
 | `--no-crawl`, `--no-seed` | Off | Independently pause live fetching or archive work during this run |
-| `--start-url` | None | Repeat to enqueue public starting points. Existing crawl timers survive. |
+| `--start-url` | None | Repeat for explicit public starting points. Existing timers survive. |
+| `--seed-list FILE` | None | Register a UTF-8 list. Repeatable. Alias `--seed-websites`. |
+| `--starter-sites`, `--no-starter-sites` | Automatic | Include or suppress the bundled list. Choose at most one. |
 | `--rank-interval-secs` | 21600 | Automatic graph update interval. Zero disables this timer. |
 | `--maintenance-interval-secs` | 900 | Interval for bounded consolidation and checkpointing. Zero disables this timer. |
 
@@ -144,7 +196,7 @@ SIFT reads the static CDXJ and WET manifests for [November 2026](https://www.com
 * **CCI** reads a prefix of up to 8 MiB compressed or 48 MiB decoded from each selected shard and offers at most one successful HTML URL per host in that shard. This is a biased sample of a host-sorted index. Completing a shard means completing its sample. It can add zero URLs when the queue is full, all the hosts are blocked or the prefix has no qualifying rows.
 * **WET** streams text directly into bounded batches, releases the input buffers and leaves no WET files in the data directory. Up to eight URLs from a file can also enter the live queue while it is below one quarter of capacity. A WET record alone supplies no followed links for PageRank.
 * Failed tasks back off and retry. Completed sources skip manifest downloads on restart. A transfer in progress at shutdown may be downloaded again. Search and live fetching can continue during archive outages.
-* Skim waits when the queue is empty or all deadlines are in the future. Give an empty custom store at least one `--start-url`. The process never repeats the entire archive to refill an empty queue.
+* Skim waits when the queue is empty or all deadlines are in the future. Give an empty custom store a list or at least one `--start-url`. The process never repeats the entire archive to refill an empty queue.
 
 An OS lock on `engine.sift.lock` prevents competing automatic collectors, manual `crawl` jobs and budget changes. Leave the file in place. A crash releases the OS lock. SQLite transactions keep network waits outside the writer lock. An explicit `serve` process can read the same index on a different listening address or port.
 
@@ -219,7 +271,9 @@ Open **Index statistics** to compare outstanding jobs with the worker limit. Wat
 
 ### Recrawl policy
 
-Skim gives clean document and article URLs a head start of up to 30 minutes. It samples at most four low-priority links per parent to limit pagination and calendar traps. The scheduler honors retry deadlines and site gates. The default refresh interval starts at seven days. Each unchanged body or HTTP 304 doubles the next interval. A changed body halves it. Intervals stay between one quarter and eight times the base, or 42 hours to 56 days by default. Automatic mode wakes for due work. Manual `crawl` handles a bounded set of jobs and explicit `serve` starts only search. When a queue fills, Skim can retire an unproductive schedule to make room for a better discovery.
+New URLs can receive a head start of up to 30 minutes. Skim samples at most four low-priority links per parent to limit pagination and calendar traps. A small rank-four model combines origin, directory and URL shape to adjust future discovery priority. Sampled word sequences give a hint that a story repeats earlier reporting. A similarity hint alone cannot remove a page. After three unproductive browser renders in a family, the worker still probes one in four eligible shells. Identical feed bodies can skip parsing at most three times in succession when the earlier discoveries fit.
+
+The default revisit interval starts at seven days. Each unchanged body or HTTP 304 doubles the per-page interval. A change halves it. After four observations, automatic mode blends this history with a change-rate estimate for related pages. Intervals stay between one quarter and eight times the base, or 42 hours to 56 days by default. Learned hints reset on restart. Queue deadlines, conditional request metadata and feed stamps persist. The scheduler honors retries and site gates. When the queue fills, Skim can retire an unproductive schedule. Manual `crawl` handles a bounded set of jobs. Use `serve` for search alone.
 
 ### PageRank updates
 

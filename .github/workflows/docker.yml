@@ -2,9 +2,9 @@ name: Optional Linux container
 on:
   push:
     branches: [main]
-    paths: ['Dockerfile', 'compose.yaml', '.dockerignore', 'docker/**', '.github/check_docker.sh', '.github/workflows/docker.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
+    paths: ['Dockerfile', 'compose.yaml', '.dockerignore', 'docker/**', '.github/check_docker.sh', '.github/workflows/docker.yml', 'seeds/**', 'src/**', 'Cargo.toml', 'Cargo.lock']
   pull_request:
-    paths: ['Dockerfile', 'compose.yaml', '.dockerignore', 'docker/**', '.github/check_docker.sh', '.github/workflows/docker.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
+    paths: ['Dockerfile', 'compose.yaml', '.dockerignore', 'docker/**', '.github/check_docker.sh', '.github/workflows/docker.yml', 'seeds/**', 'src/**', 'Cargo.toml', 'Cargo.lock']
   workflow_dispatch:
 permissions:
   contents: read

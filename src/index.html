@@ -92,7 +92,9 @@ kbd{font:13px var(--mono);color:var(--muted);background:var(--bg);border:1px sol
 .filter-grid label{display:grid;gap:5px;font-size:13px;color:var(--body);min-width:0}
 .filter-grid input{background:var(--bg);border:1px solid var(--outline);border-radius:9px;padding:0 9px;font-size:15px;height:40px}
 .filter-grid input:focus{border-color:var(--accent)}
-.filter-actions{justify-content:space-between;margin-top:18px}
+.filter-actions{justify-content:space-between;margin-top:18px;position:sticky;bottom:-20px;background:var(--paper);border-top:1px solid var(--rule);padding:12px 0 16px;margin-bottom:-15px}
+dialog:has(.filter-actions){scroll-padding-bottom:76px}
+@media(max-width:480px){dialog:has(.filter-actions){padding:14px 16px}.filter-actions{bottom:-14px;margin-bottom:-12px}}
 .signals p{margin:12px 0 4px;font-size:13px}
 .signals .source-name{font-size:15px;margin:0 0 5px;overflow-wrap:anywhere;font-weight:500;color:var(--body)}
 .hints[hidden]{display:none}

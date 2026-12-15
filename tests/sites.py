@@ -39,13 +39,17 @@ def restart(binary, root):
                       b"  https://ONE.example/#top  \r\ntwo.example\r\n")
     start = "https://start.example/"
     options = ["--no-crawl", "--no-seed", "--start-url", start, "--seed-list", sites,
-               "--rank-interval-secs", "0", "--maintenance-interval-secs", "0"]
+               "--rank-interval-secs", "0", "--maintenance-interval-secs", "0",
+               "--ssd-tbw", "1200", "--ssd-target-years", "10", "--ssd-written-tb", "200",
+               "--ssd-write-budget-gb-day", "100", "--direct-pack"]
 
     def check(get, registered, waiting, queued):
         stats = wait_until(get, lambda s: (s.get("runtime") or {}).get("running"),
                            "paused crawler")
         assert stats["runtime"]["crawl"]["state"] == "paused", stats
         assert stats["runtime"]["bootstrap"]["state"] == "disabled", stats
+        pacing = stats["runtime"]["write_pacing"]
+        assert pacing["target_gb_day"] == 100 and pacing["wal_mib_per_hour"] == 1986, pacing
         assert stats["site_seeds"] == {"registered": registered, "waiting": waiting}, stats
         assert stats["queue"] == queued and stats["documents"] == 0, stats
 
@@ -78,7 +82,7 @@ def search(binary, root):
     docs = [
         dict(url=news, title="Forecast", text=body, tier="full"),
         dict(url=paper, title="Journal", text="Review of solar grid metrics", tier="compact"),
-        dict(url=tech, title="Solar grid", text="Baghdad field notes", tier="full"),
+        dict(url=tech, title="Guide to solar grid", text="Baghdad field notes", tier="full"),
         dict(url=other, title="List", text="An unrelated solar summary", tier="passage"),
     ]
     data.write_text("".join(json.dumps(row) + "\n" for row in docs), encoding="utf-8")
@@ -118,6 +122,16 @@ def search(binary, root):
         return call(base, *args)["results"]
 
     verify(cli)
+    # Verify the same results on a second store with all three storage
+    # options enabled. Explicit tiers must win over the display policy.
+    plain = base
+    base = [binary, "--dir", root / "compressed"]
+    assert call(base, "init", "--compact-urls")["compact_urls"]
+    direct = call(base, "--display-budget-bytes", "128", "import", data, "--direct-pack")
+    assert direct["direct_pack"] and direct["indexed"] == len(docs), direct
+    verify(cli)
+    assert call(base, "check")["integrity"] == "ok"
+    base = plain
     call(base, "pack")
     with server(base, "serve", "--workers", "1") as get:
         def http(q, **options):
