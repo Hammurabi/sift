@@ -1,6 +1,6 @@
 # Continuous Atlas Balanced in SIFT 0.17a
 
-Use one executable and one directory. The crawler, HTTP listener and refresh scheduler run under the same command. The only other process is a temporary compiler launched by SIFT. No Python job, operating system timer or separate search endpoint is required.
+Use one executable and one directory. The crawler, HTTP listener and refresh scheduler run under the same command. SIFT launches short-lived compiler processes as needed. No Python job, operating system timer or separate search endpoint is required.
 
 ~~~sh
 cargo build --release --locked --bin sift
@@ -12,8 +12,9 @@ This command makes outbound requests. With the default settings the service list
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `--balanced` | Off for new stores | Enables the Atlas source journal, scheduled compiler and Balanced retention policy. The journal persists. Use the same flag on subsequent starts. |
-| `--snapshot-interval` | `1h` | Start a pass at launch, then target this time between pass starts. A pass never overlaps its predecessor. |
+| `--balanced` | Off for new stores | Enables the Atlas source journal, incremental compiler and Balanced retention policy. The journal persists. Use the same flag on subsequent starts. |
+| `--snapshot-interval` | `1h` | Start on launch, then target this time between pass starts. Backlog can trigger an earlier pass. Passes do not overlap. |
+| `--snapshot-workers` | Up to 4 | Set a ceiling of 1–16 compiler processes. The default considers available CPUs. The memory plan allows one worker per 256 MiB with a minimum of one. Disk headroom can reduce parallelism further. |
 | `--snapshot-timeout` | `2m` | Maximum run time for each compiler subprocess. After a timeout, SIFT requests termination and defers the failed range. |
 | `--max-storage` | `1TB` | Persistent operating budget. Also accepts the original `--budget-bytes` spelling. |
 | `--ram-mib` | `1024` | Process memory planning target in MiB. Includes the resident segment allowance. |
@@ -42,33 +43,41 @@ curl -fsS http://127.0.0.1:8787/api/stats
 ./target/release/sift --dir ./demo stop
 ~~~
 
-The `engine` value `atlas-balanced` identifies resident snapshot results. `stats.atlas.pending_ranges` counts ranges awaiting publication. Compare `atlas.publication` with `atlas_reader.publication` on the HTTP stats endpoint to see whether the background reader has caught up. `atlas_reader.over_limit` reports a memory fallback. The compiler logs failed ranges to standard error. Each manual refresh reports the number of ranges rebuilt, documents, files and total published bytes. A second publisher fails fast when the publisher lock is held.
+The HTTP response field `engine: "atlas-balanced"` covers both resident and disk-backed Atlas search. Compare `atlas_reader.publication` and `atlas.publication` in `/api/stats`. Equal numbers mean the reader has loaded the latest committed view. A nonzero `atlas.pending_ranges` means the writer has newer changes. The CLI reports `compiled_documents` separately from total `documents`, along with `rebuilt_buckets`, `compacted_buckets`, `parallel_workers`, `tokens`, `files` and `bytes`.
 
 ## Visibility, failure and recovery
 
-1. A writer commits a document, its compressed normalized source fields and a changed-range token in one SQLite transaction. A rollback undoes all three. Other SIFT 0.17a writer processes discover the journal on opening that directory.
-2. Each range covers up to 4,096 live ID positions. The compiler captures one consistent version of that range, releases its read transaction, then compiles in bounded chunks. A range can produce several Atlas files. A persistent map connects each local ordinal to the ID in the live collection.
-3. The worker verifies counts, document identity and posting integrity after closing the temporary source database. The supervisor syncs the files and publishes the pointer and ID map through one short SQLite write per range. Other ranges remain reusable. A writer appending during compilation leaves a newer token in the queue. An intervening replacement or withdrawal prevents publication of that stale range.
-4. HTTP workers share immutable, reference-counted readers. Opening and verification happen in the background. Readers can finish in-flight searches against the previous generation. A newly crawled page can wait until the next publication. When edits or removals are pending, the first page of results is checked against live IDs, timestamps and languages. If a result was withdrawn or changed, SIFT retries the query on the mutable index. Unaffected first pages can still use Atlas. Later pages use the mutable index until the new snapshot is ready, since removals can shift page boundaries. Counts, ordering and other metadata can lag publication.
-5. The mutable index also serves unsupported queries, filters, vector requests and missing operands that prevent reliable evaluation. A positive term present in only some segments can produce `partial: true`. SIFT uses the mutable index for an exclusion if it cannot prove that a missing operand is absent. `--evidence-only` requires retained text and can omit pages without a retained supporting span. The research endpoints and ID-only microbenchmark retain their existing query paths.
+1. **Capture.** The writer commits a document, its source record and a changed-range token in one SQLite transaction. One range covers 4,096 consecutive document ID positions. Every committed change enters the durable queue, but a page does not trigger a compiler process by itself.
+2. **Compile.** A worker reads an ID watermark and a set of changed or withdrawn IDs. It captures just the needed rows under a consistent read, spilling large inputs to its private directory. It releases that read before tokenization and compression. A run is an immutable file of postings and lengths. Appends add runs. Replacements mask old ordinals with one bit each and add fresh postings. A pure removal normally compiles zero documents.
+3. **Publish.** The worker reads back every column and compares it with its input. The supervisor syncs new files and commits the manifest, live document and length totals, and range version together. An append during compilation leaves another job queued. An intervening replacement or withdrawal rejects stale output. Several workers can compile independent ranges while the parent serializes publication. A second publisher fails fast on the directory lock.
+4. **Read.** A background thread polls the publication counter about every 40 ms, opens changed ranges and swaps a shared reader. It reuses unchanged runs and can share a run after only its deletion mask changed. Requests can finish on the previous view. Fresh additions may wait until publication. During withdrawals, SIFT checks first-page hits against live IDs, timestamps and languages. It uses mutable search if the check fails, for later pages that could have shifted, or if a block cannot be read. Counts and order may lag. When ranking signals change, the reader gets current values for contenders from SQLite.
+5. **Compact.** SIFT flags a range after ten nonempty publication layers or when it has at least 32 retired ordinals and at least one retired ordinal per three live documents. The next change to a flagged range rebuilds that range. The service also schedules a bounded number of quiet ranges, including one on busy passes. To combine remaining layers manually, use `sift --dir ./web --compact-atlas atlas refresh`. Compaction and repair can recompile unchanged pages.
 
-The scheduler does a full file metadata check at startup. Later passes visit only ranges in the durable queue. Manual `atlas refresh` also checks for missing or changed files. Opening a segment verifies its internal hashes. When an externally damaged file has retained both length and modification time, move the damaged file aside with the process stopped, then run `atlas refresh`. The online backup includes journaled data, clears derivative publication pointers in the copy and supports a fresh build after restore. Keep independent backups for recovery. Each publication replaces the prior search files for its range.
+The scheduler estimates work from a moving average of seconds per range and checks backlog about every two seconds. It starts early when the forecast plus 25% margin reaches the remaining interval, or at 32 queued ranges per configured worker. A stalled compiler is terminated at its deadline. Its previous publication remains readable. Failed passes retry with an audit after at most 30 seconds. A timeout applies to an individual child, so processing a long queue can span multiple intervals.
 
-**Migration** requires original documents for an older nonempty store without an Atlas journal. Neither a clipped display nor a sparse posting list can recover the discarded text. Preserve the old directory and import the originals into a fresh `--balanced` directory or start a fresh crawl. Existing standalone `atlas.sft` files remain searchable with the original `atlas search` command. Use only 0.17a writers with a journaled directory.
+Start-up and manual refresh audit file metadata and clean up unreferenced stages. Ordinary scheduled passes use the queue. `check` reads and verifies the posting blocks and checks them against the live totals. If damage preserved both length and modification time, stop the service, move the affected file aside and run `atlas refresh`. The next reader will use the repaired run. An [online backup](operations.md#snapshot-and-restore) includes the source journal and clears derivative publication pointers in the copy.
+
+**Upgrade.** Back up first and stop old writers. The first new writer on an earlier journaled 0.17a store queues a one-time rebuild from its existing source records. New records can share stored display bytes. Older binaries cannot decode those records. For an older nonempty collection without the journal, reimport the original documents into a fresh `--balanced` directory or crawl again. Original standalone files remain usable through `atlas search`.
 
 ## Storage and memory
 
 A new collection accepts a decimal 3 TB budget with the ordinary 4 KiB SQLite page size. No 3 TB file is preallocated. The previous arbitrary 2 TB cutoff is removed. New stores select larger SQLite pages only if the requested live pool would exhaust the available page numbers. Existing databases retain their page size. The maximum possible budget at 64 KiB pages is approximately 402 TB under the 70% live database allocation. SQLite builds and filesystems can impose lower limits.
 
-The configuration test opened and reopened stores at 3, 40 and 400 TB and observed 4, 8 and 64 KiB SQLite pages, respectively. These checks cover initialization and persistence only. The largest measured continuous collection in the comparison below contains 20,955 pages.
+The configuration test opened and reopened stores at 3, 40 and 400 TB and observed 4, 8 and 64 KiB SQLite pages, respectively. These checks cover initialization and persistence only. The million-page test below checks a growing collection. No multi-terabyte store was filled in these experiments.
 
 The live database can use 70% of the budget. This includes the URL frontier, live search structures and compressed source journal. Atlas admission reserves at most 20% for published files and compiler workspace with the normal 90% pressure threshold. Existing and replacement files can coexist until publication. Transient WAL, temporary files and filesystem allocation can exceed estimates. Use a filesystem quota if a hard limit is required. The smallest general SIFT budget of 16 MiB may be too small to compile even a single Atlas file.
 
-With `--balanced`, mutable cache shares use half the managed memory target, resident segments have a 40% allowance and one compiler uses a separate 10% planning share clamped to 32–512 MiB. Actual transient peaks can exceed these targets, especially during decode or a reader swap. Use an operating system memory limit for an absolute ceiling. If the full published view exceeds the resident allowance, queries use the mutable index. This alpha has no disk-backed Atlas query path beyond that limit.
+For a capacity estimate, check each pool separately. At the measured web density of 1,972 Atlas bytes per page, the 20% Atlas share of 3 decimal TB would fit roughly 304 million such pages before allowing for additional runs and compaction workspace. This is arithmetic on one sample. Real capacity depends on page lengths, vocabulary, the crawl queue and free space for maintenance.
+
+The journal shares the URL, title, display and metadata with the mutable store. An identity hash guards reconstruction. If the stored display contains the entire body, the source record needs only a 13-byte tag. Otherwise the writer stores a residual or the original body when necessary. Atlas runs contain no second display copy. The mutable fallback still has separate search postings. On disk, sorted terms share prefixes, longer posting lists split the monotone sequence $z_i = d_i - i$ into packed low bits and a bit vector for the high bits, and each block has its own checksum.
+
+With `--balanced`, mutable caches use half their usual pool, and Atlas targets 40% of `--ram-mib`. Compiler processes share a 10% planning allocation capped at 512 MiB with a 32 MiB minimum per worker. If a resident view is unlikely to fit, Atlas opens the same files in disk mode and reads selected blocks. `atlas_reader.disk` identifies this mode. Directories, document lengths and routing filters stay in RAM. `atlas_reader.over_limit` warns when the estimate exceeds the reader share. Temporary decode buffers, concurrent readers and reader swaps can raise peak usage. An operating system limit is necessary for a hard memory ceiling.
 
 ## Ranking across changing ranges
 
-The resident dictionary packs sorted keys, posting pairs and end offsets into contiguous arrays. The scorer calculates a corpus-wide document frequency and mean length per query and breaks ties by live ID. It applies the existing lexical candidate window before quality and freshness boosts. Boolean pairs merge sorted posting lists directly. More complex expressions use SIFT’s shared Boolean evaluator.
+The live document count and sum of lengths change transactionally at publication. The scorer computes document frequencies from unmasked postings at query time and breaks ties by global document ID. A two-level Bloom filter covers groups of 16 neighboring ranges and individual runs. The group filter folds power-of-two hash positions into a common smaller plane and takes their union. An absent bit rules out a group without touching its postings. False positives can cost extra reads. Common terms may visit every run.
+
+The reader uses the existing lexical candidate window before quality and freshness boosts. Disk queries cache up to 4 MiB of selected columns during the frequency pass and reread any excess during scoring. Boolean pairs merge sorted posting lists directly. More complex expressions use the shared Boolean evaluator.
 
 For a positive single operand with integer weight $w$, document length $L$ and current global mean $x$, the variable part of the reciprocal BM25 score is proportional to
 
@@ -76,42 +85,66 @@ $$
 g_{L,w}(x)=\frac{x+3L}{w}.
 $$
 
-Each posting defines a line. The pointwise minimum over the unseen suffix of a posting list is concave. The reader samples this minimum at four mean lengths and interpolates a lower bound with chords. Beyond the last sample, it extends using the smallest remaining slope. Inverting the bound gives a conservative score ceiling even when another range changes the global mean. The scorer can stop when this ceiling, including the largest possible boost, is below a proven top-k floor. Strict evidence searches keep the full candidate window. Differential tests compare the result with exhaustive ranking across extreme changes in document lengths and ties.
+Each posting defines a line. The pointwise minimum over the unseen suffix of a posting list is concave. The resident reader samples this minimum at four mean lengths and interpolates a lower bound with chords. Beyond the last sample, it extends using the smallest remaining slope. Inverting the bound gives a conservative score ceiling even when another range changes the global mean. The scorer can stop when this ceiling, including the largest possible boost, is below a proven top-k floor. Strict evidence searches keep the full candidate window. Differential tests compare the result with exhaustive ranking across extreme changes in document lengths and ties.
 
 ### When a word is missing
 
-The compiler keeps a 4,096-cell table of minimum UTF-8 byte lengths for alphabetic words omitted from each segment. It selects a cell using a hash of the word. A missing alphabetic word up to 128 bytes long that is shorter than its cell minimum is provably absent. A collision can only decrease the minimum, making the test more conservative. If a posting budget prevents writing all selected terms, the compiler disables this proof. The table is compressed and checksummed. Phrase and field operands are outside the proof.
+The compiler keeps single-word frequencies, including separate title and URL postings. It gives two- and three-word phrases a limited dictionary. When a phrase has no column, the reader intersects its single-word postings starting with the rarest word. It verifies adjacency and field weights in the original text for up to 48 candidates across the query. If the budget runs out, positive results may carry `partial: true`. Uncertain exclusions, unsupported operators, filters and vector requests use the mutable fallback. A per-thread cache holds normalized text for at most 256 candidate documents and at most 4 MiB of estimated storage, subject to the display-cache allowance. It is keyed by immutable source and ordinal, so different queries can reuse the same text. Rankings and responses are recomputed. Use `--no-display-cache` to disable reuse. Standard previews keep a leading window of up to 300 characters and 384 bytes. Evidence searches use the reconstructed source. Strict evidence requests require a supporting span. The research endpoints and ID-only microbenchmark retain their existing query paths.
 
 ## Reproducing the benchmark
 
-[The measured run](https://github.com/Hammurabi/sift/actions/runs/49538891897) used one logical CPU on an Intel Xeon Platinum 8573C, a 4,096 MiB managed target and a single Common Crawl WET object. The [raw report](measurements-0.17a.json) includes the object name, document digest, binary hashes, exact revisions, query list and all four rounds. The [comparison table](../README.md#continuous-balanced-on-20955-web-pages) shows medians of the per-round metrics, including p95 and peak resident memory. Each round timed 1,060 requests across 106 queries and 500 requests in a separate ten-query run.
+### Million-page run
 
-Atlas served all 1,060 timed requests in each extended round. All 106 ordered lists were identical to the full reference and stable across the four warm passes. The matched test measured a 93.61 s initial refresh from an already ingested store. One update took 3.33 s to publish after ingestion. The changed URL was the final document in a small range, so this is not a bound for a full range. An unchanged manual refresh, including startup and a metadata audit, took 8.36 ms.
+[The scale test](../benchmarks/million17.py) generates 1,000,000 distinct URLs with seeded random text, a shared 2,048-word vocabulary, several languages and reserved terms for correctness checks. [The measured run](https://github.com/Hammurabi/sift/actions/runs/49552520915) used an Intel Xeon 6975P-C, three workers and a 4,096 MiB target for import and updates. Generation took 8.14 s and is excluded from the 184.08 s import and publication time.
 
-Atlas files alone took 26,290,700 bytes. The entire running collection took 121,727,500 bytes when measured on disk after publication, including SQLite files, compressed sources and fallback postings. The latter is the relevant figure for capacity planning on a similar corpus. The former omits the data required to keep refreshing.
+The [raw results](million-0.17a.json) include the input and binary hashes, measured file sizes and publication counters. The [tables](../README.md#one-million-generated-pages) report logical file lengths, excluding the input JSONL. The 3 TB configuration sets a budget. Only the files actually written enter the measurements.
 
-[The comparison workflow](../.github/workflows/live17.yml) builds the unmodified previous release and the candidate. [The benchmark](../benchmarks/live17.py) verifies the same ordered IDs, URLs and body digests, pins one CPU, then alternates the order of the two warm readers for four rounds. Both requests return top-ten results with snippets. Neither uses the HTTP result cache. The query timer excludes process startup, cold file opening and final JSON transmission. Run the benchmark with the two release executables on Linux.
+The script verifies the SQLite row count, publication counters, known rare and Boolean hits, ordered agreement across RAM and disk, and the absence of superseded hits. It times nine uncached loopback HTTP probes over four passes following one warm pass, including connection setup and JSON decoding. A 32 MiB configuration exercises the advisory limit. Its directory estimate was 14.4 MiB against a 12.8 MiB reader share. See `over_limit` in the raw results.
+
+Updates start with the published million. Each step adds to the prior one. A serial client checks a known URL during each manual refresh. The reader swap timer polls HTTP stats every 5 ms after the publisher exits. The 1,000 randomized replacements affected 245 ranges and compiled 1,000 new records. Each affected range still incurs scheduling, file and transaction overhead. The test makes no claim about a billion-page store. A separate local integrity check crossed document ID 1,000,000,000 using 4,097 rows, which only tests ID arithmetic.
 
 ~~~sh
-python3 -I benchmarks/live17.py ./target/release/sift /path/to/previous/sift --output live17.json
+python3 -I benchmarks/million17.py ./target/release/sift --pages 1000000 --output million17.json
 ~~~
 
-The timings are specific to this corpus and host. URL agreement compares the returned top tens against the full positional index. The queries have been used in prior development and have no relevance judgments. Measure on your own collection before estimating multi-terabyte capacity or service latency.
+### Common Crawl
+
+[The web replay](https://github.com/Hammurabi/sift/actions/runs/49552520798) used one logical CPU on an AMD EPYC 9V74 80-Core Processor, a 4,096 MiB target and one Common Crawl WET object. [The report](measurements-0.17a.json) records the archive path, ordered document digest, exact revisions, query list, binary hashes and four rounds. SIFT served all 1,060 timed requests per extended round through Atlas. All 106 ordered top tens agreed with the full positional index. These development queries have no relevance judgments.
+
+[The comparison](../benchmarks/live17.py) validates the same ordered URLs, IDs and body digests against the unmodified 0.16 build. It alternates reader order across rounds. Both return snippets with the HTTP result cache off. The timer excludes cold opening and HTTP transport. The initial build used a single compiler. The one-edit test replaces the last URL, checks that the original files were preserved and searches for its new unique term. Full single-word postings increased storage on long pages. The [earlier report](https://github.com/Hammurabi/sift/blob/f4a929bab61ac78efe1dc1d66114a5845b6d16a6/docs/measurements-0.17a.json) used a smaller vocabulary and a different host.
+
+~~~sh
+python3 -I benchmarks/live17.py ./target/release/sift /path/to/0.16/sift --output live17.json
+~~~
+
+### Paired update test
+
+[This local replay](../benchmarks/updates17.py) uses 43,520 generated pages and a fresh copy of the same starting collection for each change. Each binary imports its own collection from identical input. [The previous publisher](https://github.com/Hammurabi/sift/actions/runs/49538892108) compiled all surviving documents in a dirty range. Its work count below comes from SQLite. The new publisher reports its actual count. The times include command startup and the metadata audit, excluding import. Each case ran once on Linux with an Intel Xeon Platinum 8573C, a 4,096 MiB target, no CPU pinning and the default worker counts. [Raw results](updates-0.17a.json)
+
+| Operation | Earlier pages compiled | Current pages compiled | Earlier publish | Current publish |
+| --- | ---: | ---: | ---: | ---: |
+| Initial build | 43,520 | 43,520 | 36.003 s | 0.629 s |
+| Append 1 | 2,561 | 1 | 2.249 s | 0.048 s |
+| Append 1,000 | 3,560 | 1,000 | 2.989 s | 0.071 s |
+| Append 10,000 | 12,560 | 10,000 | 10.286 s | 0.199 s |
+| Replace 1,000 scattered URLs | 43,520 | 1,000 | 36.583 s | 0.101 s |
+
+~~~sh
+python3 -I benchmarks/updates17.py /path/to/earlier-0.17a/sift ./target/release/sift --output updates17.json
+~~~
 
 ## Search during updates
 
-[The loopback test](../benchmarks/refresh_http.py) starts an HTTP reader on 4,096 generated pages, appends 1,024 pages and executes a manual refresh while a client repeatedly requests ten hits. Each request opens a TCP connection and decodes the JSON response. The test checks the engine, result count and cache flag on each response. After the reader swaps, the test searches for a word unique to the last added document.
+[The concurrent test](../benchmarks/refresh_http.py) appends 1,024 pages to 4,096 generated pages, repeatedly requests ten uncached results during manual publication and verifies a term unique to the last new page after the reader swaps. Each request opens a TCP connection and decodes JSON. Three local runs on Linux with [the scale binary](https://github.com/Hammurabi/sift/actions/runs/49552520915) served 863 requests with no failed checks.
+
+| Run | Requests | Publish | HTTP p50 | HTTP p95 | HTTP p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 428 | 190.7 ms | 0.401 ms | 0.690 ms | 1.010 ms | 2.093 ms |
+| 2 | 198 | 110.6 ms | 0.483 ms | 0.952 ms | 1.817 ms | 1.971 ms |
+| 3 | 237 | 143.0 ms | 0.537 ms | 0.954 ms | 1.258 ms | 2.185 ms |
 
 ~~~sh
 python3 -I benchmarks/refresh_http.py ./target/release/sift
 ~~~
 
-Three local Linux runs of the [tested release binary](https://github.com/Hammurabi/sift/actions/runs/49538892108) served **8,407 uncached Atlas requests** with no failed requests. The client and compiler shared the host with no CPU pinning. This synthetic test measures service continuity during publication. It uses different hardware, input and timing boundaries from the single-CPU comparison.
-
-| Run | Requests | Publish time | HTTP p50 | HTTP p95 | HTTP p99 | Maximum |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 2,597 | 1.84 s | 0.456 ms | 2.206 ms | 3.353 ms | 10.242 ms |
-| 2 | 2,708 | 1.87 s | 0.453 ms | 1.817 ms | 2.833 ms | 5.896 ms |
-| 3 | 3,102 | 2.03 s | 0.400 ms | 1.856 ms | 4.323 ms | 15.440 ms |
-
-[The failure test](../tests/live17.py) also suspends a real Linux compiler after launch. Ten uncached HTTP searches and a health check must succeed while it is suspended. The supervisor must time out, retain the previous publication and leave the range queued. A retry must clear the queue. This tests a stalled compiler. Operating system and storage failures can still block requests.
+[The failure test](../tests/live17.py) suspends an actual Linux compiler. Ten uncached searches and a health check must succeed while it is suspended. The supervisor must time out, retain the previous publication and leave the range queued. The test also covers repair, backup and restart. [The delta tests](../tests/deltas17.py) cover tie ordering, masks, manual compaction and sustained updates. These tests exercise specific failures. Operating system and storage stalls can still delay a request.

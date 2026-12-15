@@ -25,17 +25,17 @@
 
 ## Continuous Balanced search
 
-**SIFT 0.17a** brings the Atlas Balanced reader into the existing crawler and search service. With a fresh collection, one command starts collection, local HTTP search and scheduled snapshot updates.
+**SIFT 0.17a** runs continuous crawling, incremental Atlas indexing and HTTP search with one command. Start a fresh collection with
 
 ~~~sh
 sift --dir ./web --balanced --max-storage 3TB --snapshot-interval 1h --snapshot-timeout 2m
 ~~~
 
-Open [127.0.0.1:8787](http://127.0.0.1:8787/) while the collection grows. The service uses the mutable index during startup and if a snapshot cannot answer safely. It rebuilds changed ranges in a separate process and shares the verified reader across HTTP workers. You can shorten the interval to `30s` or run `sift --dir ./web atlas refresh` manually. The timeout applies to each worker. An interval schedules a pass and does not guarantee completion by its next tick.
+Open [127.0.0.1:8787](http://127.0.0.1:8787/). Accepted pages enter the live store in batches. The service builds new postings in the background, masks superseded documents and swaps the search view while requests continue. A growing queue can trigger work earlier than the interval. Use `--snapshot-workers` to cap parallelism or `sift --dir ./web atlas refresh` to publish manually.
 
-On 20,955 Common Crawl pages, the resident reader cut warm p95 latency by **61.9%** and served **2.99×** as many searches per second as the previous Live Balanced reader. It matched **1,045/1,045** top-ten URLs from the full positional index. Keeping the source and fallback index raised total storage from 1,084 to 5,809 bytes per page. [Measurements and limitations](#search-performance)
+The [million-page test](#one-million-generated-pages) imported and published **1,000,000 short generated pages in 184.1 seconds**. Replacing 1,000 scattered URLs compiled exactly 1,000 pages. On [20,955 Common Crawl pages](#continuous-balanced-on-20955-web-pages), Atlas matched **1,045/1,045** top-ten URLs and used **6,274 bytes per page** including the source journal, live fallback and Atlas files. The two corpora have very different sizes and vocabulary.
 
-The size of a standalone Atlas file excludes the mutable index and compressed source records needed for continuous updates. Start in a **new directory** if your older collection has already discarded original text. [Operation, limits and measurement](docs/continuous.md)
+**Upgrading** an earlier journaled 0.17a directory triggers a one-time rebuild. Back up before opening it with a new writer. Older stores that discarded source text require a fresh import or crawl. [Operations, upgrade and limits](docs/continuous.md)
 
 <details>
 <summary>Previous results for standalone Atlas files in 0.16</summary>
@@ -239,7 +239,7 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 --wal-mib-per-hour 512
 | `--ssd-write-budget-gb-day` | Off | Sets a daily target and reserves half for work outside the WAL counter. |
 | `--display-budget-bytes` | Off | Chooses an automatic display tier using the encoded title and body size. |
 
-The RAM target applies to managed allocations. With `--balanced`, if the decoded snapshot exceeds 40% of that target, queries use the mutable index. Check `atlas_reader.over_limit` on `/api/stats`. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
+The RAM target applies to managed allocations. With `--balanced`, Atlas targets 40% of managed memory and reads posting blocks from disk when a full resident view would be too large. Check `atlas_reader.disk` and `atlas_reader.over_limit` on `/api/stats`. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
 
 Large local imports and WET batches can now bypass disk staging automatically. Use `--staged` to force staging or `import pages.jsonl --direct-pack` to force direct packing. When write pacing is on, SIFT reserves a separate allowance for automatic segment merges. Manual packing can exceed that allowance.
 
@@ -259,26 +259,49 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ## Search performance
 
+### One million generated pages
+
+The [scale run](https://github.com/Hammurabi/sift/actions/runs/49552520915) stored 1,000,000 distinct URLs with seeded random text and 50,019,804 indexed tokens. Import took **172.39 s**. Three compilers published 245 Atlas files in **11.69 s**. The full directory used **693.01 bytes/page**, including **62.23 bytes/page** of Atlas files. These short records use a shared vocabulary. Use the web measurement below for longer pages.
+
+| Update on the growing store | Write | Publish | Publish through reader swap | Ranges | Pages compiled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Append 1 | 28.7 ms | 56.8 ms | 60.3 ms | 1 | 1 |
+| Append 1,000 | 199.0 ms | 78.6 ms | 114.1 ms | 1 | 1,000 |
+| Append 10,000 | 1,804.8 ms | 157.3 ms | 158.3 ms | 3 | 10,000 |
+| Replace 1,000 scattered URLs | 293.5 ms | 836.8 ms | 855.6 ms | 245 | 1,000 |
+| Remove 1 | 4.0 ms | 26.2 ms | 33.1 ms | 1 | 0 |
+
+Each operation ran once, in order, while a client checked an existing result during publication. The swap column includes publication and excludes the write and any wait for a scheduled pass. Compaction and repair can recompile more pages. The final store had **1,011,000 pages**.
+
+| Reader at 1,000,000 pages | RAM target | Warm HTTP p50 | Warm HTTP p95 | Estimated Atlas memory |
+| --- | ---: | ---: | ---: | ---: |
+| On demand from disk | 4 GiB | 9.03 ms | 13.24 ms | 14.4 MiB |
+| Resident | 8 GiB | 1.03 ms | 1.52 ms | 1,535.4 MiB |
+
+Both modes returned identical ordered results on nine probes. Each row covers 36 timed requests with the HTTP result cache off. [Raw scale results](docs/million-0.17a.json) · [Paired updates on 43,520 pages](docs/continuous.md#paired-update-test) · [Method and caveats](docs/continuous.md#reproducing-the-benchmark)
+
 ### Continuous Balanced on 20,955 web pages
 
-One logical CPU, one client, warm lexical retrieval with snippets and no HTTP result cache. The table shows medians across four alternating runs of the 106-query workload. The original ten queries were also evaluated separately. URL overlap measures agreement with the full positional index. The test has no human relevance judgments.
+One logical CPU, one client, warm lexical retrieval with snippets and no HTTP result cache. The table shows medians across four alternating runs of 106 queries. The original ten queries were evaluated separately. URL overlap measures agreement with the full positional index. The test has no human relevance judgments.
 
 | Metric | Live Balanced 0.16 | Atlas Balanced 0.17a |
 | --- | ---: | ---: |
-| Warm p50 | 152.64 µs | 49.62 µs |
-| Warm p95 | 298.22 µs | 113.54 µs |
-| Warm p99 | 427.62 µs | 154.89 µs |
-| Queries per second | 5,757 | 17,221 |
+| Warm p50 | 142.07 µs | 109.28 µs |
+| Warm p95 | 271.14 µs | 216.63 µs |
+| Warm p99 | 387.33 µs | 312.46 µs |
+| Queries per second | 6,277 | 7,766 |
 | Shared top-ten URLs on 10 original queries | 46/100 | 100/100 |
 | Shared top-ten URLs on 106 queries | 404/1,045 | 1,045/1,045 |
 | Identical ordered lists on 106 queries | 0/106 | 106/106 |
-| Peak reader RSS | 53.13 MiB | 233.11 MiB |
-| Total directory bytes per page | 1,084.25 | 5,809.00 |
-| Atlas files alone, bytes per page | — | 1,254.63 |
+| Peak reader RSS | 53.04 MiB | 308.56 MiB |
+| Total directory bytes per page | 1,084.25 | 6,274.01 |
+| Atlas files alone, bytes per page | — | 1,972.38 |
 
-The first snapshot took **93.61 s**. An unchanged manual refresh took **8.36 ms**. Replacing the last URL took **3.33 s** to republish and kept **7 of 8** files unchanged. This edit affected the small final range. Other edits can touch larger ranges or more than one range.
+The initial snapshot took **22.33 s** after import. A manual audit with no changes took **6.56 ms**. Replacing the final URL took **36.41 ms** to publish, retained **23/23** files and wrote **one** new delta.
 
-[How to reproduce these results](docs/continuous.md#reproducing-the-benchmark) · [Raw measurements](docs/measurements-0.17a.json) · [Search during updates](docs/continuous.md#search-during-updates) · [Comparison run](https://github.com/Hammurabi/sift/actions/runs/49538891897)
+The [earlier 0.17a measurement](https://github.com/Hammurabi/sift/blob/f4a929bab61ac78efe1dc1d66114a5845b6d16a6/docs/measurements-0.17a.json) recorded 5,809 bytes/page, 113.54 µs p95 and 3.33 seconds to republish that edit. The current build keeps exact single-word postings, including rare terms, and spends more space on web text. Host differences affect comparisons between runs. The 0.16 and 0.17a results in the table above were measured together.
+
+[Reproduce](docs/continuous.md#reproducing-the-benchmark) · [Raw web results](docs/measurements-0.17a.json) · [Search during updates](docs/continuous.md#search-during-updates) · [Comparison run](https://github.com/Hammurabi/sift/actions/runs/49552520798)
 
 <details>
 <summary>Historical standalone Atlas measurements in 0.16</summary>

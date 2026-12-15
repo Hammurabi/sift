@@ -1,0 +1,160 @@
+{
+  "pages": 43520,
+  "ram_mib": 4096,
+  "previous": {
+    "binary_sha256": "4408e636f63c1b47fef4df00f452687da8b321fdc8302153ac1a578194aaa3c2",
+    "base": {
+      "changed": 43520,
+      "import_s": 10.892658482000115,
+      "refresh_s": 36.00304339699869,
+      "affected_rows": 43520,
+      "publication": {
+        "bytes": 5739457,
+        "documents": 43520,
+        "files": 11,
+        "rebuilt_buckets": 11
+      },
+      "input_sha256": "ba85720b3937a38ffd268b4cf5b36dba65eac15f3279cdbdd0e11a0205abaeb3"
+    },
+    "append_1": {
+      "changed": 1,
+      "import_s": 0.07484014899819158,
+      "refresh_s": 2.2489092640025774,
+      "affected_rows": 2561,
+      "publication": {
+        "bytes": 5739599,
+        "documents": 43521,
+        "files": 11,
+        "rebuilt_buckets": 1
+      },
+      "input_sha256": "93b97175501bf78c46fe7fd3ba2aab3366deb084ddc322fcdfb103bd09eab615"
+    },
+    "append_1000": {
+      "changed": 1000,
+      "import_s": 0.26439925900194794,
+      "refresh_s": 2.989484502002597,
+      "affected_rows": 3560,
+      "publication": {
+        "bytes": 5886705,
+        "documents": 44520,
+        "files": 11,
+        "rebuilt_buckets": 1
+      },
+      "input_sha256": "ebd7ff968ff88d904ed52d9866fde60a9743b9e6c883425e5dfddd33f56e14d6"
+    },
+    "append_10000": {
+      "changed": 10000,
+      "import_s": 2.351811386000918,
+      "refresh_s": 10.285858082999766,
+      "affected_rows": 12560,
+      "publication": {
+        "bytes": 7067055,
+        "documents": 53520,
+        "files": 14,
+        "rebuilt_buckets": 4
+      },
+      "input_sha256": "0b5704eefef84a9de6aa10006de0842da356524cbd68a806e525198f32e30838"
+    },
+    "replace_1000": {
+      "changed": 1000,
+      "import_s": 0.37285448300099233,
+      "refresh_s": 36.58326517399837,
+      "affected_rows": 43520,
+      "publication": {
+        "bytes": 5790549,
+        "documents": 43520,
+        "files": 11,
+        "rebuilt_buckets": 11
+      },
+      "input_sha256": "5fc815c3d82c212d3fc1a03bc79e5a9d2501871637e7ac6b717f4f3efc676f90"
+    }
+  },
+  "current": {
+    "binary_sha256": "350bc81dcdb65e2f10a3afbb8aad4216c034721c0b6ca264d296b0f15a83e822",
+    "base": {
+      "changed": 43520,
+      "import_s": 11.309400343001471,
+      "refresh_s": 0.6287919409987808,
+      "affected_rows": 43520,
+      "publication": {
+        "bytes": 2489406,
+        "compacted_buckets": 0,
+        "compiled_documents": 43520,
+        "documents": 43520,
+        "files": 11,
+        "parallel_workers": 4,
+        "rebuilt_buckets": 11,
+        "tokens": 1871360
+      },
+      "input_sha256": "ba85720b3937a38ffd268b4cf5b36dba65eac15f3279cdbdd0e11a0205abaeb3"
+    },
+    "append_1": {
+      "changed": 1,
+      "import_s": 0.03777364399866201,
+      "refresh_s": 0.04764089399759541,
+      "affected_rows": 2561,
+      "publication": {
+        "bytes": 2490208,
+        "compacted_buckets": 0,
+        "compiled_documents": 1,
+        "documents": 43521,
+        "files": 12,
+        "parallel_workers": 1,
+        "rebuilt_buckets": 1,
+        "tokens": 1871403
+      },
+      "input_sha256": "93b97175501bf78c46fe7fd3ba2aab3366deb084ddc322fcdfb103bd09eab615"
+    },
+    "append_1000": {
+      "changed": 1000,
+      "import_s": 0.2560003219987266,
+      "refresh_s": 0.07089112500034389,
+      "affected_rows": 3560,
+      "publication": {
+        "bytes": 2542457,
+        "compacted_buckets": 0,
+        "compiled_documents": 1000,
+        "documents": 44520,
+        "files": 12,
+        "parallel_workers": 1,
+        "rebuilt_buckets": 1,
+        "tokens": 1914360
+      },
+      "input_sha256": "ebd7ff968ff88d904ed52d9866fde60a9743b9e6c883425e5dfddd33f56e14d6"
+    },
+    "append_10000": {
+      "changed": 10000,
+      "import_s": 2.1557944170017436,
+      "refresh_s": 0.19902289600213408,
+      "affected_rows": 12560,
+      "publication": {
+        "bytes": 3060124,
+        "compacted_buckets": 0,
+        "compiled_documents": 10000,
+        "documents": 53520,
+        "files": 15,
+        "parallel_workers": 4,
+        "rebuilt_buckets": 4,
+        "tokens": 2301360
+      },
+      "input_sha256": "0b5704eefef84a9de6aa10006de0842da356524cbd68a806e525198f32e30838"
+    },
+    "replace_1000": {
+      "changed": 1000,
+      "import_s": 0.36149967899837065,
+      "refresh_s": 0.10116447499967762,
+      "affected_rows": 43520,
+      "publication": {
+        "bytes": 2553882,
+        "compacted_buckets": 0,
+        "compiled_documents": 1000,
+        "documents": 43520,
+        "files": 12,
+        "parallel_workers": 4,
+        "rebuilt_buckets": 11,
+        "tokens": 1871360
+      },
+      "input_sha256": "5fc815c3d82c212d3fc1a03bc79e5a9d2501871637e7ac6b717f4f3efc676f90"
+    }
+  }
+}

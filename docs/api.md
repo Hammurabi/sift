@@ -95,7 +95,7 @@ The two live document counts sum to `documents`. For capacity use `database_used
 
 ## Monitor automatic collection
 
-Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. On [continuous Balanced stores](continuous.md), `atlas.pending_ranges` counts queued ID ranges and `atlas.publication` advances as they publish. Compare it with `atlas_reader.publication` on HTTP stats to check whether the reader has loaded the latest files. `atlas_reader.over_limit` means the view exceeds its memory allowance and SIFT is using the mutable index. The estimate in `atlas_reader.resident_bytes_estimate` excludes temporary decode buffers and other process allocations.
+Read `GET /api/stats` or run `sift --dir ./sift-data stats`. Counts and disk usage cover the whole store. On [continuous Balanced stores](continuous.md), `atlas.pending_ranges` counts queued ID ranges and `atlas.publication` advances as they publish. Compare it with `atlas_reader.publication` on HTTP stats to check whether the reader has loaded the latest files. `atlas_reader.disk` means Atlas fetches selected posting blocks from disk. `atlas_reader.over_limit` means the directory and routing structures alone exceed their advisory share. The view still serves Atlas. `atlas_reader.documents`, `atlas_reader.tokens`, `atlas_reader.segments` and `atlas_reader.routing_groups` describe published and loaded data. The estimate in `atlas_reader.resident_bytes_estimate` excludes temporary decode buffers and other process allocations.
 
 The `runtime` object reports the most recent automatic process. It is null for a collection that has never used automatic mode.
 
@@ -148,7 +148,7 @@ Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `s
 
 The envelope includes `query`, `limit`, `offset`, `has_more`, `window_limited`, `candidates`, `semantic`, `explore`, `reranked`, `warnings` and `elapsed_ms`. Page while `has_more` is true. A limited window means the caller should narrow the query. The candidate count describes retrieved candidates and can be smaller than the total number of matching documents. Check warnings when a model endpoint fails.
 
-With continuous Balanced, `/api/search` sets `engine` to `atlas-balanced` for results from a resident snapshot. That path bypasses the response cache and reports `cached: false`. A `partial: true` response indicates that a query operand was missing in some segments and could not be proven absent. Freshly accepted pages may still be awaiting publication. Other searches can use the mutable index while refreshes run. The two paths can produce different ordering, coverage and snippets.
+With continuous Balanced, `/api/search` sets `engine` to `atlas-balanced` for either resident or disk-backed Atlas results. That path bypasses the response cache and reports `cached: false`. A `partial: true` response indicates that a phrase operand was missing in some segments and could not be proven absent. Freshly accepted pages may still be awaiting publication. Other searches can use the mutable index while refreshes run. The two paths can produce different ordering, coverage and snippets.
 
 ### Site categories
 

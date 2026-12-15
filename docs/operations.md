@@ -19,7 +19,7 @@ The default is 1 decimal TB. The minimum is 16 MiB. The maximum depends on the S
 
 ### Scheduled Atlas search
 
-Use `--balanced` on a new collection to enable compressed source capture, incremental Atlas generation and the resident search reader. The automatic service starts a pass at launch, then every `--snapshot-interval` (default `1h`). Set `--snapshot-timeout` for the worker deadline per modified range (default `2m`). A one-shot `atlas refresh` uses the same publication lock. [Example and recovery](continuous.md)
+Use `--balanced` on a new collection to enable shared source storage, incremental Atlas generation and automatic resident or disk-backed search. The service runs a pass at launch, then uses `--snapshot-interval` (default `1h`) as a scheduling target. A growing queue can trigger an earlier pass. Use `--snapshot-workers` to limit parallel compilation. Set `--snapshot-timeout` for the worker deadline per modified range (default `2m`). A one-shot `atlas refresh` uses the same publication lock. Run `--compact-atlas atlas refresh` to merge fragmented ranges manually. Run `check` on a quiet store to verify published file checksums and corpus counters. [Example and recovery](continuous.md)
 
 ### Snapshot and restore
 
@@ -29,7 +29,7 @@ sift --dir /mnt/backups/web-2026-12-15 stats
 sift --dir /mnt/backups/web-2026-12-15 check
 ```
 
-Use a new destination under an existing private directory, preferably on a separate device. The online backup copies one committed SQLite snapshot, including committed WAL data, queue state, removal rules and the last recorded write history. The copy has no running collector. For a Balanced store it includes the compressed sources and clears derived Atlas publication records. Run `atlas refresh` on the copy or start the service to regenerate those files. SIFT runs SQLite's `quick_check` and publishes `sift.sqlite3` only after flushing and closing the output. Existing destinations are refused. An interrupted attempt may leave a `snapshot.partial` file. Discard that incomplete directory after inspecting it and retry with a new path.
+Use a new destination under an existing private directory, preferably on a separate device. The online backup copies one committed SQLite snapshot, including committed WAL data, queue state, removal rules and the last recorded write history. The copy has no running collector. For a Balanced store it includes the compressed sources and clears derived Atlas publication records. Run `atlas refresh` on the copy or start the service to regenerate those files. Back up the entire collection before upgrading and use a single writer version. An earlier 0.17a journal automatically queues its existing sources for conversion when opened by a new writer. Older binaries cannot decode the new shared source records. SIFT runs SQLite's `quick_check` and publishes `sift.sqlite3` only after flushing and closing the output. Existing destinations are refused. An interrupted attempt may leave a `snapshot.partial` file. Discard that incomplete directory after inspecting it and retry with a new path.
 
 Allow space for a full copy, including free database pages, outside the source budget. Schedule snapshots during quiet periods. Writers can continue while a snapshot holds an old generation, which can prevent WAL reuse. The copy checks source pressure between batches and aborts above the usual 90% threshold. On a very busy store, stop the collector before retrying. Copying only the main file of a live store can omit committed data.
 
@@ -86,7 +86,7 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 serve
 
 Set `--ram-mb N` on each launch. One unit is 1 MiB. The alias `--ram-mib` has the same meaning. The default is 1,024 and the accepted range is 32 through 1,048,576. The budget belongs to one process. Opening two processes with 4,096 each gives each one its own plan.
 
-With `--balanced`, the mutable components below share half of the usual pool. The HTTP cache keeps its separate cap. SIFT allows 40% of the RAM target for Atlas readers and plans 10% for a temporary compiler, clamped to 32–512 MiB. Check `atlas_reader.over_limit` on `/api/stats` for a fallback to mutable search. [Balanced memory behavior](continuous.md#storage-and-memory)
+With `--balanced`, the mutable components below share half of the usual pool. The HTTP cache keeps its separate cap. SIFT targets 40% for Atlas readers and divides a 10% planning share, capped at 512 MiB, among temporary compiler processes with a floor of 32 MiB each. Check `atlas_reader.disk` on `/api/stats` to see if the reader loads postings on demand. [Balanced memory behavior](continuous.md#storage-and-memory)
 
 | Use | Share of target | How the engine divides it |
 | --- | ---: | --- |
