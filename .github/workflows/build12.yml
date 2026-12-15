@@ -1,0 +1,38 @@
+name: build12
+on:
+  push:
+    paths: ['.github/workflows/build12.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release12-r1-${{ runner.os }}-${{ runner.arch }}
+      - name: Test release 2
+        run: |
+          set -euo pipefail
+          cargo test --locked --release --all-targets --no-fail-fast
+          cargo build --release --locked --bin sift --example benchmark_reader
+          python3 -I benchmarks/suite/smoke.py sift
+          python3 -I tests/release11.py target/release/sift
+          if [[ -f tests/distill12.py ]]; then python3 -I tests/distill12.py target/release/sift; fi
+          python3 -I tests/hybrid12.py target/release/sift
+          cargo test --release --locked --lib offset_modes -- --nocapture
+          cargo test --release --locked --lib measure_radix -- --ignored --nocapture
+      - run: tar czf "$RUNNER_TEMP/rc12.tar.gz" target/release/examples/benchmark_reader target/release/sift
+      - uses: actions/upload-artifact@v5
+        with:
+          name: rc12
+          path: ${{ runner.temp }}/rc12.tar.gz
+          retention-days: 2

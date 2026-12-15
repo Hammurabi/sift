@@ -57,7 +57,7 @@ def ingest(root, plans, stores, full):
     for name, (binary, flags, direct) in plans.items():
         command = ["/usr/bin/time", "-f", "%M %O", "-o", str(root / f"io-{name}"), str(binary)]
         if name == "0.12-exact":
-            command.extend(["env", "SIFT_IMPACT_POSTINGS_BYTES=0"])
+            command[-1:] = ["env", "SIFT_IMPACT_POSTINGS_BYTES=0", str(binary)]
         if name.startswith(("0.11-", "0.12-")) and not direct:
             command.append("--staged")
         launcher = root / f"run-{name}"

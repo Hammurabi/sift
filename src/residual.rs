@@ -21,10 +21,6 @@ fn dot(x: &[f64], y: &[f64]) -> f64 {
     x.iter().zip(y).map(|(a,b)| a*b).sum()
 }
 
-fn range(i: usize) -> std::ops::Range<usize> {
-    i*DIM/PARTS..(i+1)*DIM/PARTS
-}
-
 // k-means uses Euclidean distance, with ties resolved by the first centroid.
 fn nearest(x: &[f64], book: &[Vec<f64>]) -> usize {
     let mut min = f64::INFINITY;
@@ -49,8 +45,10 @@ impl Model {
                 && self.centers.len()==self.offsets.len()
                 && self.centers.iter().chain(&self.offsets).all(|r| valid(r, DIM))
                 && self.books.len()==PARTS
-                && self.books.iter().enumerate().all(|(i, book)|
-                    book.len()==256 && book.iter().all(|r| valid(r, range(i).len()))),
+                && self.books.iter().all(|book| book.len()==256
+                    && (1..=DIM).contains(&book[0].len())
+                    && book.iter().all(|r| valid(r, book[0].len())))
+                && self.books.iter().map(|book| book[0].len()).sum::<usize>()==DIM,
                 "invalid residual codebooks");
         Ok(())
     }
@@ -68,12 +66,15 @@ impl Model {
             estimate[i] = self.offsets[cluster][i] + if x[i] >= 0. {a} else {-a};
             remaining[i] = x[i] - estimate[i];
         }
-        for (i, book) in self.books.iter().enumerate() {
-            let word = nearest(&remaining[range(i)], book);
+        let mut start = 0;
+        for book in &self.books {
+            let end = start+book[0].len();
+            let word = nearest(&remaining[start..end], book);
             code.push(word as u8);
-            for (y, add) in estimate[range(i)].iter_mut().zip(&book[word]) {
+            for (y, add) in estimate[start..end].iter_mut().zip(&book[word]) {
                 *y += add;
             }
+            start = end;
         }
         let n = norm(&estimate);
         ensure!(n.is_finite() && n > 0., "zero residual reconstruction");
@@ -96,10 +97,13 @@ impl Lookup {
         let cluster = model.offsets.iter().map(|r| dot(x, r)).collect();
         let mut upper = 0.;
         let mut terms = Vec::with_capacity(PARTS);
-        for (i,book) in model.books.iter().enumerate() {
-            let scores: Vec<f64> = book.iter().map(|r| dot(&x[range(i)], r)).collect();
+        let mut start = 0;
+        for book in &model.books {
+            let end = start+book[0].len();
+            let scores: Vec<f64> = book.iter().map(|r| dot(&x[start..end], r)).collect();
             upper += scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             terms.push(scores);
+            start = end;
         }
         let inverse_norm = std::array::from_fn(|i| 2_f64.powf((128. - i as f64)/64.));
         // Cancel the uniform sign normalization in score_table.

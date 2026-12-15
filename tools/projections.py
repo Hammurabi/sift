@@ -86,9 +86,17 @@ def hadamard(x):
     return unit(y)
 
 
-def slices():
-    for i in range(PARTS):
-        yield slice(i*256//PARTS, (i+1)*256//PARTS)
+def slices(residual):
+    # Equalize the sum of per-coordinate RMS errors for each 8-bit book.
+    # Learned high-variance prefixes can deserve more bits than the tail.
+    curve = np.sqrt(np.mean(residual**2, axis=0)).cumsum()
+    previous = 0
+    for i in range(1, PARTS):
+        closest = int(np.argmin(np.abs(curve-curve[-1]*i/PARTS)))+1
+        stop = min(max(previous+1,closest),256-PARTS+i)
+        yield slice(previous,stop)
+        previous = stop
+    yield slice(previous,256)
 
 
 def nearest(x, centers):
@@ -118,13 +126,14 @@ def fit_residual(x, transform, iterations, clusters):
     z = project(x, transform)
     magnitude = np.abs(z).mean(axis=0)
     residual = z - np.where(z >= 0, magnitude, -magnitude)
+    partition = list(slices(residual))
     centers = kmeans(z, clusters, iterations, rng)
     ids = nearest(z, centers)
     offsets = np.zeros_like(centers)
     np.add.at(offsets, ids, residual)
     offsets /= np.maximum(1,np.bincount(ids,minlength=clusters))[:,None]
     residual -= offsets[ids]
-    books = [kmeans(residual[:, s], 256, iterations, rng).tolist() for s in slices()]
+    books = [kmeans(residual[:, s], 256, iterations, rng).tolist() for s in partition]
     return dict(transform, format=RESIDUAL, residual=dict(
         magnitude=magnitude.tolist(), centers=centers.tolist(),
         offsets=offsets.tolist(), books=books))
@@ -145,13 +154,19 @@ def reconstruct(z, artifact):
     ids = nearest(z, centers)
     estimate = np.where(z >= 0, magnitude, -magnitude) + offsets[ids]
     parts = [np.packbits(z >= 0, axis=1), ids[:,None]]
-    for section, book in zip(slices(),state["books"]):
+    start = 0
+    for book in state["books"]:
         words = np.array(book)
-        if not valid(words, (256,section.stop-section.start)):
+        if (words.ndim != 2 or not 1 <= words.shape[1] <= 256-start
+                or not valid(words, (256, words.shape[1]))):
             raise ValueError("invalid residual codebook")
+        section = slice(start, start+words.shape[1])
+        start = section.stop
         code = nearest(z[:,section]-estimate[:,section], words)
         estimate[:,section] += words[code]
         parts.append(code[:,None])
+    if start != 256:
+        raise ValueError("wrong residual partition width")
     n = np.linalg.norm(estimate, axis=1, keepdims=True)
     if (n<=0).any():
         raise ValueError("zero residual reconstruction")
@@ -247,7 +262,8 @@ def self_test():
 
 
 def residual_test():
-    rng = np.random.default_rng(12)
+    # Separate from the seed 12 used while comparing partition strategies.
+    rng = np.random.default_rng(1200)
     # Shared semantic subspace plus noise. New samples for every split.
     basis = rng.normal(size=(96,512))
     def sample(n):
@@ -270,7 +286,7 @@ def residual_test():
     else:
         raise AssertionError("accepted short codebook")
     artifact["residual"]["books"][0].append(block)
-    return dict(synthetic=True, seed=12, training_rows=len(train), iterations=6,
+    return dict(synthetic=True, seed=1200, training_rows=len(train), iterations=6,
                 numpy=np.__version__, artifact_bytes=len(payload), clusters=32, **metrics)
 
 

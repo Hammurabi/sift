@@ -25,8 +25,9 @@ fn full_lexical_budget_preserves_scores_and_negative_and_phrase_queries() {
     let root = dir.path();
     let data = (0..16).map(|i| json!({
         "url": format!("https://example.org/research/topic{i}"),
-        "title":"Annual survey", "timestamp": 1_790_000_000,
-        "text": format!("origin {} {} coast station {}",
+        // Freeze the age factor across processes, even at a second boundary.
+        "title":"origin survey", "timestamp": 4_102_444_800_i64,
+        "text": format!("origin survey {} {} coast station {}",
                         "tide ".repeat(200+i), i, if i%2 == 0 {"north"} else {"south"})
     }).to_string()).collect::<Vec<_>>().join("\n");
     fs::write(root.join("pages"), data).unwrap();

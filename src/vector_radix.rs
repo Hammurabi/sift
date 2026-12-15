@@ -260,7 +260,8 @@ fn flush(db: &Connection) -> Result<bool> {
 }
 
 pub(crate) fn maintain(db: &Connection) -> Result<()> {
-    if enabled(db)? && db.prepare_cached("SELECT 1 FROM vector_delta LIMIT 1 OFFSET ?")?.exists([BATCH-1])? {
+    if !enabled(db)? { return Ok(()); }
+    while db.prepare_cached("SELECT 1 FROM vector_delta LIMIT 1 OFFSET ?")?.exists([BATCH-1])? {
         ensure!(!db.is_autocommit(), "vector maintenance requires a writer transaction");
         flush(db)?;
     }
@@ -318,7 +319,8 @@ pub(super) fn candidates(db: &Connection, x: &[f64], filtered: bool, pool: &mut 
             pool.offer(id,row.get_ref(0)?.as_blob()?,scorer)?;
         }
     }
-    let mut delta = db.prepare_cached("SELECT id,code FROM vector_delta JOIN vector_codes USING(id)")?;
+    let mut delta = db.prepare_cached("SELECT d.id,v.code FROM vector_delta d
+        CROSS JOIN vector_codes v WHERE v.id=d.id")?;
     let mut rows = delta.query([])?;
     while let Some(row) = rows.next()? {
         pool.offer(row.get(0)?,row.get_ref(1)?.as_blob()?,scorer)?;
@@ -358,4 +360,161 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
     ensure!(expected == DOMAIN*START.len() as u32 && counts == [n; START.len()],
             "incomplete vector directory");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::{self, Geometry};
+
+    fn fixture(n: i64, packed: bool) -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE docs(id INTEGER PRIMARY KEY)")?;
+        db.execute("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<?)
+                    INSERT INTO docs SELECT i FROM ids", [n])?;
+        vector::init(&db)?;
+        if packed { assert!(init(&db, Some("packed"))?); }
+        vector::init(&db)?;
+        assert_eq!(enabled(&db)?, packed);
+        assert_eq!(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='vector_band_0'")?.exists([])?, !packed);
+        Ok(db)
+    }
+
+    fn populate(db: &Connection, n: i64, size: usize, duplicate: bool) -> Result<()> {
+        let tx = db.unchecked_transaction()?;
+        let dim = size*8;
+        vector::index(&tx,1,&vec![1.;dim])?;
+        {
+            let first: Vec<u8> = tx.query_row("SELECT code FROM vector_codes WHERE id=1", [], |r|r.get(0))?;
+            let mut add = tx.prepare("INSERT INTO vector_codes VALUES(?,?)")?;
+            let mut code = first;
+            let mut seed = 142u64;
+            for id in 2..=n {
+                if !duplicate {
+                    for b in &mut code {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        *b = (seed>>56) as u8;
+                    }
+                }
+                add.execute(params![id,code])?;
+                if id % 1024 == 0 { maintain(&tx)?; }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_pages_reject_corrupt_or_crossed_keys() -> Result<()> {
+        for n in 0..=PAGE {
+            for step in [1,7,33,4096,i64::MAX/PAGE as i64] {
+                let mut ids:Vec<_> = (1..=n as i64).map(|i|i*step).collect();
+                for key in [(0,0),(1234,step)] {
+                    let depth = if key.0==0 {0} else {24};
+                    let bytes = encode(key, depth, &ids);
+                    assert_eq!(decode(key, &bytes)?.1, ids);
+                    assert!(decode(key, &bytes[..bytes.len()-1]).is_err());
+                    assert!(decode((key.0+1,key.1), &bytes).is_err());
+                }
+                if n > 0 {
+                    ids[n-1] = i64::MAX;
+                    assert_eq!(decode((0,0), &encode((0,0),0,&ids))?.1, ids);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_pending_updates_cascades_and_rollback() -> Result<()> {
+        let db = fixture(5000,true)?;
+        populate(&db,5000,64,false)?;
+        let positive = [1.;512];
+        assert_eq!(status(&db)?["pending"],904);
+        assert_eq!(vector::search(&db,&positive,1)?[0].0,1);
+        check(&db)?;
+        seal(&db)?;
+        let baseline = vector::search(&db,&positive,12)?;
+        assert_eq!(baseline[0].0,1);
+        let tx = db.unchecked_transaction()?;
+        vector::index(&tx,1,&[-1.;512])?;
+        vector::index(&tx,1,&[0.4;512])?;
+        tx.execute("DELETE FROM docs WHERE id=1",[])?;
+        vector::index(&tx,2,&positive)?;
+        assert_eq!(vector::search(&tx,&positive,1)?[0].0,2);
+        check(&tx)?;
+        seal(&tx)?;
+        check(&tx)?;
+        assert_eq!(vector::search(&tx,&positive,1)?[0].0,2);
+        tx.rollback()?;
+        assert_eq!(vector::search(&db,&positive,12)?,baseline);
+        assert_eq!(status(&db)?["pending"],0);
+        check(&db)?;
+        assert!(init(&db,Some("sqlite")).is_err());
+        db.execute("UPDATE vector_radix SET body=zeroblob(length(body)) WHERE route=0",[])?;
+        assert!(check(&db).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn full_depth_overflow_and_key_movement() -> Result<()> {
+        let db = fixture(5700,true)?;
+        populate(&db,5700,16,true)?;
+        seal(&db)?;
+        check(&db)?;
+        let hits = vector::search(&db,&[1.;128],5000)?;
+        assert!(hits.len()<=2*PAGE && hits.len()>=PAGE);
+        assert_eq!(hits[0].0,1);
+        assert_eq!(hits.last().unwrap().0,5700);
+        db.execute("UPDATE vector_codes SET code=zeroblob(16)",[])?;
+        db.execute("DELETE FROM docs WHERE id%7=0",[])?;
+        check(&db)?;
+        let tx = db.unchecked_transaction()?;
+        maintain(&tx)?;
+        check(&tx)?;
+        tx.commit()?;
+        seal(&db)?;
+        check(&db)?;
+        let legacy = fixture(1,false)?;
+        vector::index(&legacy,1,&[1.;128])?;
+        assert!(init(&legacy, Some("packed")).is_err());
+        assert!(!enabled(&legacy)?);
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_pool_preserves_cutoff_ties() -> Result<()> {
+        let x = vector::rotate(&[1.;512])?;
+        let scorer = Scorer::new(&x,Geometry::get()?)?;
+        let code = pack(&x);
+        let mut pool = Pool::new(12);
+        for id in (1..=500).rev() { pool.offer(id,&code,&scorer)?; }
+        assert_eq!(pool.finish().into_iter().map(|r|r.0).collect::<Vec<_>>(),(1..=12).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "compare incremental SQLite occupancy for deterministic random sign codes"]
+    fn measure_radix() -> Result<()> {
+        let n = 100_000;
+        for bytes in [16,32,64] {
+            for packed in [false,true] {
+                let db = fixture(n,packed)?;
+                let used = || db.query_row(
+                    "SELECT (page_count-freelist_count)*page_size
+                     FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()", [], |r|r.get::<_,i64>(0));
+                let start = used()?;
+                let t = std::time::Instant::now();
+                populate(&db,n,bytes,false)?;
+                seal(&db)?;
+                let seconds = t.elapsed().as_secs_f64();
+                let per_doc = (used()?-start) as f64/n as f64;
+                let query = vec![1.;bytes*8];
+                assert_eq!(vector::search(&db,&query,10)?[0].0,1);
+                check(&db)?;
+                println!("RADIX packed={packed} documents={n} payload={bytes} live_bytes={per_doc:.3} build_seconds={seconds:.3}");
+            }
+        }
+        Ok(())
+    }
 }

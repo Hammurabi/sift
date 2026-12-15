@@ -318,7 +318,7 @@ impl Scorer {
         Ok((score(&self.tables[..n], code)? * scale).clamp(-1.0, 1.0))
     }
 
-    /// The floor comes from the live top-k heap. The unconsumed coordinates
+    /// The floor comes from the live top-k pool. The unconsumed coordinates
     /// could all agree with the query. Even this best case has to reach the
     /// floor. Exact ties stay eligible for the caller's document-ID ordering.
     pub(super) fn score_above(&self, code: &[u8], floor: f64) -> Result<Option<f64>> {
