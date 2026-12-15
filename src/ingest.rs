@@ -224,7 +224,13 @@ impl<'a> Sink<'a> {
         if self.stats.submitted >= self.limit {
             self.stats.stop = "limit";
         }
-        if self.pending.len() >= BATCH_DOCS || self.bytes >= BATCH_BYTES || !self.stats.stop.is_empty() {
+        // Archive workers have their own bounded channels. Only the single
+        // CLI writer increases its batch size to amortize WAL commits.
+        let batch = match &self.destination {
+            Destination::Index(_) => crate::memory::batch_docs(),
+            Destination::Producer(_) => BATCH_DOCS,
+        };
+        if self.pending.len() >= batch || self.bytes >= BATCH_BYTES || !self.stats.stop.is_empty() {
             self.flush()?;
         }
         Ok(())

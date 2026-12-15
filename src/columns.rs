@@ -1,0 +1,356 @@
+//! Short display records. A WET title can often be reconstructed exactly
+//! from its excerpt. Otherwise try compressing small, adjacent records as
+//! columns, but keep the ordinary per-document frames when they win.
+//! Neither representation changes the text fed to the positional index.
+use crate::{store, text_codec};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+
+const DERIVED: u8 = 0xe8;
+const GROUP: u8 = 0xe9;
+const WIDTH: usize = 8;
+const TITLE: usize = 1024;
+const DISPLAY: usize = 1536;
+const MAX_GROUP: usize = 1 + WIDTH * (12 + TITLE + DISPLAY);
+const CHECK: usize = 8;
+
+pub(crate) fn init(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS display_groups(
+        id INTEGER PRIMARY KEY, data BLOB NOT NULL
+    );")?;
+    Ok(())
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.trim_start().lines().next().unwrap_or("");
+    let n = line.char_indices().nth(200).map_or(line.len(), |(n, _)| n);
+    store::clean(&line[..n], TITLE)
+}
+
+fn selector(text: &str, title: &str) -> Option<u16> {
+    if title.len() < 24 || title.len() > TITLE { return None; }
+    if text.starts_with(title) { return Some(title.len() as u16); }
+    if title == first_line(text) { return Some(u16::MAX); }
+    if title == store::clean(text, 120) { return Some(0); }
+    None
+}
+
+// Avoid a circular reference: the normal codec may have encoded the body
+// relative to the title. Here a derived title requires an independent body.
+pub(crate) fn encode<'a>(text: &str, title: &'a str, url: &str) -> Result<(&'a str, Vec<u8>)> {
+    let frame = store::pack(text)?;
+    if let Some(code) = selector(text, title) {
+        let legacy = text_codec::pack(text, title, url, frame.clone())?;
+        if 3 + CHECK + frame.len() < title.len() + legacy.len() {
+            let mut output = Vec::with_capacity(3 + CHECK + frame.len());
+            output.push(DERIVED);
+            output.extend_from_slice(&code.to_le_bytes());
+            output.extend_from_slice(&frame);
+            let hash = blake3::hash(&output);
+            output.extend_from_slice(&hash.as_bytes()[..CHECK]);
+            return Ok(("", output));
+        }
+        return Ok((title, legacy));
+    }
+    Ok((title, text_codec::pack(text, title, url, frame)?))
+}
+
+#[derive(Debug, PartialEq)]
+struct Cell {
+    id: i64,
+    title: String,
+    text: String,
+}
+
+// A fixed-size pointer shared by all members. The first ID is a group
+// key, never the owner. Deleting that document cannot orphan its peers.
+fn reference(key: i64) -> [u8; 9] {
+    let mut tag = [GROUP; 9];
+    tag[1..].copy_from_slice(&key.to_le_bytes());
+    tag
+}
+
+fn key(tag: &[u8]) -> Result<i64> {
+    ensure!(tag.len() == 9 && tag[0] == GROUP, "invalid display pointer");
+    let id = i64::from_le_bytes(tag[1..].try_into()?);
+    ensure!(id > 0, "invalid display group");
+    Ok(id)
+}
+
+// All offsets are byte lengths. The input is bounded by the group cardinality,
+// the maximum title size, and the maximum eligible display size.
+fn compress(cells: &[Cell]) -> Result<Vec<u8>> {
+    ensure!((1..=WIDTH).contains(&cells.len()), "bad display group size");
+    let mut raw = Vec::new();
+    raw.push(cells.len() as u8);
+    for cell in cells {
+        ensure!(cell.title.len() <= TITLE && cell.text.len() <= DISPLAY, "large display cell");
+        raw.extend_from_slice(&cell.id.to_le_bytes());
+    }
+    for cell in cells { raw.extend_from_slice(&(cell.title.len() as u16).to_le_bytes()); }
+    for cell in cells { raw.extend_from_slice(&(cell.text.len() as u16).to_le_bytes()); }
+    for cell in cells { raw.extend_from_slice(cell.title.as_bytes()); }
+    for cell in cells { raw.extend_from_slice(cell.text.as_bytes()); }
+    let mut frame = zstd::bulk::compress(&raw, 3)?;
+    let hash = blake3::hash(&frame);
+    frame.extend_from_slice(&hash.as_bytes()[..CHECK]);
+    Ok(frame)
+}
+
+fn expand(data: &[u8], group: i64) -> Result<Vec<Cell>> {
+    ensure!(data.len() > CHECK && data.len() <= MAX_GROUP + 256, "bad display frame size");
+    let (frame, check) = data.split_at(data.len() - CHECK);
+    ensure!(&blake3::hash(frame).as_bytes()[..CHECK] == check, "display group checksum");
+    let raw = zstd::bulk::decompress(frame, MAX_GROUP)?;
+    let n = *raw.first().context("missing display group size")? as usize;
+    ensure!((1..=WIDTH).contains(&n) && raw.len() >= 1 + n * 12, "invalid display header");
+    let mut titles = 1 + n * 12;
+    let length = |column: usize, i: usize| {
+        let p = 1 + n * (8 + 2 * column) + i * 2;
+        u16::from_le_bytes([raw[p], raw[p+1]]) as usize
+    };
+    let mut texts = titles + (0..n).map(|i| length(0, i)).sum::<usize>();
+    let mut cells = Vec::with_capacity(n);
+    let mut previous = 0;
+    for i in 0..n {
+        let p = 1 + i * 8;
+        let id = i64::from_le_bytes(raw[p..p+8].try_into()?);
+        ensure!(id > previous && id >= group && id - group < WIDTH as i64, "invalid display id");
+        previous = id;
+        let tn = length(0, i);
+        let sn = length(1, i);
+        ensure!(tn <= TITLE && sn <= DISPLAY && texts + sn <= raw.len(), "invalid display lengths");
+        // The text column starts after the sum of all title lengths.
+        let title = std::str::from_utf8(&raw[titles..titles+tn])?.to_owned();
+        let text = std::str::from_utf8(&raw[texts..texts+sn])?.to_owned();
+        cells.push(Cell { id, title, text });
+        titles += tn;
+        texts += sn;
+    }
+    ensure!(texts == raw.len(), "trailing display data");
+    Ok(cells)
+}
+
+fn fetch(db: &Connection, group: i64) -> Result<Vec<Cell>> {
+    let mut stmt = db.prepare_cached("SELECT data FROM display_groups WHERE id=?")?;
+    let mut rows = stmt.query([group])?;
+    let row = rows.next()?.context("missing display group")?;
+    expand(row.get_ref(0)?.as_blob()?, group)
+}
+
+/// Only newly inserted adjacent documents in this transaction can group.
+/// A batch tail remains in its original representation. No merge or restart
+/// revisits a previously committed document just to improve compression.
+#[derive(Default)]
+pub(crate) struct Batch {
+    cells: Vec<Cell>,
+    bytes: usize,
+}
+
+impl Batch {
+    pub(crate) fn add(&mut self, db: &Connection, id: i64, title: &str,
+                      text: &str, size: usize) -> Result<()> {
+        if title.is_empty() || text.len() > DISPLAY { return Ok(()); }
+        if self.cells.last().is_some_and(|c| c.id != id - 1) {
+            self.cells.clear();
+            self.bytes = 0;
+        }
+        self.cells.push(Cell { id, title: title.into(), text: text.into() });
+        self.bytes += title.len() + size;
+        if self.cells.len() < WIDTH { return Ok(()); }
+        let cells = std::mem::take(&mut self.cells);
+        let bytes = std::mem::take(&mut self.bytes);
+        let first = cells[0].id;
+        let data = compress(&cells)?;
+        // Account for group table and page slack as well as all pointers.
+        // Avoid oversized SQLite overflow records and marginal gains.
+        if data.len() > 3600 || 4 * (data.len() + 128 + WIDTH * 9) > 3 * bytes {
+            return Ok(());
+        }
+        // The same batch may have replaced or evicted an earlier member.
+        // Never introduce a reference to text already withdrawn.
+        let live: usize = db.prepare_cached("SELECT count(*) FROM docs WHERE id BETWEEN ? AND ?")?
+            .query_row([first, id], |r| r.get(0))?;
+        if live != WIDTH { return Ok(()); }
+        db.prepare_cached("INSERT INTO display_groups(id,data) VALUES(?,?)")?
+            .execute(params![first, data])?;
+        let changed = db.prepare_cached("UPDATE docs SET title='',body=? WHERE id BETWEEN ? AND ?")?
+            .execute(params![&reference(first)[..], first, id])?;
+        ensure!(changed == WIDTH, "display group publication failed");
+        Ok(())
+    }
+}
+
+/// A reader and its one-entry cache belong to one read snapshot only.
+#[derive(Default)]
+pub(crate) struct Reader {
+    active: i64,
+    cells: Vec<Cell>,
+    references: usize,
+}
+
+impl Reader {
+    pub(crate) fn decode(&mut self, db: &Connection, id: i64, packed: &[u8],
+                         title: &str, url: &str) -> Result<(String, String)> {
+        match packed.first() {
+            Some(&DERIVED) => {
+                ensure!(title.is_empty() && packed.len() > CHECK + 3, "bad derived title");
+                let (data, hash) = packed.split_at(packed.len() - CHECK);
+                ensure!(&blake3::hash(data).as_bytes()[..CHECK] == hash,
+                        "derived display checksum");
+                let text = store::unpack(&data[3..])?;
+                let title = match u16::from_le_bytes([data[1],data[2]]) {
+                    u16::MAX => first_line(&text),
+                    0 => store::clean(&text, 120),
+                    n => text.get(..n as usize).context("invalid display prefix")?.to_owned(),
+                };
+                ensure!((24..=TITLE).contains(&title.len()), "invalid derived title");
+                Ok((title, text))
+            }
+            Some(&GROUP) => {
+                ensure!(title.is_empty(), "unexpected display title");
+                let group = key(packed)?;
+                if self.active != group {
+                    self.cells = fetch(db, group)?;
+                    self.active = group;
+                }
+                let cell = self.cells.iter().find(|c| c.id == id).context("missing display cell")?;
+                self.references += 1;
+                Ok((cell.title.clone(), cell.text.clone()))
+            }
+            _ => Ok((title.into(), text_codec::unpack(packed, title, url)?)),
+        }
+    }
+
+    // Called after validating every live pointer above. Equality also rules
+    // out unreferenced groups and stale members left behind after deletion.
+    pub(crate) fn verify(&self, db: &Connection) -> Result<()> {
+        let mut stmt = db.prepare("SELECT id,data FROM display_groups")?;
+        let mut rows = stmt.query([])?;
+        let mut total = 0;
+        while let Some(row) = rows.next()? {
+            total += expand(row.get_ref(1)?.as_blob()?, row.get(0)?)?.len();
+        }
+        ensure!(total == self.references, "orphaned display cells");
+        Ok(())
+    }
+}
+
+// Recompress only the affected small group and leave every other pointer
+// intact. This runs before the main DELETE, in the same writer transaction.
+pub(crate) fn forget(db: &Connection, url: &str) -> Result<()> {
+    let member: Option<(i64, Vec<u8>)> = db.prepare_cached(
+        "SELECT id,body FROM docs WHERE url=? AND substr(body,1,1)=x'e9'"
+    )?.query_row([url], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    if let Some((id, tag)) = member {
+        let group = key(&tag)?;
+        let mut cells = fetch(db, group)?;
+        let index = cells.iter().position(|c| c.id == id).context("missing display cell")?;
+        cells.remove(index);
+        if cells.is_empty() {
+            db.prepare_cached("DELETE FROM display_groups WHERE id=?")?.execute([group])?;
+        } else {
+            db.prepare_cached("UPDATE display_groups SET data=? WHERE id=?")?
+                .execute(params![compress(&cells)?, group])?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{query::{search, Search}, store::{Document, Outcome, Store}};
+
+    #[test]
+    fn check_title_derivation_and_legacy_frames() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let mut reader = Reader::default();
+        let title = "A guide to the 2026 oceanographic survey of the northern Pacific".repeat(3);
+        for text in [
+            format!("{title}\nThe observation results"),
+            format!(" \t{}\t\t  {}\r\nThe observation results", title, title),
+            "مسح المحيطات ونتائج الرحلة والموارد ".repeat(17),
+        ] {
+            for title in [first_line(&text), store::clean(&text, 120)] {
+                let (stored, mut data) = encode(&text, &title, "https://example.org")?;
+                assert!(stored.is_empty());
+                assert_eq!(data[0], DERIVED);
+                let decoded = reader.decode(&db, 1, &data, stored, "https://example.org")?;
+                assert_eq!(decoded, (title.clone(), text.clone()));
+                data[1] ^= 1;
+                assert!(reader.decode(&db, 1, &data, stored, "").is_err());
+                let old = text_codec::pack(&text, &title, "", store::pack(&text)?)?;
+                assert_eq!(reader.decode(&db, 1, &old, &title, "")?, (title, text.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn story(i: usize) -> Document {
+        Document {
+            url: format!("https://example.org/stations/{i}"),
+            title: format!("Annual station report {i} for the coastal water survey"),
+            text: format!("station{i} {}", "The coastal water survey examined the effect of water temperature on the shoreline habitat over twelve months. Average readings were checked against field notes from earlier visits by the same team. ".repeat(4)),
+            timestamp: 1_780_000_000,
+            tier: "passage".into(),
+            ..Document::default()
+        }
+    }
+
+    fn title(db: &Connection, i: usize) -> Result<String> {
+        let page = search(db, &Search {
+            q: format!("station{i}"), lexical: true, ..Search::default()
+        })?;
+        Ok(page["results"][0]["title"].as_str().context("missing title")?.to_owned())
+    }
+
+    #[test]
+    fn group_survives_first_deletion_updates_repacking_and_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path(), None)?;
+        assert_eq!(store.put_batch((0..WIDTH).map(story).collect())?,
+            vec![Outcome::Indexed; WIDTH]);
+        let first = store.db.query_row("SELECT id FROM display_groups", [], |r| r.get::<_, i64>(0))?;
+        assert_eq!(fetch(&store.db, first)?.len(), WIDTH);
+        for i in 0..WIDTH { assert_eq!(title(&store.db, i)?, story(i).title); }
+        store.pack()?;
+        assert!(store.remove(&story(0).url)?);
+        let mut change = story(1);
+        change.text = "station1 Updated water survey".into();
+        change.title = "Updated report".into();
+        change.timestamp += 1;
+        assert_eq!(store.put(change)?, Outcome::Updated);
+        assert_eq!(title(&store.db, 1)?, "Updated report");
+        let members = fetch(&store.db, first)?;
+        assert_eq!(members.len(), WIDTH - 2);
+        assert!(members.iter().all(|c| c.id >= first + 2));
+        store.pack()?;
+        store.check()?;
+        drop(store);
+        let mut store = Store::open(tmp.path(), None)?;
+        for i in 2..WIDTH {
+            assert_eq!(title(&store.db, i)?, story(i).title);
+            assert!(store.block(&story(i).url)?);
+        }
+        assert!(!store.db.prepare("SELECT 1 FROM display_groups")?.exists([])?);
+        store.check()
+    }
+
+    #[test]
+    fn changed_and_truncated_group_payloads_fail_closed() -> Result<()> {
+        let data = compress(&[Cell { id: 1, title: "t".into(), text: "body".into() }])?;
+        for cut in 0..data.len() {
+            assert!(expand(&data[..cut], 1).is_err());
+        }
+        assert!(expand(&data, 2).is_err());
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path(), None)?;
+        store.put_batch((0..WIDTH).map(story).collect())?;
+        assert_eq!(store.db.execute("UPDATE display_groups SET data=zeroblob(length(data))", [])?, 1);
+        assert!(store.check().is_err());
+        assert!(title(&store.db, 2).is_err());
+        assert!(store.remove(&story(0).url).is_err());
+        Ok(())
+    }
+}

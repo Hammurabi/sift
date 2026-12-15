@@ -8,6 +8,14 @@
 //! Rice coding and combinatorial membership. Old lists need no conversion.
 use anyhow::{ensure, Result};
 
+#[path = "streams.rs"]
+pub(crate) mod streams;
+
+pub(crate) fn encode_ordered(posts: &[Posting], lengths: &[u32]) -> Result<Vec<u8>> {
+    let legacy = encode(posts)?;
+    Ok(streams::adapt(posts, &legacy, lengths)?.unwrap_or(legacy))
+}
+
 const SHIFT: u32 = 30;
 const OFFSET: u32 = (1 << SHIFT) - 1;
 const MAX_DOCS: usize = 1 << 16;
@@ -521,6 +529,9 @@ fn unpack<const POSITIONS: bool, T>(
     emit: impl Fn(u32, Vec<u32>, u32) -> T,
 ) -> Result<Vec<T>> {
     ensure!(docs > 0 && docs <= MAX_DOCS && !bytes.is_empty(), "invalid posting bounds");
+    if bytes.starts_with(streams::TAG) {
+        return streams::unpack::<POSITIONS, T>(bytes, docs, weights, emit);
+    }
     let header = bytes[0];
     if header & 3 != 3 {
         ensure!(bytes.len() <= 7 && (bytes.len() == 1 || bytes.last() != Some(&0)),

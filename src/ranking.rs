@@ -144,13 +144,51 @@ fn legacy(db: &Connection) -> Result<()> {
 
 /// Power iteration in units of mean page mass. Store incoming contributions
 /// only for connected nodes. The common base incorporates uniform teleport
-/// and redistributed dangling mass. Scratch lives in the capped database and
-/// is dropped atomically, leaving its pages available for subsequent writes.
+/// and redistributed dangling mass. Small graphs reuse the bounded live
+/// solver to avoid writing two scratch tables on each explicit rebuild.
+/// Larger graphs use scratch in the capped database, dropped atomically.
 pub fn rebuild(db: &mut Connection, iterations: u32) -> Result<Value> {
     ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     legacy(&tx)?;
     let n: i64 = tx.query_row("SELECT count(*) FROM ranks", [], |r| r.get(0))?;
+    let sources: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT id FROM ranks INDEXED BY rank_sources
+         WHERE links IS NOT NULL LIMIT ?1)", [LIVE_SOURCES as i64 + 1], |r| r.get(0)
+    )?;
+    // The limit counts link sources, so a large text-only WET store also
+    // qualifies. In this transaction there are no concurrent replacements.
+    if sources <= LIVE_SOURCES as i64 {
+        let halt = AtomicBool::new(false);
+        let graph = Graph::load(&tx, usize::try_from(n)?, LIVE_SOURCES, &halt)?;
+        let (mass, mut report) = solve(&graph, n as usize, iterations, &halt)?;
+        let mut updates = 0;
+        if n > LIVE_SOURCES as i64 {
+            // Graph::load omits isolated nodes in this case. Reset obsolete
+            // scores without first resetting every connected document.
+            let members: std::collections::HashSet<_> = graph.nodes.iter().map(|x| x.id).collect();
+            let mut cursor = 0_i64;
+            let mut scan = tx.prepare(
+                "SELECT id FROM ranks WHERE id>? AND pagerank<>0 ORDER BY id LIMIT 512"
+            )?;
+            let mut clear = tx.prepare("UPDATE ranks SET pagerank=0 WHERE id=?")?;
+            loop {
+                let ids = scan.query_map([cursor], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if ids.is_empty() { break; }
+                for id in ids {
+                    if !members.contains(&id) { updates += clear.execute([id])?; }
+                    cursor = id;
+                }
+            }
+        }
+        let order = graph.publication_order();
+        updates += graph.write_scores(&tx, &mass, &order)?;
+        tx.commit()?;
+        report["updated"] = json!(updates);
+        report["scratch"] = json!("memory");
+        return Ok(report);
+    }
     tx.execute_batch(
         "CREATE TABLE rank_work_a(id INTEGER PRIMARY KEY, mass REAL NOT NULL);
          CREATE TABLE rank_work_b(id INTEGER PRIMARY KEY, mass REAL NOT NULL);",
@@ -220,19 +258,22 @@ pub fn rebuild(db: &mut Connection, iterations: u32) -> Result<Value> {
     }
     // x/(1+x) maps mean mass to 0.5 and prevents a hub dominating lexical
     // relevance. An isolated record contributes no authority boost.
-    if edges == 0 {
-        tx.execute("UPDATE ranks SET pagerank=0 WHERE pagerank<>0", [])?;
+    let updates = if edges == 0 {
+        tx.execute("UPDATE ranks SET pagerank=0 WHERE pagerank<>0", [])?
     } else {
+        // The predicate also avoids firing ranking-cache invalidation
+        // triggers on documents whose score is byte-for-byte unchanged.
         tx.execute(&format!(
-            "UPDATE ranks SET pagerank=CASE
-             WHEN NOT EXISTS(SELECT 1 FROM {prev} WHERE id=ranks.id) THEN 0
-             ELSE 1.0 - 1.0/(1.0+?1+?2*COALESCE((SELECT mass FROM {prev} WHERE id=ranks.id),0.0))
-             END"
-        ), params![base, DAMPING])?;
-    }
+            "UPDATE ranks SET pagerank=coalesce(
+                (SELECT 1.0 - 1.0/(1.0+?1+?2*mass) FROM {prev} WHERE id=ranks.id),0.0)
+             WHERE pagerank<>coalesce(
+                (SELECT 1.0 - 1.0/(1.0+?1+?2*mass) FROM {prev} WHERE id=ranks.id),0.0)"
+        ), params![base, DAMPING])?
+    };
     tx.execute_batch("DROP TABLE rank_work_a; DROP TABLE rank_work_b;")?;
     tx.commit()?;
     Ok(json!({"documents":n, "edges":edges, "iterations":steps, "damping":DAMPING,
+              "updated":updates, "scratch":"database",
               "dangling":dangling, "l1_delta":delta}))
 }
 
@@ -327,11 +368,32 @@ impl Graph {
         Ok(graph)
     }
 
+    // Group updates by physical row order. Target-only nodes can be discovered
+    // in arbitrary order, repeatedly dirtying the same page across commits.
+    fn publication_order(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.nodes.len()).collect();
+        order.sort_unstable_by_key(|&i| self.nodes[i].id);
+        order
+    }
+
+    fn write_scores(&self, db: &Connection, mass: &[f64], order: &[usize]) -> Result<usize> {
+        let mut write = db.prepare_cached(
+            "UPDATE ranks SET pagerank=?1 WHERE id=?2 AND identity=?3 AND pagerank<>?1"
+        )?;
+        let mut updates = 0;
+        for &idx in order {
+            let node = &self.nodes[idx];
+            let score = if node.connected { 1.0 - 1.0 / (1.0 + mass[idx]) } else { 0.0 };
+            updates += write.execute(params![score, node.id, &node.key[..]])?;
+        }
+        Ok(updates)
+    }
+
     fn publish(&self, db: &mut Connection, mass: &[f64], halt: &AtomicBool) -> Result<usize> {
         let budget: i64 = db.query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get(0))?;
         let dir = db.path().and_then(|p| std::path::Path::new(p).parent()).map(|p| p.to_owned());
         let mut updates = 0;
-        for (nodes, scores) in self.nodes.chunks(LIVE_BATCH).zip(mass.chunks(LIVE_BATCH)) {
+        for order in self.publication_order().chunks(LIVE_BATCH) {
             running(halt)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(dir) = &dir {
@@ -340,15 +402,7 @@ impl Graph {
             }
             // Documents use AUTOINCREMENT. A replacement with the same URL
             // has a new row id and must wait until the next refresh.
-            {
-                let mut write = tx.prepare_cached(
-                    "UPDATE ranks SET pagerank=?1 WHERE id=?2 AND identity=?3 AND pagerank<>?1"
-                )?;
-                for (node, x) in nodes.iter().zip(scores) {
-                    let score = if node.connected { 1.0 - 1.0 / (1.0 + x) } else { 0.0 };
-                    updates += write.execute(params![score, node.id, &node.key[..]])?;
-                }
-            }
+            updates += self.write_scores(&tx, mass, order)?;
             running(halt)?;
             tx.commit()?;
         }
@@ -368,6 +422,12 @@ pub fn refresh(db: &mut Connection, iterations: u32, halt: &AtomicBool) -> Resul
     let total = usize::try_from(total)?;
     let graph = Graph::load(db, total, LIVE_SOURCES, halt)?;
     let n = total.max(graph.nodes.len());
+    let (mass, mut report) = solve(&graph, n, iterations, halt)?;
+    report["updated"] = json!(graph.publish(db, &mass, halt)?);
+    Ok(report)
+}
+
+fn solve(graph: &Graph, n: usize, iterations: u32, halt: &AtomicBool) -> Result<(Vec<f64>, Value)> {
     let mut mass = vec![1.0; graph.nodes.len()];
     let mut next = vec![0.0; graph.nodes.len()];
     let mut base = 1.0;
@@ -394,10 +454,9 @@ pub fn refresh(db: &mut Connection, iterations: u32, halt: &AtomicBool) -> Resul
             if delta < 1e-9 { break; }
         }
     }
-    let updated = graph.publish(db, &mass, halt)?;
-    Ok(json!({"documents":n, "sampled":graph.nodes.len(), "updated":updated,
+    Ok((mass, json!({"documents":n, "sampled":graph.nodes.len(),
               "edges":edges, "iterations":steps, "damping":DAMPING,
-              "dangling":n-graph.sources.len(), "l1_delta":delta}))
+              "dangling":n-graph.sources.len(), "l1_delta":delta})))
 }
 
 pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
@@ -476,6 +535,26 @@ mod tests {
         assert!(inspect(&s.db, a).is_err());
         assert!(rebuild(&mut s.db, 0).is_err());
         s.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_small_graph_rebuild_writes_no_wal_frames() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let a = "https://source.example/a";
+        let b = "https://target.example/b";
+        s.put(page(a, "Source", &[b]))?;
+        s.put(page(b, "Target", &[]))?;
+        let first = rebuild(&mut s.db, 20)?;
+        assert_eq!(first["scratch"], "memory");
+        assert_eq!(first["updated"], 2);
+        s.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let second = rebuild(&mut s.db, 20)?;
+        assert_eq!(second["updated"], 0);
+        assert_eq!(refresh(&mut s.db, 20, &AtomicBool::new(false))?["updated"], 0);
+        let frames: i64 = s.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| r.get(1))?;
+        assert_eq!(frames, 0);
         Ok(())
     }
 

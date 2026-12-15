@@ -55,14 +55,13 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
 }
 
 // Cache only immutable data, keyed by the hash of the actual stored bytes.
-// Deletions belong to the read snapshot and are never cached. At most 3 MiB
-// of IDs and lengths per worker, even when it serves several stores.
+// Deletions belong to the read snapshot. Readers share a configured RAM budget.
 thread_local! {
     static MAPS: RefCell<Vec<(blake3::Hash, Rc<Map>, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default, Clone)]
-struct Map {
+pub(crate) struct Map {
     ids: Vec<i64>,
     // A length of zero masks a deleted slot. Real documents include URL tokens.
     lengths: Vec<u32>,
@@ -71,6 +70,7 @@ struct Map {
 impl Map {
     fn total(&self) -> u64 { self.lengths.iter().map(|&x| u64::from(x)).sum() }
 
+    // Used only with IDs in external order, including the FTS tail.
     fn ordinal(&self, id:i64) -> Result<usize> {
         let first = *self.ids.first().context("empty segment")?;
         if let Ok(i) = usize::try_from(id.saturating_sub(first)) {
@@ -79,15 +79,37 @@ impl Map {
         self.ids.binary_search(&id).map_err(|_|anyhow::anyhow!("missing posting ID"))
     }
 
+    // Interior slots may be permuted. Keep the two range endpoints fixed
+    // so old directory queries and deletion triggers remain unambiguous.
+    fn external_order(&self) -> std::vec::IntoIter<usize> {
+        let mut order: Vec<_> = (0..self.ids.len()).collect();
+        if !self.ids.is_sorted() {
+            order.sort_unstable_by_key(|&d| self.ids[d]);
+        }
+        order.into_iter()
+    }
+
+    fn validate_ids(ids:&[i64]) -> Result<()> {
+        ensure!(ids.first().is_some_and(|&id|id>0),"invalid document ID");
+        if ids.windows(2).all(|p|p[0]<p[1]) { return Ok(()); }
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        ensure!(ids.first()==sorted.first() && ids.last()==sorted.last() &&
+                sorted.windows(2).all(|p|p[0]<p[1]), "invalid document permutation");
+        Ok(())
+    }
+
     // Adjacent ID deltas are usually all one. Separating lengths prevents
     // noisy document sizes from breaking long runs of identical deltas.
-    fn pack(&self) -> Result<Vec<u8>> {
+    pub(crate) fn pack(&self) -> Result<Vec<u8>> {
         ensure!(!self.ids.is_empty() && self.ids.len() <= MAX_DOCS &&
             self.lengths.len() == self.ids.len() && self.total() <= MAX_TOKENS, "invalid map");
+        Self::validate_ids(&self.ids)?;
         let mut raw = Vec::with_capacity(self.ids.len()*12);
         let mut last = 0;
         for &id in &self.ids {
-            ensure!(id > last, "unordered document IDs");
+            // v5 permits signed interior deltas. A v4 map is the strictly
+            // increasing special case of this encoding.
             raw.extend_from_slice(&(id-last).to_le_bytes());
             last = id;
         }
@@ -98,6 +120,15 @@ impl Map {
         let mut blob = zstd::bulk::compress(&raw, 5)?;
         blob.extend_from_slice(&blake3::hash(&raw).as_bytes()[..CHECKSUM]);
         Ok(blob)
+    }
+
+    pub(crate) fn permuted(&self, order:&[usize]) -> Result<(Vec<u8>,Vec<u32>)> {
+        ensure!(order.len()==self.ids.len(),"wrong permutation length");
+        let other=Self {
+            ids: order.iter().map(|&d|self.ids[d]).collect(),
+            lengths: order.iter().map(|&d|self.lengths[d]).collect()
+        };
+        Ok((other.pack()?,other.lengths))
     }
 
     fn unpack(data:&[u8], n:usize) -> Result<Self> {
@@ -111,10 +142,10 @@ impl Map {
         let mut id = 0_i64;
         for d in raw[..8*n].chunks_exact(8) {
             let delta = i64::from_le_bytes(d.try_into()?);
-            ensure!(delta>0,"invalid ID delta");
             id = id.checked_add(delta).context("ID overflow")?;
             ids.push(id);
         }
+        Self::validate_ids(&ids)?;
         for d in raw[8*n..].chunks_exact(4) {
             let length = u32::from_le_bytes(d.try_into()?);
             ensure!(length>0,"invalid token length");
@@ -147,7 +178,9 @@ impl Map {
                 MAPS.with(|cell| {
                     let mut maps=cell.borrow_mut();
                     let mut size=n+maps.iter().map(|(_,m,_)|m.ids.len()).sum::<usize>();
-                    while size>4*MAX_DOCS || maps.len()>=16 {
+                    let cap=crate::memory::map_bytes()/12;
+                    if n>cap { return; }
+                    while size>cap || maps.len()>=256 {
                         size-=maps.remove(0).1.ids.len();
                     }
                     maps.push((key,Rc::clone(&m),tokens));
@@ -163,11 +196,24 @@ impl Map {
 
     fn read(db:&Connection, seg:i64) -> Result<Self> {
         let mut map=Rc::unwrap_or_clone(Self::immutable(db,seg,false)?);
-        let mut stale = db.prepare_cached("SELECT doc FROM packed_dead WHERE seg=?")?;
+        let mut stale = db.prepare_cached("SELECT doc FROM packed_dead WHERE seg=? ORDER BY doc")?;
         let mut rows = stale.query([seg])?;
-        while let Some(r) = rows.next()? {
-            let slot = map.ordinal(r.get(0)?)?;
-            map.lengths[slot] = 0;
+        if map.ids.is_sorted() {
+            while let Some(r)=rows.next()? {
+                let i=map.ordinal(r.get(0)?)?;
+                map.lengths[i]=0;
+            }
+        } else if let Some(r)=rows.next()? {
+            // Merge in external ID order rather than binary searching the
+            // permuted ordinals once for every retired document.
+            let mut next=Some(r.get::<_,i64>(0)?);
+            for slot in map.external_order() {
+                if next != Some(map.ids[slot]) { continue; }
+                map.lengths[slot]=0;
+                next=rows.next()?.map(|r| r.get::<_,i64>(0)).transpose()?;
+                if next.is_none() { break; }
+            }
+            ensure!(next.is_none(),"missing retired document");
         }
         Ok(map)
     }
@@ -238,15 +284,14 @@ fn emit(builder:&mut sharing::Builder<'_>, term:&str, posts:&mut Vec<Posting>) -
 }
 
 fn create(db:&Connection, map:&Map) -> Result<i64> {
-    let data=map.pack()?;
     db.execute("INSERT INTO packed_segments(lo,hi,slots,tokens) VALUES(?,?,?,?)",
         params![map.ids[0],map.ids.last().unwrap(),map.ids.len() as i64,map.total() as i64])?;
-    let seg=db.last_insert_rowid();
-    db.execute("INSERT INTO packed_maps VALUES(?,?)",params![seg,data])?;
-    Ok(seg)
+    Ok(db.last_insert_rowid())
 }
 
-fn publish(db:&Connection, seg:i64, routes:routing::Builder) -> Result<()> {
+fn publish(db:&Connection, seg:i64, (routes,data):(routing::Builder,Vec<u8>)) -> Result<()> {
+    // Only the chosen mapping is ever written, in the same transaction.
+    db.execute("INSERT INTO packed_maps VALUES(?,?)",params![seg,data])?;
     let n=db.execute(
         "UPDATE packed_segments SET blocks=(SELECT count(*) FROM packed_blocks WHERE seg=?1),
          bytes=(SELECT sum(length(data)) FROM packed_blocks WHERE seg=?1)+
@@ -301,7 +346,7 @@ fn seal(db:&Connection, through:i64) -> Result<usize> {
     }
     emit(&mut builder,&previous,&mut list)?;
     ensure!(counts==map.lengths,"token count mismatch before publication");
-    publish(db,seg,builder.finish()?)?;
+    publish(db,seg,builder.finish(&map)?)?;
     // Remove authoritative old postings only after successful encoding.
     let (pending,estimate):(i64,i64)=db.query_row(
         "SELECT pending,estimate FROM packed_state WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -355,14 +400,15 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
     let mut sources=Vec::new();
     for &seg in inputs {
         let map=Map::read(db,seg)?;
-        let mut remap=Vec::with_capacity(map.ids.len());
-        for (&id,&len) in map.ids.iter().zip(&map.lengths) {
-            remap.push(if len==0 { None } else {
+        let mut remap=vec![None;map.ids.len()];
+        for i in map.external_order() {
+            let (id,len)=(map.ids[i],map.lengths[i]);
+            if len!=0 {
                 let n=output.ids.len();
                 output.ids.push(id);
                 output.lengths.push(len);
-                Some(n as u32)
-            });
+                remap[i]=Some(n as u32);
+            }
         }
         let mut cursor=Source {seg,reader:sharing::Reader::new(seg,map.ids.len()),fence:String::new(),entries:Vec::new().into_iter(),
             head:None,remap,counts:vec![0;map.ids.len()],expected:map.lengths};
@@ -389,10 +435,11 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
                 }
                 s.advance(db)?;
             }
+            if !list.is_sorted_by_key(|p|p.doc) { list.sort_unstable_by_key(|p|p.doc); }
             emit(&mut builder,&term,&mut list)?;
         }
         ensure!(sources.iter().all(|s|s.counts==s.expected),"repack lost token positions");
-        publish(db,seg,builder.finish()?)?;
+        publish(db,seg,builder.finish(&output)?)?;
     }
     for &seg in inputs {
         db.execute("UPDATE packed_state SET stale=stale-(SELECT count(*) FROM packed_dead WHERE seg=?) WHERE id=1",[seg])?;
@@ -451,7 +498,7 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
 
 pub(crate) fn maintain(db:&Connection) -> Result<()> {
     let info=state(db)?;
-    if info.0>=512 || info.1>=AUTO_ESTIMATE { rollover(db,i64::MAX,false)?; }
+    if info.0>=4096 || info.1>=AUTO_ESTIMATE { rollover(db,i64::MAX,false)?; }
     compact_one(db,false)?;
     Ok(())
 }
@@ -729,21 +776,21 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
     if let ([atom],Expr::Atom(0))=(atoms,expr) {
         if !atom.prefix && atom.terms.len()==1 && db.prepare_cached(
             "SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0")?.exists([])? {
-            let (total,tokens):(i64,i64)=db.prepare_cached(
-                "SELECT coalesce(sum(slots),0),coalesce(sum(tokens),0) FROM packed_segments")?
-                .query_row([],|r| Ok((r.get(0)?,r.get(1)?)))?;
+            let (total,tokens)=routes.totals(db)?;
             if total==0 {return Ok(Vec::new());}
             ensure!(total>0 && tokens>=total,"bad directory totals");
             let avg=tokens as f64/total as f64;
             let mut df=0u64;
-            let mut q=db.prepare_cached("SELECT seg,slots FROM packed_segments ORDER BY hi")?;
-            let mut segments=q.query([])?;
-            while let Some(row)=segments.next()? {
-                let seg:i64=row.get(0)?;
-                if !routes.may_contain(seg,&atom.terms[0]) { continue; }
-                let slots=row.get::<_,u32>(1)? as usize;
+            routes.scan(db,atoms,|seg,slots,_count,probe| {
+                if !probe.may_contain(0) { return Ok(()); }
                 let reader=sharing::Reader::new(seg,slots);
                 lexicon::lookup(db,seg,&atom.terms[0],false,|_,expected,data| {
+                    probe.hit(0);
+                    if atom.field.is_none() && filters.is_empty()
+                        && pruning::single(db,seg,slots,data,expected,avg,|item|offer(item,false))? {
+                        df+=u64::from(expected);
+                        return Ok(false);
+                    }
                     let rows=reader.frequencies(db,data,atom.field)?;
                     ensure!(atom.field.is_some() || rows.len()==expected as usize,"posting count mismatch");
                     if !rows.is_empty() {
@@ -755,21 +802,27 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                         let last=*m.ids.last().unwrap();
                         let bulk=!filters.is_empty() && rows.len()>=512 &&
                             last-first < 2*rows.len() as i64;
-                        let mut matched=Vec::new();
+                        // A local ID-offset bitmap also handles posting lists
+                        // in permuted document order. The range is bounded
+                        // by twice the number of postings in this segment.
+                        let mut matched=Vec::<u64>::new();
                         if bulk {
+                            matched.resize((last-first) as usize / 64 + 1,0);
                             let mut stmt=db.prepare_cached(&format!(
                                 "SELECT d.id FROM docs d WHERE d.id BETWEEN ? AND ?{filters} ORDER BY d.id"))?;
                             let limits=[Sql::Integer(first),Sql::Integer(last)];
                             let mut hits=stmt.query(params_from_iter(limits.iter().chain(args)))?;
-                            while let Some(row)=hits.next()? {matched.push(row.get::<_,i64>(0)?);}
+                            while let Some(row)=hits.next()? {
+                                let i=(row.get::<_,i64>(0)?-first) as usize;
+                                matched[i/64]|=1u64<<(i%64);
+                            }
                         }
-                        let mut cursor=0;
                         for (doc,tf) in rows {
                             let d=doc as usize;
                             let id=m.ids[d];
                             if bulk {
-                                while cursor<matched.len() && matched[cursor]<id {cursor+=1;}
-                                if matched.get(cursor)!=Some(&id) {continue;}
+                                let i=(id-first) as usize;
+                                if matched[i/64] & (1u64<<(i%64)) == 0 {continue;}
                             }
                             let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
                             offer(Ranked(id,saturation(tf,penalty)),bulk)?;
@@ -777,8 +830,9 @@ pub(crate) fn search(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                     }
                     Ok(false)
                 })?;
-            }
-            let factor=inverse_frequency(total as u64,df);
+                Ok(())
+            })?;
+            let factor=inverse_frequency(total,df);
             return Ok(heap.into_sorted_vec().into_iter()
                 .map(|Ranked(id,score)|(id,score*factor)).collect());
         }
@@ -869,7 +923,8 @@ pub(crate) fn check(db:&Connection)->Result<()> {
     visit_maps(db, |seg,m|{
         ensure!(m.ids[0]>previous, "overlapping document ranges");
         previous=*m.ids.last().unwrap();
-        for (&id,&len) in m.ids.iter().zip(&m.lengths) {
+        for i in m.external_order() {
+            let (id,len)=(m.ids[i],m.lengths[i]);
             if len==0 {continue;}
             ensure!(live.next()?.context("orphan posting")?.get::<_,i64>(0)?==id,"posting ID mismatch");
         }
@@ -924,6 +979,79 @@ mod tests {
     fn page(n:i64)->Document {
         Document {url:format!("https://news.example/{n}"),title:format!("Report {n}"),
           text:format!("daily article {n} about the moon"),timestamp:100+n,..Default::default()}
+    }
+
+    #[test]
+    fn signed_deltas_validate_unique_ids_and_preserve_range() -> Result<()> {
+        let m=Map { ids:vec![4,7,10,19,i64::MAX], lengths:vec![20,31,42,53,64] };
+        let (data,lens)=m.permuted(&[0,3,1,2,4])?;
+        let n=Map::unpack(&data,5)?;
+        assert_eq!(n.ids,[4,19,7,10,i64::MAX]);
+        assert_eq!(n.lengths,[20,53,31,42,64]);
+        assert_eq!(n.lengths,lens);
+        assert_eq!(n.external_order().map(|d|n.ids[d]).collect::<Vec<_>>(), m.ids);
+        for bad in [[0,2,1,2,4],[1,0,2,3,4],[0,2,4,1,3]] {
+            assert!(m.permuted(&bad).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn permuted_maps_preserve_filters_deletes_phrases_and_merge() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut store=Store::open(dir.path(),None)?;
+        store.put_batch((1..=700).map(page).collect())?;
+        let atoms=[Atom{terms:vec!["daily".into()],field:None,prefix:false}];
+        let phrase=[Atom{terms:vec!["about".into(),"the".into(),"moon".into()],field:None,prefix:false}];
+        let run=|db:&Connection| -> Result<_> {
+            Ok((search(db,&atoms,&Expr::Atom(0)," AND d.id%3=?",&[Sql::Integer(2)],100)?,
+                search(db,&phrase,&Expr::Atom(0),"",&[],100)?))
+        };
+        let before=run(&store.db)?;
+        {
+            // Manufacture a non-monotone segment independent of heuristics,
+            // codec thresholds or the machine's configured trial budget.
+            let db=&store.db;
+            let mut map=tail(db,0,i64::MAX,None)?;
+            map.ids[1..699].reverse();
+            map.lengths[1..699].reverse();
+            let mut by_term:BTreeMap<String,BTreeMap<u32,Vec<u32>>>=BTreeMap::new();
+            let mut query=db.prepare("SELECT term,doc,col,offset FROM occurrences")?;
+            let mut rows=query.query([])?;
+            while let Some(row)=rows.next()? {
+                let id:i64=row.get(1)?;
+                let slot=map.ids.iter().position(|&i|i==id).unwrap() as u32;
+                by_term.entry(row.get(0)?).or_default().entry(slot).or_default().push(coordinate(row)?);
+            }
+            drop(rows);
+            drop(query);
+            let seg=create(db,&map)?;
+            let mut index=lexicon::Builder::new(db,seg)?;
+            let mut routes=routing::Builder::new();
+            for (term,docs) in by_term {
+                let list:Vec<_>=docs.into_iter().map(|(doc,mut positions)|{
+                    positions.sort_unstable();
+                    Posting{doc,positions}
+                }).collect();
+                index.push(&term,list.len() as u32,&posting::encode(&list)?)?;
+                routes.add(&term);
+            }
+            index.finish()?;
+            publish(db,seg,(routes,map.pack()?))?;
+            db.execute("INSERT INTO fts(fts) VALUES('delete-all')",[])?;
+            db.execute("UPDATE packed_state SET pending=0,estimate=0 WHERE id=1",[])?;
+            check(db)?;
+            assert_eq!(before,run(db)?);
+        }
+        for doc in [1,2,101,300,700] {store.block(&page(doc).url)?;}
+        store.put_batch((701..=750).map(page).collect())?;
+        check(&store.db)?;
+        let edited=run(&store.db)?;
+        assert_ne!(before,edited);
+        store.pack()?;
+        check(&store.db)?;
+        assert_eq!(edited,run(&store.db)?);
+        Ok(())
     }
 
     #[test]

@@ -102,7 +102,7 @@ fn prefix(text: &str, bytes: usize) -> &str {
     &text[..n]
 }
 
-fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     let text = prefix(text, limit);
     let mut result = String::with_capacity(text.len());
     for word in text.split_whitespace() {
@@ -216,10 +216,11 @@ fn db_path(dir: &Path) -> Result<PathBuf> {
 
 fn configure(db: &Connection) -> Result<()> {
     db.busy_timeout(Duration::from_secs(10))?;
-    db.execute_batch(
+    db.execute_batch(&format!(
         "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
-        PRAGMA cache_size=-32768; PRAGMA mmap_size=268435456;",
-    )?;
+        PRAGMA cache_size=-{}; PRAGMA mmap_size={};",
+        crate::memory::page_kib(), crate::memory::mmap_bytes(),
+    ))?;
     Ok(())
 }
 
@@ -237,7 +238,7 @@ impl Store {
         let mut db = Connection::open(db_path(&dir)?)?;
         configure(&db)?;
         let version = pragma(&db, "user_version")?;
-        ensure!(version <= 4, "newer SIFT schema, upgrade the binary");
+        ensure!(version <= 5, "newer SIFT schema, upgrade the binary");
         let tables: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'",
             [],
@@ -252,6 +253,9 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Assigning even an unchanged user_version dirties page one.
+        if tables == 0 { tx.execute_batch("PRAGMA application_id=1397311060;")?; }
+        if version < 5 { tx.execute_batch("PRAGMA user_version=5;")?; }
         tx.execute_batch(SCHEMA)?;
         // FTS5 contentless deletes leave tombstones until their segment is
         // merged. Start recycling earlier than the 6% live-pool reserve.
@@ -270,6 +274,8 @@ impl Store {
         tx.execute_batch(include_str!("counts.sql"))?;
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
+        tx.execute_batch(include_str!("epoch.sql"))?;
+        crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
             .optional()?.map(u64::try_from).transpose()?;
@@ -322,7 +328,7 @@ impl Store {
         configure(&db)?;
         ensure!(
             pragma(&db, "application_id")? == 0x53494654
-                && matches!(pragma(&db, "user_version")?, 1 | 2 | 3 | 4),
+                && matches!(pragma(&db, "user_version")?, 1..=5),
             "expected a SIFT data directory"
         );
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -345,6 +351,7 @@ impl Store {
         ).context("run init once to upgrade an older store")?;
         Ok(json!({
             "index":crate::packed::stats(&self.db)?,
+            "memory":crate::memory::report(),
             "documents":full + passage + compact, "bytes":file_bytes(&self.dir)?,
             "tiers":{"full":full, "passage":passage, "compact":compact},
             "vectors":vectors, "budget_bytes":self.budget,
@@ -397,6 +404,10 @@ impl Store {
     /// pause work and retry without advancing its checkpoint.
     pub fn admit_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
         self.write_batch(docs, true, Source::Import)
+    }
+
+    pub(crate) fn put_live_batch(&mut self, docs: Vec<Document>) -> Result<Vec<Outcome>> {
+        self.write_batch(docs, true, Source::Live)
     }
 
     /// Only a permitted live fetch may supersede a live withdrawal.
@@ -472,6 +483,7 @@ impl Store {
             }
             let mut output = Vec::with_capacity(n);
             let mut samples = Vec::new();
+            let mut display = crate::columns::Batch::default();
             for d in docs {
                 if source == Source::Import && withdrawal(&tx, &d.url, Marker::Check)? {
                     output.push(Outcome::Blocked);
@@ -479,7 +491,7 @@ impl Store {
                 }
                 let live_url = (source == Source::Live).then(|| d.url.clone());
                 let sample=crate::admission::Sample::new(&d.text);
-                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample))?;
+                let outcome=write_weighted(&tx,d,pool,self.admission.value(&sample),&mut display)?;
                 if outcome==Outcome::Indexed {samples.push(sample);}
                 if matches!(outcome, Outcome::Indexed | Outcome::Updated) {
                     if let Some(url) = live_url {
@@ -563,12 +575,14 @@ impl Store {
         let tx=self.db.unchecked_transaction()?;
         crate::packed::check(&tx)?;
         {
-            let mut stmt=tx.prepare("SELECT body,title,url FROM docs WHERE length(body)>0")?;
+            let mut display = crate::columns::Reader::default();
+            let mut stmt=tx.prepare("SELECT body,title,url,id FROM docs WHERE length(body)>0")?;
             let mut rows=stmt.query([])?;
             while let Some(row)=rows.next()? {
-                crate::text_codec::unpack(row.get_ref(0)?.as_blob()?,row.get_ref(1)?.as_str()?,
+                display.decode(&tx, row.get(3)?, row.get_ref(0)?.as_blob()?,row.get_ref(1)?.as_str()?,
                     row.get_ref(2)?.as_str()?).context("invalid document display text")?;
             }
+            display.verify(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -588,10 +602,14 @@ impl Store {
 
     pub fn maintain(&self) -> Result<()> {
         if !self.pressured()? { crate::packed::maintain(&self.db)?; }
-        self.db.execute_batch(
-            "INSERT INTO fts(fts,rank) VALUES ('merge',256);
-            PRAGMA incremental_vacuum(256); PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);",
-        )?;
+        // Auto-merge handles the writable tail. Reuse free pages while
+        // crawling instead of moving them to truncate and regrowing tomorrow.
+        // Explicit pack and pressure recovery still reclaim disk space.
+        if self.pressured()? {
+            self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        } else {
+            self.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
+        }
         Ok(())
     }
 }
@@ -647,6 +665,7 @@ fn withdrawal(db: &Connection, url: &str, action: Marker) -> Result<bool> {
 }
 
 fn purge(db: &Connection, url: &str) -> Result<bool> {
+    crate::columns::forget(db, url)?;
     db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM docs WHERE url=?)")?
         .execute([url])?;
     Ok(db.prepare_cached("DELETE FROM docs WHERE url=?")?.execute([url])? != 0)
@@ -739,10 +758,11 @@ fn make_room(
 
 #[cfg(test)]
 fn write_doc(db:&Connection,d:Document,pool:u64)->Result<Outcome> {
-    write_weighted(db,d,pool,1.0)
+    write_weighted(db,d,pool,1.0,&mut crate::columns::Batch::default())
 }
 
-fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64) -> Result<Outcome> {
+fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
+                  display: &mut crate::columns::Batch) -> Result<Outcome> {
     if blocked(db, &d.url)? {
         return Ok(Outcome::Blocked);
     }
@@ -799,7 +819,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64) -> Resul
             }
         }
     };
-    let packed = crate::text_codec::pack(kept,&d.title,&d.url,pack(kept)?)?;
+    let (stored_title, packed) = crate::columns::encode(kept,&d.title,&d.url)?;
     let parsed = Url::parse(&d.url)?;
     let host = parsed.host_str().context("invalid host")?;
     let size = packed.len()
@@ -827,9 +847,10 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64) -> Resul
     db.prepare_cached(
         "INSERT INTO docs(url,host,title,lang,tier,timestamp,quality,body,digest,description,size,utility,signature)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )?.execute(params![d.url,host,d.title,d.lang,tier,d.timestamp,d.quality,packed,
+    )?.execute(params![d.url,host,stored_title,d.lang,tier,d.timestamp,d.quality,packed,
         digest.as_bytes().as_slice(),"",size as i64,(admission_quality+0.05)/(size as f64).sqrt(),&stamp[..]])?;
     let id = db.last_insert_rowid();
+    display.add(db, id, stored_title, kept, packed.len())?;
     db.prepare_cached("INSERT INTO fts(rowid,title,body,url) VALUES(?,?,?,?)")?
         .execute(params![id, d.title, d.text, d.url])?;
     crate::ranking::record(db, id, &d)?;

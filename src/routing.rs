@@ -11,6 +11,9 @@ use anyhow::Result;
 use rusqlite::{params, params_from_iter, Connection};
 use std::collections::HashMap;
 
+#[path = "segment_directory.rs"]
+mod directory;
+
 const MAX_KEYS: usize = 4 * 1024 * 1024;
 const LEVELS: usize = 14; // 1, 2, 4, ..., 8,192 stripes
 const LINE: usize = 32; // 256 bits, addressed by one hash byte per probe
@@ -176,22 +179,35 @@ fn exact_words(atom: &Atom) -> &[String] {
 pub(crate) struct Routes<'a> {
     words: Vec<&'a str>,
     absent: HashMap<i64, u64>,
+    hot: Option<directory::Snapshot>,
 }
 
 impl<'a> Routes<'a> {
     pub(crate) fn new(db: &Connection, atoms: &'a [Atom]) -> Result<Self> {
+        Self::with_budget(db, atoms, crate::memory::routing_bytes())
+    }
+
+    fn with_budget(db: &Connection, atoms: &'a [Atom], budget: usize) -> Result<Self> {
         let mut routes = Self::default();
         if !atoms.iter().any(|a| !exact_words(a).is_empty())
             || !db.prepare_cached(
                 "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='packed_routes'",
             )?.exists([])?
             || !db.prepare_cached("SELECT 1 FROM packed_segments LIMIT 1 OFFSET 3")?.exists([])?
-            || !db.prepare_cached("SELECT 1 FROM packed_routes LIMIT 1")?.exists([])?
         {
             return Ok(routes);
         }
-        let mut words: Vec<_> = atoms.iter().flat_map(exact_words)
+        // A known term needs neither a Bloom probe nor a fresh SQL scan.
+        // Only single-word atoms can populate the exact directory. The
+        // general evaluator may still use ordinary dictionary probes.
+        routes.hot = directory::Snapshot::open(db, atoms, budget)?;
+        let mut words: Vec<_> = atoms.iter().enumerate()
+            .filter(|(i, _)| !routes.hot.as_ref().is_some_and(|s| s.knows(*i)))
+            .flat_map(|(_, a)| exact_words(a))
             .map(String::as_str).take(64).collect();
+        if words.is_empty() || !db.prepare_cached("SELECT 1 FROM packed_routes LIMIT 1")?.exists([])? {
+            return Ok(routes);
+        }
         words.sort_unstable();
         words.dedup();
         routes.words = words;
@@ -200,7 +216,11 @@ impl<'a> Routes<'a> {
             "SELECT bucket,seg,data FROM packed_routes
              WHERE bucket IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )?;
-        let mut remaining = MAX_PROBES;
+        // Even a query across millions of segments has a bounded set
+        // of transient negative masks. Leave at least 7/8 of the worker
+        // budget for the directory, cached lists and in-flight masks.
+        // Quitting early only causes more exact lookups.
+        let mut remaining = MAX_PROBES.min(budget / (8 * 64));
         'words: for (index, word) in routes.words.iter().enumerate() {
             let key = Key::of(word);
             let mut rows = query.query(params_from_iter(key.buckets()))?;

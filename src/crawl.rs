@@ -1122,6 +1122,88 @@ pub fn run(store: &mut Store, cfg: &Crawl) -> Result<serde_json::Value> {
     process(&session.net, store, cfg, None)
 }
 
+// Coalesce only pages that have already completed in this poll. Never wait
+// for another origin to fill a batch. A removal, redirect, failed job or
+// ambiguous rendering result is an ordering boundary.
+const COMMIT_PAGES: usize = 32;
+fn commit_ready_pages(store: &mut Store, done: &mut [Completion]) -> Result<Vec<Outcome>> {
+    let mut bytes = 0;
+    let mut count = 0;
+    for (job, result) in done.iter().take(COMMIT_PAGES) {
+        let Ok((Change::Page(page, _, _), _)) = result else { break };
+        let Some(doc) = &page.doc else { break };
+        if page.keep_previous(job.digest.is_some()) { break; }
+        bytes += doc.text.len() + doc.links.iter().map(String::len).sum::<usize>();
+        if bytes > 2 * 1024 * 1024 { break; }
+        count += 1;
+    }
+    if count < 2 { return Ok(Vec::new()); }
+    let mut docs = Vec::with_capacity(count);
+    for (_, result) in &mut done[..count] {
+        let Ok((Change::Page(page, _, _), _)) = result else { unreachable!() };
+        docs.push(page.doc.take().context("missing live batch document")?);
+    }
+    // On rollback the original queue deadlines still describe pending work.
+    let outcomes = store.put_live_batch(docs)?;
+    ensure!(outcomes.len() == count, "incomplete live batch");
+    Ok(outcomes)
+}
+
+struct Schedule {
+    url: String,
+    depth: u16,
+    hops: u8,
+    due: i64,
+    step: i64,
+    etag: Option<String>,
+    modified: Option<String>,
+    expendable: bool,
+    revalidate: bool,
+    target: Option<String>,
+    choices: Vec<(Url, i64)>,
+}
+
+// Keep all repeated edits to a frontier leaf in the same WAL frame.
+// No network request or extraction happens under the SQLite writer lock.
+fn commit_schedules(db: &mut Connection, cfg: &Crawl, continuous: bool,
+                    pending: &mut Vec<Schedule>) -> Result<usize> {
+    if pending.is_empty() { return Ok(0); }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut retired = 0;
+    for entry in pending.drain(..) {
+        let Schedule { url, depth, hops, due, step, etag, modified, expendable,
+                       revalidate, target, choices } = entry;
+        let count = queue_len(&tx)?;
+        let mut room = cfg.max_queue.saturating_sub(count);
+        if continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10 {
+            // A retired job needs no rewrite of its due index or validators.
+            if tx.execute("DELETE FROM skim_queue WHERE url=?1", [&url])? == 0 { continue; }
+            retired += 1;
+            room = cfg.max_queue.saturating_sub(queue_len(&tx)?);
+        } else {
+            let scheduled = tx.prepare_cached(
+                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5"
+            )?.execute(params![due, etag, modified, step, url])?;
+            if scheduled == 0 { continue; }
+        }
+        if let Some(raw) = target {
+            let u = checked(Url::parse(&raw)?)?;
+            room -= insert_url(&tx, &u, depth, hops + 1, cfg.max_queue, 60)?;
+        }
+        if continuous && count == cfg.max_queue && room == 0 && !expendable
+            && !choices.is_empty() && !revalidate && may_rotate(&url, depth, step, cfg)
+        {
+            retired += rotate_schedule(&tx, &url, depth + 1, cfg.max_queue, &choices)?;
+        }
+        for (u, score) in choices {
+            if room == 0 { break; }
+            room -= insert_url(&tx, &u, depth + 1, 0, cfg.max_queue, score)?;
+        }
+    }
+    tx.commit()?;
+    Ok(retired)
+}
+
 fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<&mut Pool>)
     -> Result<serde_json::Value>
 {
@@ -1164,10 +1246,21 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
         };
         save_gates(net, &store.db)?;
         jobs += completed.len();
-        for (j, result) in completed {
+        let mut ready = completed.into_iter();
+        let mut committed = Vec::<Outcome>::new().into_iter();
+        let mut pending = Vec::new();
+        let mut links_held = 0;
+        while !ready.as_slice().is_empty() {
+            if continuous && committed.len() == 0 {
+                committed = commit_ready_pages(store, ready.as_mut_slice())?.into_iter();
+            }
+            let (j, result) = ready.next().unwrap();
+            let batched = committed.next();
             let (change, maps) = match result {
                 Ok(result) => result,
                 Err(e) => {
+                    retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
+                    links_held = 0;
                     failed += 1;
                     eprintln!("Skim fetch deferred: {e}");
                     // Do not hold capacity forever for never-indexed URLs
@@ -1213,21 +1306,24 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
                 Change::Page(page, tag, date) => {
                     stages.observe(&page);
                     retry_render = matches!(page.status, render::Status::Busy | render::Status::Failed);
-                    let keep = page.keep_previous(j.digest.is_some());
+                    let keep = batched.is_none() && page.keep_previous(j.digest.is_some());
                     links = page.links;
                     if keep {
                         // Never replace a previously useful representation with a
                         // loading shell just because the browser is offline or busy.
                         unchanged += 1;
-                    } else if let Some(doc) = page.doc {
-                        let outcome = store.put_live(doc, continuous)?;
+                    } else if batched.is_some() || page.doc.is_some() {
+                        let outcome = match batched {
+                            Some(value) => value,
+                            None => store.put_live(page.doc.context("missing live page")?, continuous)?,
+                        };
                         match outcome {
                             Outcome::Indexed => indexed += 1,
                             Outcome::Updated => {
                                 updated += 1;
                                 if let Some(old) = &j.digest {
                                     changed = Some(store.db.query_row(
-                                        "SELECT digest<>?1 FROM docs WHERE url=?2",
+                                        "SELECT EXISTS(SELECT 1 FROM docs WHERE url=?2 AND digest<>?1)",
                                         params![old, j.url], |r| r.get::<_, bool>(0),
                                     )?);
                                 }
@@ -1271,35 +1367,17 @@ fn process(net: &Arc<Network>, store: &mut Store, cfg: &Crawl, mut pool: Option<
             let choices = if j.depth < cfg.max_depth {
                 discoveries(maps.into_iter().chain(links), pool.as_deref().map(|p| &p.model))
             } else { Vec::new() };
-            let tx = store.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let scheduled = tx.execute(
-                "UPDATE skim_queue SET due=?1,etag=?2,modified=?3,failures=0,refresh_step=?4 WHERE url=?5",
-                params![due, etag, modified, step, j.url],
-            )?;
-            if scheduled == 0 { tx.commit()?; continue; }
-            let count = queue_len(&tx)?;
-            let mut room = cfg.max_queue.saturating_sub(count);
-            if continuous && expendable && count >= cfg.max_queue - cfg.max_queue / 10 {
-                retired += tx.execute("DELETE FROM skim_queue WHERE url=?1", [&j.url])?;
-                room = cfg.max_queue.saturating_sub(queue_len(&tx)?);
+            links_held += choices.len();
+            pending.push(Schedule {
+                url: j.url, depth: j.depth, hops: j.hops, due, step, etag, modified,
+                expendable, revalidate, target, choices,
+            });
+            if !continuous || pending.len() >= COMMIT_PAGES || links_held >= MAX_LINKS {
+                retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
+                links_held = 0;
             }
-            if let Some(url) = target {
-                let u = checked(Url::parse(&url)?)?;
-                room -= insert_url(&tx, &u, j.depth, j.hops + 1, cfg.max_queue, 60)?;
-            }
-            // A selected schedule may yield its slot to new content without
-            // losing the indexed document or changing another URL's retry.
-            if continuous && count == cfg.max_queue && room == 0 && !expendable
-                && !choices.is_empty() && !revalidate && may_rotate(&j.url, j.depth, step, cfg)
-            {
-                retired += rotate_schedule(&tx, &j.url, j.depth + 1, cfg.max_queue, &choices)?;
-            }
-            for (u, score) in choices {
-                if room == 0 { break; }
-                room -= insert_url(&tx, &u, j.depth + 1, 0, cfg.max_queue, score)?;
-            }
-            tx.commit()?;
         }
+        retired += commit_schedules(&mut store.db, cfg, continuous, &mut pending)?;
         if continuous { break; }
     }
     let in_flight = pool.as_ref().map_or(0, |p| p.pending.len());
@@ -1494,6 +1572,86 @@ mod tests {
             user_agent: "SkimBot/0.1".into(), max_queue: 10, refresh_hours: 24, max_depth: 4,
             render_socket: None, render_workers: 1,
         }
+    }
+
+    #[test]
+    fn ready_batch_commits_or_leaves_all_jobs_pending() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.workers = 8;
+        cfg.limit = 8;
+        cfg.urls = (0..8).map(|i| format!("https://s{i}.example/story")).collect();
+        let mut session = Session::new(&mut s, &cfg)?;
+        let submit = |session: &mut Session, db: &Connection| -> Result<()> {
+            let jobs = ready(db, 8)?;
+            assert_eq!(jobs.len(), 8);
+            for job in jobs {
+                session.pool.pending.insert(job.origin.clone());
+                let doc = Document {
+                    url: job.url.clone(), text: format!("Story at {}", job.url),
+                    ..Default::default()
+                };
+                let page = Page { doc: Some(doc), ..Page::default() };
+                let fetched = Ok((Change::Page(page, Some("tag".into()), None), vec![]));
+                assert!(session.pool.report.send((job, fetched)).is_ok());
+            }
+            Ok(())
+        };
+        s.db.execute_batch("CREATE TRIGGER fail_live BEFORE INSERT ON docs
+            WHEN (SELECT count(*) FROM docs)=3 BEGIN SELECT RAISE(ABORT,'rollback'); END;")?;
+        submit(&mut session, &s.db)?;
+        assert!(session.step(&mut s, &cfg).is_err());
+        assert_eq!(s.stats()?["documents"], 0);
+        assert_eq!(ready(&s.db, 8)?.len(), 8);
+        s.db.execute_batch("DROP TRIGGER fail_live;")?;
+        submit(&mut session, &s.db)?;
+        let step = session.step(&mut s, &cfg)?;
+        assert_eq!(step["indexed"], 8);
+        assert!(ready(&s.db, 8)?.is_empty());
+        s.db.execute("UPDATE skim_queue SET due=1", [])?;
+        for job in ready(&s.db, 8)? {
+            assert_eq!(job.etag.as_deref(), Some("tag"));
+            session.pool.pending.insert(job.origin.clone());
+            assert!(session.pool.report.send((job, Ok((Change::Same, vec![])))).is_ok());
+        }
+        let changes = |db: &Connection| db.query_row(
+            "SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+        let before = changes(&s.db)?;
+        let revisits = session.step(&mut s, &cfg)?;
+        assert_eq!(revisits["unchanged"], 8);
+        assert_eq!(changes(&s.db)? - before, 8);
+        assert_eq!(s.stats()?["documents"], 8);
+        assert!(ready(&s.db, 8)?.is_empty());
+        s.check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn coalescing_frontier_edits_reduces_wal_frames() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path(), None)?;
+        let mut cfg = session_options();
+        cfg.max_queue = 64;
+        let urls: Vec<_> = (0..32).map(|i| format!("https://s{i}.example/")).collect();
+        assert_eq!(seed_urls(&s.db, &urls, cfg.max_queue)?, 32);
+        let mut frames = |batch: usize, due: i64| -> Result<i64> {
+            s.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            for chunk in urls.chunks(batch) {
+                let mut pending = chunk.iter().map(|url| Schedule {
+                    url: url.clone(), depth: 0, hops: 0, due, step: 1,
+                    etag: None, modified: None, expendable: false, revalidate: false,
+                    target: None, choices: vec![],
+                }).collect();
+                assert_eq!(commit_schedules(&mut s.db, &cfg, true, &mut pending)?, 0);
+            }
+            Ok(s.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| r.get(1))?)
+        };
+        let single = frames(1, now() + 600)?;
+        let grouped = frames(COMMIT_PAGES, now() + 1200)?;
+        println!("FRONTIER jobs=32 single_frames={single} grouped_frames={grouped}");
+        assert!(grouped > 0 && grouped < single);
+        Ok(())
     }
 
     #[test]

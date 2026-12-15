@@ -24,6 +24,10 @@ struct Cli {
     /// Persist the operating budget. Default 1 TB, maximum 2 TB (decimal).
     #[arg(long, visible_alias = "max-storage", global = true, value_parser=runtime::storage_bytes)]
     budget_bytes: Option<u64>,
+    /// Process RAM target in MiB for caches and staging (not an OS memory limit).
+    #[arg(long, global=true, visible_alias="ram-mib", value_name="MB", default_value_t=1024,
+          value_parser=clap::value_parser!(u32).range(32..=1_048_576))]
+    ram_mb: u32,
     #[command(flatten)]
     auto: runtime::Config,
     #[command(subcommand)]
@@ -102,10 +106,13 @@ enum Action {
         /// Repeat this flag for multiple queries.
         #[arg(long = "query")]
         queries: Vec<String>,
+        /// Benchmark BM25 top-ten IDs only on a fully packed store.
+        #[arg(long)]
+        retrieval_only: bool,
     },
 }
 
-fn bench(store: &Store, iterations: u32, mut queries: Vec<String>) -> Result<Value> {
+fn bench(store: &Store, iterations: u32, mut queries: Vec<String>, ids: bool) -> Result<Value> {
     if queries.is_empty() {
         queries = store.frequent_terms()?;
     }
@@ -119,31 +126,51 @@ fn bench(store: &Store, iterations: u32, mut queries: Vec<String>) -> Result<Val
             ..Default::default()
         })
         .collect();
-    for opts in &qs {
-        query::search(&store.db, opts)?;
+    let mut first_ids = Vec::new();
+    if ids {
+        for i in 0..1000 {
+            let hits = query::retrieval_ids(&store.db, &queries[i % queries.len()], 10)?;
+            if i == 0 { first_ids = hits.iter().map(|h|h.0).collect(); }
+            std::hint::black_box(hits);
+        }
+    } else {
+        for opts in &qs { query::search(&store.db, opts)?; }
     }
+    query::reset_bound_stats();
     let mut samples = Vec::with_capacity(iterations as usize);
     let mut hits = 0;
     let start = Instant::now();
     for i in 0..iterations as usize {
         let t = Instant::now();
-        let result = query::search(&store.db, &qs[i % qs.len()])?;
+        if ids {
+            let result = query::retrieval_ids(&store.db, &queries[i % queries.len()], 10)?;
+            hits += std::hint::black_box(&result).len();
+        } else {
+            let result = query::search(&store.db, &qs[i % qs.len()])?;
+            hits += result["results"].as_array().map_or(0, Vec::len);
+        }
         samples.push(t.elapsed().as_secs_f64() * 1_000_000.);
-        hits += result["results"].as_array().map_or(0, Vec::len);
     }
     let elapsed = start.elapsed().as_secs_f64();
     samples.sort_by(f64::total_cmp);
     let percentile = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
     Ok(
-        json!({"mode":"warm lexical, one client, top 10","iterations":iterations,
+        json!({"mode":if ids {"BM25 top 10 IDs"} else {"warm lexical, one client, top 10"},
+        "iterations":iterations,"first_ids":first_ids,
         "queries":queries,"results_returned":hits,"queries_per_second":iterations as f64/elapsed,
         "p50_us":percentile(50),"p95_us":percentile(95),"p99_us":percentile(99),
-        "store":store.stats()?}),
+        "bounds":query::bound_stats(), "store":store.stats()?}),
     )
 }
 
 fn run() -> Result<Value> {
     let args = Cli::parse();
+    let (readers,writers) = match &args.action {
+        None => (args.auto.search_workers, 4),
+        Some(Action::Serve {workers,..}) => (*workers, 0),
+        _ => (1, 0),
+    };
+    sift::memory::configure(args.ram_mb, readers, writers, args.auto.access.query_cache_mib);
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
@@ -225,8 +252,8 @@ fn run() -> Result<Value> {
         }
         Action::Bench {
             iterations,
-            queries,
-        } => bench(&store, iterations, queries),
+            queries, retrieval_only,
+        } => bench(&store, iterations, queries, retrieval_only),
         Action::Serve { bind, workers } => {
             drop(store);
             server::serve_with_access(&dir, bind, workers, args.auto.access)?;

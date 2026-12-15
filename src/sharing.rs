@@ -7,6 +7,9 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use std::{cell::{OnceCell,RefCell},rc::Rc};
 
+#[path = "ordering.rs"]
+mod ordering;
+
 const DOCS: usize = 65_536;
 const TOKENS: usize = 4 * 1024 * 1024;
 const MIN: usize = 32;
@@ -225,6 +228,8 @@ impl Tape {
 pub(crate) struct Builder<'a> {
     db:&'a Connection,
     seg:i64,
+    lengths:Vec<u32>,
+    staging_limit:usize,
     index:lexicon::Builder<'a>,
     routes:routing::Builder,
     staging:Option<(Corpus,Tape)>,
@@ -232,16 +237,24 @@ pub(crate) struct Builder<'a> {
 
 impl<'a> Builder<'a> {
     pub(crate) fn new(db:&'a Connection,seg:i64,lengths:&[u32])->Result<Self> {
-        let eligible=lengths.len()>=3 && lengths.len()<DOCS &&
-            lengths.iter().map(|&n|n as usize).sum::<usize>()>=2048;
+        let staging_limit=crate::memory::tape_bytes().min(STAGING);
+        // The staging tape is bounded separately. Don't allocate the
+        // entire token tensor when a low-memory budget cannot support it.
+        let tokens=lengths.iter().map(|&n|n as usize).sum::<usize>();
+        let eligible=(3..=DOCS).contains(&lengths.len()) &&
+            staging_limit>0 && tokens>=2048 &&
+            tokens<=((staging_limit + 2 * 1024 * 1024) / 4);
         Ok(Self{db,seg,index:lexicon::Builder::new(db,seg)?,routes:routing::Builder::new(),
+            lengths:lengths.to_vec(),staging_limit,
             staging:eligible.then(||(Corpus::new(lengths),Tape::default()))})
     }
     pub(crate) fn push(&mut self,term:&str,posts:&[Posting],bytes:&[u8])->Result<()> {
+        let split=posting::streams::adapt(posts,bytes,&self.lengths)?;
+        let bytes=split.as_deref().unwrap_or(bytes);
         let df=posts.len() as u32;
         self.routes.add(term);
         if let Some((corpus,tape))=&mut self.staging {
-            if tape.0.len()+term.len()+bytes.len()+12<=STAGING {
+            if tape.0.len()+term.len()+bytes.len()+12<=self.staging_limit {
                 corpus.record(posts)?;
                 tape.push(term,df,bytes);
                 return Ok(());
@@ -252,9 +265,13 @@ impl<'a> Builder<'a> {
         self.index.push(term,df,bytes)
     }
 
-    pub(crate) fn finish(mut self)->Result<routing::Builder> {
+    pub(crate) fn finish(mut self, map:&crate::packed::Map)->Result<(routing::Builder,Vec<u8>)> {
+        let mut stored=map.pack()?;
         if let Some((corpus,tape))=self.staging.take() {
-            let groups=corpus.groups();
+            let mut buffered=false;
+            // A full segment can still benefit from reordering, but there
+            // are no free virtual ordinals for additional shared copies.
+            let groups=if self.lengths.len()==DOCS {Vec::new()} else {corpus.groups()};
             let reused:usize=groups.iter().map(|g|(g.placements.len()-1)*g.len as usize).sum();
             let mut edits=Vec::new();
             if reused>=512 && reused*128>=corpus.tokens.len() {
@@ -263,7 +280,7 @@ impl<'a> Builder<'a> {
                 let mut saving=0i64;
                 let mut replacement_bytes=0usize;
                 tape.visit(|id,_,_,bytes| {
-                    if plan.terms[id] && replacement_bytes<STAGING {
+                    if plan.terms[id] && replacement_bytes<self.staging_limit {
                         let alt=plan.factor(bytes)?;
                         replacement_bytes+=alt.len();
                         saving+=bytes.len() as i64-alt.len() as i64;
@@ -271,14 +288,14 @@ impl<'a> Builder<'a> {
                     }
                     Ok(())
                 })?;
-                if replacement_bytes<STAGING && saving>meta.len() as i64+256+(tape.0.len()/256) as i64 {
+                if replacement_bytes<self.staging_limit && saving>meta.len() as i64+256+(tape.0.len()/256) as i64 {
                     // Position gaps in highly regular templates can be very
                     // compressible on their own. Measure both complete page
                     // streams before paying for any placement metadata.
                     let mut alternate=lexicon::Builder::new(self.db,self.seg)?;
                     self.index.buffer();
                     alternate.buffer();
-                    let mut changes=edits.into_iter().peekable();
+                    let mut changes=edits.drain(..).peekable();
                     tape.visit(|id,t,df,bytes| {
                         self.index.push(t,df,bytes)?;
                         if changes.peek().is_some_and(|v|v.0==id) {
@@ -293,15 +310,20 @@ impl<'a> Builder<'a> {
                         self.db.execute("INSERT INTO packed_shared(seg,chunks,placements,reused,data) VALUES(?,?,?,?,?)",
                             params![self.seg,groups.len() as i64,n as i64,reused as i64,meta])?;
                         self.index=alternate;
+                        // Placements use the original local ordinals. Keep
+                        // their order whenever sharing wins its size trial.
+                        self.index.finish()?;
+                        return Ok((self.routes,stored));
                     }
-                    self.index.finish()?;
-                    return Ok(self.routes);
+                    buffered=true;
                 }
             }
-            tape.visit(|_,t,df,bytes|self.index.push(t,df,bytes))?;
+            drop(edits);
+            drop(groups);
+            stored=self.choose_order(&corpus,&tape,map,stored,buffered)?;
         }
         self.index.finish()?;
-        Ok(self.routes)
+        Ok((self.routes,stored))
     }
 }
 
@@ -346,10 +368,17 @@ impl Reader {
             let reused:usize=groups.iter().map(|g|(g.placements.len()-1)*g.len as usize).sum();
             ensure!(groups.len() as i64==r.get::<_,i64>(1)? && n as i64==r.get::<_,i64>(2)?
                 && reused as i64==r.get::<_,i64>(3)?,"shared directory counts disagree");
-            if fresh && n<=16_384 {
+            let budget=crate::memory::placement_bytes();
+            // Charge vector capacity, including the per-chunk placement arrays.
+            let bytes=|v:&Vec<Chunk>| v.capacity()*std::mem::size_of::<Chunk>()
+                + v.iter().map(|g|g.placements.capacity()*8).sum::<usize>() + 128;
+            if fresh && n<=16_384 && bytes(&groups)<=budget {
                 HOT.with(|cell| {
                     let mut cache=cell.borrow_mut();
-                    if cache.len()==4 { cache.remove(0); }
+                    let mut size=bytes(&groups)+cache.iter().map(|e|bytes(&e.2)).sum::<usize>();
+                    while cache.len()>=16 || size>budget {
+                        size-=bytes(&cache.remove(0).2);
+                    }
                     cache.push((hash,self.docs,Rc::clone(&groups)));
                 });
             }

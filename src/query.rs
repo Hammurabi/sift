@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 
 use crate::{matcher::{Atom, Expr}, packed, passage::excerpt, store, tokenize, vector};
 
+#[path = "bounds.rs"]
+mod bounds;
+pub use bounds::{bound_stats, reset_bound_stats};
+
 const MAX_OFFSET: usize = 1000;
 const MAX_LIMIT: usize = 100;
 // Keep the same candidate window on every page, including the lookahead row.
@@ -390,6 +394,21 @@ struct Candidate {
     score: f64,
 }
 
+const MONTH: f64 = 30.0 * 86400.0;
+const FRESH_WEIGHT: f64 = 0.04;
+const MAX_BONUS: f64 = 0.08 + FRESH_WEIGHT + 0.03 + 0.05;
+
+impl Candidate {
+    fn boost(&self, now: i64) -> f64 {
+        let age = now.saturating_sub(self.timestamp).max(0) as f64;
+        let fresh = 1.0 / (1.0 + age / MONTH);
+        1.0 + 0.08 * self.quality.clamp(0.0, 1.0)
+            + FRESH_WEIGHT * fresh
+            + 0.03 * self.seo
+            + 0.05 * self.pagerank
+    }
+}
+
 // An existing contentless FTS cannot be rebuilt from clipped display text.
 // Match weights to the actual column order, including unmodified v0.1 stores.
 fn layout(db: &Connection) -> Result<(&'static str, &'static str, &'static str)> {
@@ -415,7 +434,11 @@ fn layout(db: &Connection) -> Result<(&'static str, &'static str, &'static str)>
     Ok((weights, join, signals))
 }
 
-fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Vec<Candidate>> {
+// The API reports the size of the original candidate window even when
+// conservative bounds prove some hits cannot enter the requested prefix.
+fn candidates(
+    db: &Connection, plan: &Plan, vector: Option<&[f32]>, end: usize, own_snapshot: bool,
+) -> Result<(Vec<Candidate>, usize)> {
     let (weights, join, signals) = layout(db)?;
     let mut results = Vec::new();
     let browse = plan.expression.is_none() && vector.is_none();
@@ -425,12 +448,11 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
         let hits = packed::search(db, &plan.atoms()?, expr, &plan.filters, &plan.args, WINDOW)?;
-        results.reserve(hits.len());
         let mut meta = db.prepare_cached(&format!(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;
-        for (index, (id, bm25)) in hits.into_iter().enumerate() {
-            results.push(meta.query_row([id], |row| {
+        let mut read = |index: usize, id: i64, bm25: f64| -> Result<Candidate> {
+            Ok(meta.query_row([id], |row| {
                 Ok(Candidate {
                     id,
                     quality: row.get(0)?,
@@ -441,7 +463,19 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
                     lexical_rank: index + 1,
                     ..Candidate::default()
                 })
-            })?);
+            })?)
+        };
+        // Fusion can revive any lexical hit, including an otherwise
+        // uncompetitive one. Keep the entire vector path exhaustive.
+        if vector.is_none() && own_snapshot && hits.len() > end {
+            if let Some(selected) = bounds::select(db, &hits, end, &mut read)? {
+                return Ok((selected, hits.len()));
+            }
+        }
+        if vector.is_none() { bounds::record_exact(hits.len()); }
+        results.reserve(hits.len());
+        for (index, (id, bm25)) in hits.into_iter().enumerate() {
+            results.push(read(index, id, bm25)?);
         }
     } else if browse || plan.expression.is_some() {
         let (query, order) = if browse {
@@ -538,13 +572,7 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
         }
     };
     for item in &mut results {
-        let age = now.saturating_sub(item.timestamp).max(0) as f64;
-        let fresh = 1.0 / (1.0 + age / (30.0 * 86400.0));
-        let boost = 1.0
-            + 0.08 * item.quality.clamp(0.0, 1.0)
-            + 0.04 * fresh
-            + 0.03 * item.seo
-            + 0.05 * item.pagerank;
+        let boost = item.boost(now);
         item.score = if browse {
             1.0 / item.lexical_rank as f64
         } else if semantic_hits > 0 {
@@ -553,11 +581,11 @@ fn candidates(db: &Connection, plan: &Plan, vector: Option<&[f32]>) -> Result<Ve
             item.bm25 * boost
         };
     }
-    Ok(results)
+    let total = results.len();
+    Ok((results, total))
 }
 
-// Evaluate every score in the fixed candidate window. The suffix never needs
-// ordering, but it still counts for pagination and the semantic indicator.
+// Only the requested prefix needs a total order.
 fn order_prefix(items: &mut [Candidate], end: usize) {
     let cmp = |a: &Candidate, b: &Candidate| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id));
     let count = end.min(items.len());
@@ -582,6 +610,7 @@ struct Hit {
 }
 
 fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<Hit>> {
+    let mut display = crate::columns::Reader::default();
     let mut stmt =
         db.prepare_cached("SELECT url,title,lang,tier,body,description FROM docs WHERE id=?")?;
     let mut output = Vec::with_capacity(ranked.len());
@@ -589,15 +618,15 @@ fn load(db: &Connection, ranked: &[Candidate], terms: &[String]) -> Result<Vec<H
         let mut rows = stmt.query([item.id])?;
         let r = rows.next()?.context("missing indexed document")?;
         let packed = r.get_ref(4)?.as_blob()?;
-        let text: String = if packed.is_empty() {
-            r.get(5)?
+        let (title, text) = if packed.is_empty() {
+            (r.get(1)?, r.get(5)?)
         } else {
-            crate::text_codec::unpack(packed,r.get_ref(1)?.as_str()?,r.get_ref(0)?.as_str()?)?
+            display.decode(db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
         };
         output.push(Hit {
             id: item.id,
             url: r.get(0)?,
-            title: r.get(1)?,
+            title,
             lang: r.get(2)?,
             tier: r.get(3)?,
             timestamp: item.timestamp,
@@ -638,6 +667,39 @@ fn diversify(query: &str, hits: &mut [Hit]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// First-stage BM25 retrieval for paired benchmarks. Includes parsing and
+/// the same packed scorer as search, without rank features or display reads.
+/// Restrict this API to flat, unfiltered queries on a fully sealed snapshot.
+pub fn retrieval_ids(db: &Connection, q: &str, limit: usize) -> Result<Vec<(i64, f64)>> {
+    ensure!((1..=1000).contains(&limit), "retrieval limit must be 1..=1000");
+    ensure!(q.len() <= 2048, "oversized retrieval query");
+    let plan = Plan::parse(&Search { q: q.to_owned(), lexical: true, ..Search::default() })?;
+    let expr = plan.expression.as_ref().context("missing lexical query")?;
+    let atoms = plan.atoms()?;
+    let flat = match expr {
+        Expr::Atom(_) => true,
+        Expr::And(children) | Expr::Or(children) => {
+            children.iter().all(|e| matches!(e, Expr::Atom(_)))
+        }
+        Expr::Not(_, _) => false,
+    };
+    ensure!(
+        flat && plan.filters.is_empty() && !q.contains('"') &&
+            atoms.iter().all(|a| a.terms.len() == 1 && a.field.is_none() && !a.prefix),
+        "retrieval accepts ordinary terms and flat AND or OR queries only"
+    );
+    let tx = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+    ensure!(
+        packed::active(db)? && db.prepare_cached(
+            "SELECT 1 FROM packed_state WHERE id=1 AND pending=0 AND stale=0"
+        )?.exists([])?,
+        "retrieval requires a nonempty, fully packed index without retired slots"
+    );
+    let hits = packed::search(db, &atoms, expr, "", &[], limit)?;
+    if let Some(tx) = tx { tx.commit()?; }
+    Ok(hits)
 }
 
 pub fn search(db: &Connection, options: &Search) -> Result<Value> {
@@ -683,13 +745,13 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     } else {
         None
     };
-    let mut ranked = candidates(db, &plan, v)?;
     // Process a consistent prefix on every page that intersects it, even if
     // the caller requests just one result at a time.
     let explore = options.explore && options.offset < RERANK && !prompt.is_empty();
     let reorder = rerank || explore;
     let begin = if reorder { 0 } else { options.offset };
     let end = (options.offset + limit).max(if reorder { RERANK } else { 0 });
+    let (mut ranked, candidate_count) = candidates(db, &plan, v, end, tx.is_some())?;
     order_prefix(&mut ranked, end);
     let window = &ranked[begin.min(ranked.len())..end.min(ranked.len())];
     let mut anchors = plan.terms.clone();
@@ -726,7 +788,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         let n = hits.len().min(RERANK);
         diversify(&prompt, &mut hits[..n])?;
     }
-    let more = ranked.len() > options.offset + limit;
+    let more = candidate_count > options.offset + limit;
     let mut visible = Vec::with_capacity(limit);
     // Inference can be slow. Drop pages withdrawn or replaced while the
     // external reranker was working. AUTOINCREMENT prevents stale ID reuse.
@@ -740,7 +802,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "query": options.q, "results": visible, "limit": limit, "offset": options.offset,
         "has_more": more && options.offset + limit <= MAX_OFFSET,
         "window_limited": more && options.offset + limit > MAX_OFFSET,
-        "candidates": ranked.len(),
+        "candidates": candidate_count,
         "semantic": ranked.iter().any(|c| c.vector_rank > 0),
         "reranked": reranked, "explore": options.explore, "warnings": warnings,
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
@@ -932,6 +994,42 @@ mod tests {
     }
 
     #[test]
+    fn retrieval_benchmark_keeps_bm25_ties_and_rejects_mixed_inputs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut writer = Store::open(dir.path(), None)?;
+        let page = |id: i64| Document {
+            url: format!("https://example.org/doc/{id}"),
+            title: "News report".into(),
+            text: format!("coastal forecast {id}"),
+            quality: id as f64 / 100.0,
+            ..Default::default()
+        };
+        writer.put_batch((1..=20).map(page).collect())?;
+        assert!(retrieval_ids(&writer.db, "coastal", 5).is_err());
+        writer.pack()?;
+        for q in ["coastal", "coastal forecast", "coastal AND forecast", "coastal OR forecast"] {
+            let top = retrieval_ids(&writer.db, q, 5)?;
+            let all = retrieval_ids(&writer.db, q, 1000)?;
+            assert_eq!(all.len(), 20);
+            assert_eq!(top, all[..5]);
+            assert_eq!(top.iter().map(|h| h.0).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
+            assert!(top.iter().all(|(_, score)| score.is_finite() && *score > 0.0));
+        }
+        for q in ["coastal site:example.org", "coast*", "coastal NOT news", "inurl:doc",
+                  "coastal OR (forecast AND news)", "\"coastal forecast\""] {
+            assert!(retrieval_ids(&writer.db, q, 5).is_err(), "{q}");
+        }
+        assert!(retrieval_ids(&writer.db, "coastal", 0).is_err());
+        assert!(retrieval_ids(&writer.db, "coastal", 1001).is_err());
+        writer.put(page(21))?;
+        assert!(retrieval_ids(&writer.db, "coastal", 5).is_err());
+        writer.pack()?;
+        writer.block(&page(3).url)?;
+        assert!(retrieval_ids(&writer.db, "coastal", 5).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn selected_prefix_matches_full_order_across_ties() {
         let mut items: Vec<_> = (1..=WINDOW as i64)
             .rev()
@@ -1075,7 +1173,7 @@ mod tests {
             2
         );
         let plan = Plan::parse(&lexical("solar -wind site:example.org"))?;
-        let shortlist = candidates(&s.db, &plan, Some(&v))?;
+        let (shortlist, _) = candidates(&s.db, &plan, Some(&v), 1, true)?;
         assert_eq!(shortlist.len(), 1);
         Ok(())
     }

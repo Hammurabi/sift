@@ -63,7 +63,7 @@ def directory(store):
 
 
 def finished(old, new, store, expected):
-    assert version(store) == 4
+    assert version(store) == 5
     assert cli(new, store, "check")["integrity"] == "ok"
     stats = cli(new, store, "stats")
     idx = stats["index"]
@@ -76,7 +76,7 @@ def finished(old, new, store, expected):
     assert again["sealed"] == again["rewrites"] == 0 and again["after"] == idx, again
     cli(old, store, "search", "survey", reject="expected a SIFT data directory")
     cli(old, store, "init", reject="newer SIFT schema")
-    assert version(store) == 4 and directory(store) == before
+    assert version(store) == 5 and directory(store) == before
     assert cli(new, store, "check")["integrity"] == "ok"
 
 
@@ -119,7 +119,7 @@ def main(old, new, root):
             BEGIN SELECT raise(ABORT, 'injected seal rollback'); END;
         """)
     cli(new, mixed, "pack", reject="injected seal rollback")
-    assert version(mixed) == 4 and directory(mixed) == before
+    assert version(mixed) == 5 and directory(mixed) == before
     assert cli(new, mixed, "stats")["index"]["pending_documents"] == 5
     assert cli(new, mixed, "check")["integrity"] == "ok"
     assert snapshot(new, mixed) == expected

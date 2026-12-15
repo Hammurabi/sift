@@ -33,6 +33,7 @@ jobs:
       - name: Measure routing and text codecs
         if: runner.os == 'Linux'
         run: |
+          cargo test --locked --release --lib coalescing_frontier_edits_reduces_wal_frames -- --nocapture
           cargo test --locked --release --lib measure_routing -- --ignored --nocapture
           cargo test --locked --release --lib measure_text_codec -- --ignored --nocapture
       - name: Measure integer compression

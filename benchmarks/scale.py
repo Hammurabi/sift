@@ -40,7 +40,7 @@ def main():
                 for doc in documents(120000):
                     print(json.dumps(doc), file=fp)
             cmd = ["import", fixture]
-            # Retain the 0.6 query mix. Exercise the larger replay limit separately.
+            # Retain the 0.6 query mix and exercise the larger replay limit separately.
             queries = ["solar", '"radio field"', "w313", "w999 OR w177", "ecology -w107",
                        "observation 42", "w25 site:journal5.example", "intitle:robotics",
                        "field", "field OR radio"]

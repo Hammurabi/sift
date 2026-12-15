@@ -280,7 +280,7 @@ pub fn listen_with_access(
     if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
         eprintln!("LAN search has no login or TLS. Use a trusted network only.");
     }
-    let metrics = Metrics::new(access.query_cache_mib.min(256));
+    let metrics = Metrics::new(access.query_cache_mib.min(crate::memory::http_mib()));
     let mut joins = Vec::new();
     for store in readers {
         let server = server.clone();

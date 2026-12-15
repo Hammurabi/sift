@@ -240,18 +240,43 @@ fn periodic(mut s:Store,cfg:Config,halt:Arc<AtomicBool>,started:i64) -> Result<(
 }
 
 
-fn heartbeat(db:&Connection,started:i64,running:bool,
+// A timestamp-only update still writes a complete WAL frame. Keep the
+// three-second sampling interval for changes, renew an idle lease halfway
+// through the 30-second expiration period, and always publish shutdown.
+#[derive(Default)]
+struct Heartbeat {
+    last: Option<(i64, Value)>,
+}
+
+impl Heartbeat {
+    fn publish(&mut self, db: &Connection, clock: i64, mut info: Value) -> Result<()> {
+        if let Some((then, previous)) = &self.last {
+            if info["running"] == true && (0..15).contains(&clock.saturating_sub(*then))
+                && *previous == info {
+                return Ok(());
+            }
+        }
+        let state = info.clone();
+        info["updated_at"] = json!(clock);
+        ensure!(db.execute("UPDATE service SET snapshot=? WHERE id=1", [info.to_string()])? == 1,
+                "missing service snapshot");
+        // A failed write must never suppress the next renewal.
+        self.last = Some((clock, state));
+        Ok(())
+    }
+}
+
+fn heartbeat(lease:&mut Heartbeat,db:&Connection,started:i64,running:bool,
              boot:&Mutex<bootstrap::Progress>,view:&Mutex<Live>,workers:usize)->Result<()> {
     let (ranked,maintained):(Option<i64>,Option<i64>)=db.query_row(
         "SELECT ranked,maintained FROM service WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let info=json!({
-        "running":running, "updated_at":now(), "started_at":started,
+        "running":running, "started_at":started,
         "bootstrap":bootstrap::summary(db,&boot.lock().unwrap(),workers)?,
         "crawl":view.lock().unwrap().clone(),
         "last_rank":ranked,"last_maintain":maintained
     });
-    db.execute("UPDATE service SET snapshot=? WHERE id=1",[info.to_string()])?;
-    Ok(())
+    lease.publish(db, now(), info)
 }
 
 pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
@@ -286,7 +311,8 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
         ..Live::default()
     }));
     let started=now();
-    let publish=|running|heartbeat(&s.db,started,running,&boot,&view,cfg.seed_workers);
+    let mut lease = Heartbeat::default();
+    let mut publish=|running|heartbeat(&mut lease,&s.db,started,running,&boot,&view,cfg.seed_workers);
     publish(true)?;
     let mut tasks=Vec::new();
     if !cfg.no_seed {
@@ -354,6 +380,32 @@ mod tests {
         assert!(storage_bytes("1.5TB").is_err());
         assert!(storage_bytes("18446744073709551615TiB").is_err());
         assert!(storage_bytes("100watts").is_err());
+    }
+
+    #[test]
+    fn idle_lease_reduces_writes_but_publishes_changes_and_shutdown() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE service(id INTEGER PRIMARY KEY,snapshot TEXT);
+                          INSERT INTO service VALUES(1,'{}');")?;
+        let mut lease = Heartbeat::default();
+        let writes = || db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+        let baseline = writes()?;
+        let start = now();
+        let info = json!({"running":true,"jobs":0});
+        for i in 0..100 {
+            lease.publish(&db, start + 3*i, info.clone())?;
+        }
+        assert_eq!(writes()? - baseline, 20);
+        assert_eq!(status(&db)?["updated_at"], start + 285);
+        let active = json!({"running":true,"jobs":1});
+        lease.publish(&db, start + 298, active.clone())?;
+        assert_eq!(status(&db)?["jobs"], 1);
+        lease.publish(&db, start, active)?;
+        assert_eq!(status(&db)?["updated_at"], start);
+        lease.publish(&db, start + 1, json!({"running":false}))?;
+        assert_eq!(status(&db)?["running"], false);
+        assert_eq!(writes()? - baseline, 23);
+        Ok(())
     }
 
     #[test]

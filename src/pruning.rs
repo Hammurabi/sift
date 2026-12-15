@@ -2,11 +2,46 @@
 //! Document frequencies are global. Only already admitted, filtered hits
 //! can raise the cutoff. Equal scores must still pass through the ID tie break.
 use super::*;
+use crate::posting::streams;
 
 const WIDTH: usize = 128;
 const WORDS: usize = 16;
 const BUFFER: usize = 384 * 1024;
 type List = Vec<(u32,u32)>;
+const SLACK:f64 = 1.0 + 64.0 * f64::EPSILON;
+
+// No vector allocation for long direct lists. Since IDF is positive and
+// common, both the incoming score threshold and the envelope are expressed
+// as unscaled saturation. The caller adds every segment's full DF.
+pub(super) fn single(db:&Connection, seg:i64, slots:usize, data:&[u8],
+                     expected:u32, avg:f64, mut offer:impl FnMut(Ranked)->Result<f64>)->Result<bool> {
+    let Some(prefix)=streams::impacts(data)? else {return Ok(false);};
+    let m=Map::immutable(db,seg,true)?;
+    ensure!(m.ids.len()==slots,"invalid sealed map");
+    walk_single(&m,prefix,expected,avg,&mut offer)?;
+    Ok(true)
+}
+
+fn walk_single(m:&Map, prefix:&[u8], expected:u32, avg:f64,
+               offer:&mut impl FnMut(Ranked)->Result<f64>)->Result<usize> {
+    let mut blocks=streams::Blocks::new(prefix,m.ids.len(),expected as usize,avg)?;
+    let mut cutoff=0.0;
+    let mut skipped=0;
+    while let Some(b)=blocks.next()? {
+        if b.upper()*SLACK<cutoff {
+            skipped+=1;
+            continue;
+        }
+        b.score(|doc,weight| {
+            let d=doc as usize;
+            let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
+            let value=saturation(weight,penalty);
+            if value>=cutoff {cutoff=offer(Ranked(m.ids[d],value))?;}
+            Ok(())
+        })?;
+    }
+    Ok(skipped)
+}
 
 pub(super) fn eligible(atoms:&[Atom],expr:&Expr)->Option<bool> {
     let (parts,union)=match expr {
@@ -24,47 +59,51 @@ struct Batch {
     seg:i64,
     slots:usize,
     lists:Vec<List>,
+    deferred:Vec<(usize,usize,Vec<u8>)>,
 }
 
 // Once the posting budget is exceeded, read only DFs for the remainder
 // of the first pass, then stream one segment at a time in the second.
 fn scan(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
         collect:bool, mut visit:impl FnMut(Batch)->Result<()>) -> Result<(u64,u64,Vec<u64>,bool)> {
-    let mut q=db.prepare_cached("SELECT seg,slots,tokens FROM packed_segments ORDER BY hi")?;
-    let mut rows=q.query([])?;
     let mut df=vec![0u64;atoms.len()];
-    let (mut docs,mut tokens,mut cost)=(0u64,0u64,0usize);
-    while let Some(row)=rows.next()? {
-        let seg:i64=row.get(0)?;
-        let slots=row.get::<_,u32>(1)? as usize;
-        let count=row.get::<_,i64>(2)? as u64;
-        ensure!((1..=MAX_DOCS).contains(&slots) && count>=slots as u64 && count<=MAX_TOKENS,
-                "invalid directory for block-max scoring");
-        docs+=slots as u64;
-        tokens+=count;
-        let mut batch=Batch{seg,slots,lists:Vec::with_capacity(atoms.len())};
+    let mut cost=0usize;
+    let budget=BUFFER.min(crate::memory::scoring_bytes()/std::mem::size_of::<(u32,u32)>());
+    let (docs,tokens)=routes.scan(db,atoms, |seg,slots,_count,probe| {
+        let mut batch=Batch{seg,slots,lists:Vec::with_capacity(atoms.len()),deferred:Vec::new()};
         let reader=sharing::Reader::new(seg,slots);
         let mut nonempty=0;
         for (i,atom) in atoms.iter().enumerate() {
             let term=&atom.terms[0];
             let mut hits=Vec::new();
-            if routes.may_contain(seg,term) {
+            if probe.may_contain(i) {
                 lexicon::lookup(db,seg,term,false,|_,expected,data| {
+                    probe.hit(i);
                     df[i]+=u64::from(expected);
                     if collect {cost=cost.saturating_add(expected as usize+4);}
-                    if cost<=BUFFER {
-                        hits=reader.frequencies(db,data,None)?;
-                        ensure!(hits.len()==expected as usize,"invalid frequency in block-max pass");
+                    if cost<=budget {
+                        if let Some(prefix)=streams::impacts(data)? {
+                            if collect {
+                                cost=cost.saturating_add(prefix.len().div_ceil(8).saturating_sub(expected as usize));
+                            }
+                            if cost<=budget {
+                                batch.deferred.push((i,expected as usize,prefix.to_vec()));
+                            }
+                        } else {
+                            hits=reader.frequencies(db,data,None)?;
+                            ensure!(hits.len()==expected as usize,"invalid frequency in block-max pass");
+                        }
+                        nonempty+=1;
                     }
                     Ok(false)
                 })?;
             }
-            nonempty+=usize::from(!hits.is_empty());
             batch.lists.push(hits);
         }
-        if cost<=BUFFER && nonempty>0 && (union || nonempty==atoms.len()) { visit(batch)?; }
-    }
-    Ok((docs,tokens,df,cost>BUFFER))
+        if cost<=budget && nonempty>0 && (union || nonempty==atoms.len()) { visit(batch)?; }
+        Ok(())
+    })?;
+    Ok((docs,tokens,df,cost>budget))
 }
 
 #[derive(Default)]
@@ -145,6 +184,65 @@ fn score(m:&Map, lists:&[List], idf:&[f64], avg:f64, union:bool,
     Ok(())
 }
 
+// Combine exact term maxima across each restart interval. The legacy and
+// shared terms have materialized frequencies. For those lists evaluate the
+// maximum on just this interval. A missed threshold jumps over ALL deferred
+// integer codes in the interval, including those for a very common term.
+fn score_deferred(m:&Map, batch:&Batch, idf:&[f64], avg:f64, union:bool,
+         offer:&mut impl FnMut(Ranked)->Result<f64>, cutoff:&mut f64,
+         work:&mut Work)->Result<()> {
+    let n=idf.len();
+    let mut streams=Vec::with_capacity(batch.deferred.len());
+    let mut coded=[false;WORDS];
+    for (i,count,prefix) in &batch.deferred {
+        let mut cursor=streams::Blocks::new(prefix,batch.slots,*count,avg)?;
+        let head=cursor.next()?;
+        streams.push((*i,cursor,head));
+        coded[*i]=true;
+    }
+    let mut cursors=[0usize;WORDS];
+    let mut band=vec![List::new();n];
+    for start in (0..batch.slots).step_by(streams::WIDTH) {
+        let mut max=[0.0f64;WORDS];
+        let mut first=[0usize;WORDS];
+        for (i,rows) in batch.lists.iter().enumerate() {
+            if coded[i] {continue;}
+            first[i]=cursors[i];
+            while let Some(&(doc,weight))=rows.get(cursors[i]) {
+                let d=doc as usize;
+                if d>=start+streams::WIDTH {break;}
+                ensure!(d<m.ids.len(),"posting outside deferred band");
+                let penalty=1.2*(0.25+0.75*m.lengths[d] as f64/avg);
+                max[i]=max[i].max(saturation(weight,penalty));
+                cursors[i]+=1;
+            }
+        }
+        for (i,_,head) in &streams {
+            if let Some(b)=head {
+                if b.start()==start {max[*i]=b.upper();}
+            }
+        }
+        let upper:f64=(0..n).map(|i|max[i]*idf[i]).sum();
+        let needed=(union || !max[..n].contains(&0.0)) && upper*SLACK>=*cutoff;
+        if needed {
+            for i in 0..n {
+                band[i].clear();
+                if !coded[i] {band[i].extend_from_slice(&batch.lists[i][first[i]..cursors[i]]);}
+            }
+        }
+        for (i,cursor,head) in &mut streams {
+            if let Some(b)=head {
+                if b.start()!=start {continue;}
+                if needed { b.score(|d,w|{band[*i].push((d,w)); Ok(())})?; }
+                *head=cursor.next()?;
+            }
+        }
+        if needed {score(m,&band,idf,avg,union,offer,cutoff,work)?;}
+        else {work.skipped+=1;}
+    }
+    Ok(())
+}
+
 pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, union:bool,
                   mut offer:impl FnMut(Ranked)->Result<f64>)->Result<()> {
     let mut batches=Vec::new();
@@ -157,7 +255,11 @@ pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, un
     let mut process=|b:Batch|->Result<()> {
         let map=Map::immutable(db,b.seg,true)?;
         ensure!(map.ids.len()==b.slots,"directory size mismatch");
-        score(&map,&b.lists,&idf,avg,union,&mut offer,&mut cutoff,&mut work)
+        if b.deferred.is_empty() {
+            score(&map,&b.lists,&idf,avg,union,&mut offer,&mut cutoff,&mut work)
+        } else {
+            score_deferred(&map,&b,&idf,avg,union,&mut offer,&mut cutoff,&mut work)
+        }
     };
     if replay {
         drop(batches);
@@ -171,6 +273,56 @@ pub(super) fn run(db:&Connection, atoms:&[Atom], routes:&routing::Routes<'_>, un
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hull_skips_before_decoding_and_respects_ties_and_filters()->Result<()> {
+        let m=Map{ids:(1..=4096).collect(),lengths:(0..4096).map(|i|2100+i%31).collect()};
+        let docs:Vec<Posting>=(0..4096).map(|doc|Posting {
+            doc,positions:if doc<512 {(0..50).map(|k|k*40+doc%39).collect()} else {vec![doc%1800]},
+        }).collect();
+        let data=posting::encode_ordered(&docs,&m.lengths)?;
+        let prefix=streams::impacts(&data)?.expect("suitable dense posting");
+        let dense=posting::frequencies(&data,4096,None)?;
+        let sparse:List=(0..4096).filter(|i|i%3==0).map(|i|(i,5)).collect();
+        for terms in 1..=3 {
+            for union in [false,true] {
+                let rank=|fast:bool|->Result<(Vec<(i64,f64)>,usize)> {
+                    let mut top=BinaryHeap::new();
+                    let mut cutoff=0.;
+                    let mut work=Work::default();
+                    let mut offer=|r:Ranked| {
+                        if r.0%5!=0 {
+                            top.push(r);
+                            if top.len()>15 {top.pop();}
+                        }
+                        Ok(if fast && top.len()==15 {top.peek().unwrap().1} else {0.0})
+                    };
+                    let mut lists=vec![dense.clone(),sparse.clone(),dense.clone()];
+                    lists.truncate(terms);
+                    let idf=&[1.,0.1,0.2][..terms];
+                    if !fast {
+                        score(&m,&lists,idf,2100.,union,&mut offer,&mut cutoff,&mut work)?;
+                    } else if terms==1 {
+                        work.skipped=walk_single(&m,prefix,4096,2100.,&mut offer)?;
+                    } else {
+                        let mut deferred=Vec::new();
+                        for i in (0..terms).step_by(2) {
+                            lists[i].clear();
+                            deferred.push((i,4096,prefix.to_vec()));
+                        }
+                        let batch=Batch{seg:1,slots:4096,lists,deferred};
+                        score_deferred(&m,&batch,idf,2100.,union,&mut offer,&mut cutoff,&mut work)?;
+                    }
+                    Ok((top.into_sorted_vec().into_iter().map(|r|(r.0,r.1)).collect(),work.skipped))
+                };
+                let reference=rank(false)?;
+                let fast=rank(true)?;
+                assert_eq!(fast.0,reference.0);
+                assert!(fast.1>=7);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn safe_bounds_skip_blocks_and_agree_with_exhaustive_scores()->Result<()> {
         let m=Map{ids:(1..=4096).collect(),lengths:(0..4096).map(|i|100+i%23).collect()};

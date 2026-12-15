@@ -24,7 +24,10 @@ const MAX_DF: u32 = 65_536;
 const MAX_PAGE: usize = 16 * 1024;
 const TARGET: usize = 3 * 4092 + 704;
 const ZSTD_LIMIT: usize = 1024 * 1024;
-const CACHE_SLOTS: usize = 8;
+// Budget for decompressed bytes, entry directory and reconstructed keys.
+fn cache_slots() -> usize {
+    (crate::memory::dictionary_bytes() / (MAX_PAGE + MAX_KEYS + 64 * MAX_TERMS)).min(256)
+}
 
 // A default 4 KiB SQLite overflow page carries 4,092 bytes. An index leaf
 // cell also holds part of a large record locally. Aim near that floor with
@@ -370,13 +373,13 @@ pub(crate) fn lookup(db: &Connection, seg: i64, term: &str, prefix: bool,
         page.check_last(last)?;
         ensure!(page.key(&page.entries[0]) > prev.as_str(), "overlapping term pages");
         let more = page.visit(term, prefix, &mut visit)?;
-        if !prefix && page.raw.len() <= MAX_PAGE {
+        if !prefix && page.raw.len() <= MAX_PAGE && cache_slots() != 0 {
             let owned = Page {
                 raw: Cow::Owned(page.raw.into_owned()), keys: page.keys, entries: page.entries,
             };
             READER.with(|cell| {
                 let mut r = cell.borrow_mut();
-                if r.hot.len() == CACHE_SLOTS { r.hot.remove(0); }
+                if r.hot.len() >= cache_slots() { r.hot.remove(0); }
                 r.hot.push((hash, Rc::new(owned)));
             });
         }

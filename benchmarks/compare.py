@@ -179,6 +179,8 @@ def compare(name, root, binaries, env):
                 samples[i].append({k: result[k] for k in ("queries_per_second", "p50_us", "p95_us", "p99_us")})
         for i, row in enumerate(rows):
             row.update({k: median(s[k] for s in samples[i]) for k in samples[i][0]})
+            if i == 1 and phase == "packed":
+                emit("LOOKUPS", workload=name, **call(i, *bench).get("bounds", {}))
             emit("MEASURE", workload=name, phase=phase, build=LABELS[i], **row)
 
         rankings = [results(i) for i in range(2)]
