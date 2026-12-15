@@ -23,10 +23,10 @@ pub(crate) fn init(db:&Connection)->Result<()> {
     draft_keys::init(db)
 }
 fn half(db:&Connection)->Result<u64> {
-    Ok(db.query_row("SELECT bytes/2 FROM limits WHERE id=1",[],|r|r.get(0))?)
+    Ok(db.query_row("SELECT bytes/2 FROM limits WHERE id=1",[],|r|r.get::<_,i64>(0))?.try_into()?)
 }
 pub(crate) fn status(db:&Connection)->Result<Value> {
-    let (seq,invalid,bytes,queue,n):(i64,i64,u64,u64,u64)=db.query_row(
+    let (seq,invalid,bytes,queue,n):(i64,i64,i64,i64,i64)=db.query_row(
         "SELECT published,invalidated,bytes,(SELECT count(*) FROM atlas_pending),
             (SELECT count(*) FROM draft_files) FROM atlas_clock WHERE id=1",[],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
@@ -67,7 +67,8 @@ fn withdrawn(db:&Connection)->Result<BTreeSet<i64>> {
     Ok(ids)
 }
 fn metadata(db:&Connection,path:&str)->Result<(u64,String)> {
-    Ok(db.query_row("SELECT bytes,tag FROM draft_files WHERE file=?",[path],|r|Ok((r.get(0)?,r.get(1)?)))?)
+    let (bytes,tag)=db.query_row("SELECT bytes,tag FROM draft_files WHERE file=?",[path],|r|Ok((r.get::<_,i64>(0)?,r.get(1)?)))?;
+    Ok((bytes.try_into()?,tag))
 }
 fn validate_file(root:&Path,path:&str,bytes:u64,tag:Option<&str>)->Result<()> {
     let file=root.join(path);
@@ -143,7 +144,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
             let mut rows=stmt.query([LIMIT as i64])?;
             let mut size=0u64;
             while let Some(row)=rows.next()? {
-                size+=row.get::<_,u64>(4)?;
+                size+=u64::try_from(row.get::<_,i64>(4)?)?;
                 if size>128<<20 && !ids.is_empty() {break;}
                 ids.push(row.get(0)?);
                 digests.push(row.get_ref(1)?.as_blob()?.try_into()?);
@@ -158,7 +159,19 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
             Ok(())
         })?;
         tx.commit()?;
-        (ids,atlas16::encode_draft(&docs,&digests,&signals)?)
+        // A large or unusually diverse capture can hit a codec bound
+        // before the row limit. Publish a smaller prefix in that case.
+        let mut n=ids.len();
+        loop {
+            match atlas16::encode_draft(&docs[..n],&digests[..n],&signals[..n]) {
+                Ok(data) if data.len() as u64<=allowance || n==1 => {
+                    ids.truncate(n);
+                    break (ids,data);
+                }
+                Err(e) if n==1 || !e.to_string().starts_with("split ") =>return Err(e),
+                _=>n/=2,
+            }
+        }
     } else {
         ensure!(bucket==-2,"unrecognized draft request");
         let runs=files(&tx)?;
@@ -201,7 +214,7 @@ fn install(db:&Connection,part:&Part,tag:&str)->Result<()> {
         prev=id;
     }
     db.execute("INSERT INTO draft_files VALUES(?,?,?,?,?)",
-        params![part.ids[0],part.file,zstd::bulk::compress(&raw,5)?,part.bytes,tag])?;
+        params![part.ids[0],part.file,zstd::bulk::compress(&raw,5)?,i64::try_from(part.bytes)?,tag])?;
     Ok(())
 }
 fn retire(db:&Connection,ids:&[i64])->Result<()> {
