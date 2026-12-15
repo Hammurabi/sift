@@ -34,6 +34,9 @@ struct Cli {
     /// Try lossless Qwen4 and SIFT token frames on new display fields.
     #[arg(long, global = true)]
     token_compression: bool,
+    /// Decode every result directly, bypassing the per-reader token frame cache.
+    #[arg(long, global=true)]
+    no_display_cache: bool,
     /// Store selected positions on new automatic-tier pages. Reduces phrase recall.
     #[arg(long, global = true)]
     discovery: bool,
@@ -211,6 +214,7 @@ fn run() -> Result<Value> {
     ensure!(!args.auto.emergency_read_only || args.action.is_none(),
             "--emergency-read-only starts its own listener and cannot be combined with commands");
     sift::tokens::configure(args.token_compression || args.discovery);
+    if args.no_display_cache { sift::memory::disable_display_cache(); }
     if args.discovery {
         sift::store::density::configure(args.target_page_bytes.unwrap_or(640),
             args.premium_percent.unwrap_or(3))?;

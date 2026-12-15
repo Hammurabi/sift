@@ -119,7 +119,13 @@ def trial(binary, root, workload):
     for name, row in rows.items():
         sample = samples[name]
         timing = {k: median(s[k] for s in sample) for k in sample[0]}
-        emit("MEASURE", workload=workload, policy=name, lexical=timing, **row)
+        direct=[]
+        for _ in range(4):
+            result, _ = io_run([binary, "--dir", stores[name], "--no-display-cache", *command], ENV)
+            assert result["results_returned"]==timing["results_returned"]
+            direct.append(result["queries_per_second"])
+        emit("MEASURE", workload=workload, policy=name, lexical=timing,
+             direct_decode_qps=median(direct), **row)
         for idx, kind in enumerate(("lexical", "strict")):
             # Overlap is a relevance-change indicator, not judged recall.
             pairs = [(base[idx], new[idx]) for base, new in

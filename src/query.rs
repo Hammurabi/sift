@@ -714,7 +714,7 @@ impl<'db, 'q> Display<'db, 'q> {
         let (title, text) = if packed.is_empty() {
             (r.get(1)?, r.get(5)?)
         } else {
-            self.decoder.decode(self.db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
+            self.decoder.search(self.db, item.id, packed, r.get_ref(1)?.as_str()?, r.get_ref(0)?.as_str()?)?
         };
         let url: String = r.get(0)?;
         let tier: String = r.get(3)?;

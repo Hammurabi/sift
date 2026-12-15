@@ -48,7 +48,10 @@ def book(train,n):
 
 def webrows(count):
     web=runpy.run_path(str(Path(__file__).with_name("web.py")))
-    conn,resp=web["open_object"]()
+    from contextlib import redirect_stdout
+    # Archive retry notices must not enter the JSON token reference stream.
+    with redirect_stdout(sys.stderr):
+        conn,resp=web["open_object"]()
     try:
         with gzip.GzipFile(fileobj=resp) as stream:
             seen=set()

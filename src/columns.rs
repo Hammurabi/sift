@@ -358,7 +358,57 @@ pub(crate) struct Reader {
     references: usize,
 }
 
+// Each search thread has a small two-way cache for immutable token frames.
+// Never key by row ID, URL or checksum alone. A hit requires exact equality
+// of the complete frame and stored title, including across databases and edits.
+// Integrity checks, group pointers and URL-relative formats bypass this path.
+struct Cached {
+    frame: Box<[u8]>,
+    key: Box<str>,
+    title: Box<str>,
+    text: Box<str>,
+}
+type Pair = [Option<Cached>; 2];
+thread_local! {
+    static HOT: std::cell::RefCell<Vec<Pair>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Reader {
+    pub(crate) fn search(&mut self, db:&Connection, id:i64, packed:&[u8], title:&str, url:&str)
+        -> Result<(String,String)> {
+        const SLOT:usize=4096;
+        let start = match packed.first() {
+            Some(&JOINT) => 5,
+            Some(&DERIVED) if packed.get(3)==Some(&crate::entropy::TAG) => 7,
+            Some(&crate::entropy::TAG) => 4,
+            _ => return self.decode(db,id,packed,title,url),
+        };
+        let n=crate::memory::display_cache()/(2*SLOT);
+        if n==0 || packed.len()<start+4 { return self.decode(db,id,packed,title,url); }
+        let hash=u32::from_le_bytes(packed[start..start+4].try_into()?) as usize;
+        HOT.with(|hot| {
+            let mut cache=hot.borrow_mut();
+            if cache.len()!=n { cache.resize_with(n,Default::default); }
+            let pair=&mut cache[hash%n];
+            for i in 0..2 {
+                if let Some(entry)=&pair[i] {
+                    if &*entry.frame==packed && &*entry.key==title {
+                        let hit=(entry.title.to_string(),entry.text.to_string());
+                        if i!=0 {pair.swap(0,1);}
+                        return Ok(hit);
+                    }
+                }
+            }
+            let result=self.decode(db,id,packed,title,url)?;
+            if packed.len()+title.len()+result.0.len()+result.1.len()+128<=SLOT {
+                pair.swap(0,1);
+                pair[0]=Some(Cached {frame:packed.into(),key:title.into(),
+                    title:result.0.as_str().into(),text:result.1.as_str().into()});
+            }
+            Ok(result)
+        })
+    }
+
     pub(crate) fn decode(&mut self, db: &Connection, id: i64, packed: &[u8],
                          title: &str, url: &str) -> Result<(String, String)> {
         match packed.first() {
@@ -559,6 +609,14 @@ mod tests {
         let mut reader = Reader::default();
         assert_eq!(reader.decode(&db, 1, &frame, "", "")?, (title.to_owned(), text.to_owned()));
         assert!(reader.decode(&db, 1, &frame, "duplicate", "").is_err());
+        for _ in 0..2 {
+            assert_eq!(reader.search(&db, 1, &frame, "", "")?, (title.to_owned(), text.to_owned()));
+        }
+        assert!(reader.search(&db,1,&frame,"changed","").is_err());
+        let end=frame.len()-1;
+        frame[end] ^= 1;
+        assert!(reader.search(&db,1,&frame,"","").is_err());
+        frame[end] ^= 1;
         frame[6] ^= 1;
         assert!(reader.decode(&db, 1, &frame, "", "").is_err());
         Ok(())

@@ -26,6 +26,7 @@ struct Book {
     rank: [u32; 33],
     fast: Box<[u32]>,
     cdf: Vec<u32>,
+    bins: Vec<u32>, // high 14 bits of an rANS slot -> first possible ID
 }
 
 impl Book {
@@ -72,7 +73,13 @@ impl Book {
         for (i, x) in cdf.iter_mut().enumerate() {
             *x = i as u32 + (u64::from(*x) * (TOTAL as usize-n) as u64 / sum) as u32;
         }
-        Some(Self {lengths,codes,symbols,first,rank,fast,cdf})
+        let mut id=0;
+        let mut bins=Vec::with_capacity(16385);
+        for slot in (0..=TOTAL).step_by(256) {
+            while id<n && cdf[id+1]<=slot { id+=1; }
+            bins.push(id as u32);
+        }
+        Some(Self {lengths,codes,symbols,first,rank,fast,cdf,bins})
     }
 
     fn lookup(&self, prefix:u32) -> Result<(u32,u32)> {
@@ -153,7 +160,12 @@ impl Book {
             }
             let id = if predicted {p.id} else {
                 let slot = r.state & (TOTAL-1);
-                let j = self.cdf.partition_point(|&x|x<=slot)-1;
+                let bin = (slot >> 8) as usize;
+                let lo = self.bins[bin] as usize;
+                let hi = self.bins[bin+1] as usize;
+                let j = if self.cdf[lo+1]>slot { lo } else {
+                    lo + self.cdf[lo+1..=hi].partition_point(|&x|x<=slot)
+                };
                 r.pop(PREC,self.cdf[j],self.cdf[j+1]-self.cdf[j])?;
                 j as u32
             };
