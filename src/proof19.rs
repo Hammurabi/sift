@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 // A charge for each start delta and length, in addition to the spelling.
 // This bounds the input to the group compressor, not the final file size.
-const BYTES_PER_ROW: usize = 148;
+const BYTES_PER_ROW: usize = 166;
 const MAX_SPANS: usize = 96;
 const LEAD: usize = 36;
 
@@ -145,7 +145,7 @@ pub(crate) fn select(
         if axis.hits.is_empty() { continue; }
         let df = axis.global.map(|(_, df)| df)
             .unwrap_or(axis.rows.len() as f64 * 4096.0 / docs.len() as f64);
-        let support = (df / 12.0).min(1.0) * (1.0 + (df / 12.0).max(1.0).ln() * 0.32);
+        let support = (df / 10.0).min(1.0).sqrt() * (1.0 + (df / 10.0).max(1.0).ln() * 0.35);
         // Phrase axes become known only at the end of training. For
         // these, keep the local rank. A global pair winner can be deep
         // in either single-term list, so do not truncate those locally.
@@ -166,9 +166,11 @@ pub(crate) fn select(
                 let content = text.split(' ').filter(|s| s.len() >= 3).count();
                 if content < 2 { support * 0.14 }
                 else if text.chars().any(char::is_uppercase) { support * 0.15 }
-                else { support.max(0.45) * 1.5 }
+                else { support.max(0.45) * 1.1 }
+            } else if crate::sieve19::rtl(text) {
+                support.max(0.85) * 1.9
             } else if !text.is_ascii() {
-                support.max(0.60) * 1.6
+                support.max(0.46) * 1.35
             } else if text.len() <= 3 {
                 support * 0.40
             } else {
@@ -182,7 +184,7 @@ pub(crate) fn select(
             } else {
                 let single = 1.0 / (rank.max(9) as f64 + 3.0)
                     + 0.25 / (rank as f64 + 3.0);
-                let joint = 0.10 * f64::from(pairs) / (1.0 + f64::from(pairs));
+                let joint = 0.18 * f64::from(pairs) / (2.0 + f64::from(pairs));
                 single + joint
             };
             hit.merit = demand * exposure / (text.len() as f64 + 6.0).sqrt();

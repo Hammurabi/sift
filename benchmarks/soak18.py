@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -18,8 +19,14 @@ bench = runpy.run_path(str(Path(__file__).with_name("scale18.py")))
 require, profile, runtime = (bench[k] for k in ("require", "profile", "RUNTIME"))
 
 
-def measure(binary, root, rounds):
+def measure(binary, root, rounds, project=False):
     base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", "128"]
+    if project:
+        base.append("--experimental-projection")
+    # Exercise the publication threshold only in the opt-in projection test.
+    # This fixture measures update behavior. It is not a storage benchmark.
+    tail = (" An observatory logged the rotation, time, and sky brightness at each telescope." * 14
+            if project else "")
     options = ["--no-crawl", "--no-seed", "--snapshot-interval", "1s",
                "--snapshot-timeout", "30s", "--query-cache-mib", "0"]
     initial = 16384
@@ -33,7 +40,7 @@ def measure(binary, root, rounds):
         for i in ids:
             marker = f"edition{generation}" if i == 0 else "example"
             records.append(json.dumps(dict(url=f"https://d{i % 128}.test/{i}", title=f"Report {i}",
-                text=f"{marker} field{i % 17} stellar orbit visible item{i} issue{generation}",
+                text=f"{marker} field{i % 17} stellar orbit visible item{i} issue{generation}" + tail,
                 lang="en", timestamp=1700000000+generation, quality=.8)))
         data = ("\n".join(records)+"\n").encode()
         row = json.loads(subprocess.check_output([*base, "import", "-"], input=data,
@@ -75,6 +82,14 @@ def measure(binary, root, rounds):
     put(range(initial), 0)
     with runtime["server"](base, *options) as get, ThreadPoolExecutor(max_workers=2) as pool:
         report["initial"] = current(get, 0)
+        if project:
+            db = sqlite3.connect((root/"db"/"sift.sqlite3").as_uri()+"?mode=ro", uri=True)
+            try:
+                report["sealed_initial"] = db.execute(
+                    "SELECT count(*) FROM docs WHERE body=x'ee'").fetchone()[0]
+                require(report["sealed_initial"] == initial, "expected sealed pages")
+            finally:
+                db.close()
         tasks = [pool.submit(reader, get, n) for n in (0, 9)]
         try:
             for n in range(1, rounds+1):
@@ -112,10 +127,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rounds", type=int, default=30)
+    parser.add_argument("--experimental-projection", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     opt = parser.parse_args()
     require(opt.rounds > 0, "positive round count required")
     with tempfile.TemporaryDirectory() as name:
-        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds)
+        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds, opt.experimental_projection)
     opt.output.write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    print("SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])
+    print("SOAK19" if opt.experimental_projection else "SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])

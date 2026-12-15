@@ -71,12 +71,19 @@ def exercise(binary, root):
     def hits(query, store=live):
         page = call("search", "--lexical", "--", query, store=store)
         assert page.get("engine") == "atlas-balanced", page
+        assert page["partial"] and page["warnings"], page
         return [(h["id"], h["url"], h["timestamp"]) for h in page["results"]]
 
     def expect(query, numbers, store=live):
         found = [url for _, url, _ in hits(query, store)]
         assert sorted(found) == sorted(ORIGIN + str(i) for i in numbers), (query, found)
 
+    standard = root / "standard"
+    call("--balanced", "init", store=standard)
+    call("--balanced", "--experimental-projection", "init", store=standard, fail=True)
+    with closing(sqlite3.connect(standard / "sift.sqlite3")) as db:
+        assert db.execute("SELECT version FROM atlas_feed_meta").fetchone() == (2,)
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='atlas_sealed'").fetchone()
     call("--balanced", "--experimental-projection", "init")
     assert put(report(i) for i in range(COUNT))["indexed"] == COUNT
     with closing(sqlite3.connect(live / "sift.sqlite3")) as db:

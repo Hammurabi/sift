@@ -11,6 +11,14 @@ use std::collections::{BTreeMap, HashMap};
 const GLOBAL: usize = 40_960;
 const SCRIPT: usize = 45_056;
 const PHRASES: usize = 5_632;
+// Keep separate room for inflected right-to-left scripts and locally
+// prominent vocabulary missed by the document-frequency head.
+const RTL: usize = 6_144;
+const BURST: usize = 6_144;
+
+pub(crate) fn rtl(word: &str) -> bool {
+    word.chars().any(|c| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefc))
+}
 const CANDIDATES: usize = 1_700_000;
 const LITERAL_BYTES: usize = 48 << 20;
 const MAX_TOKENS: usize = 16 << 20;
@@ -23,7 +31,8 @@ type Rows = Vec<(u32, u32)>;
 
 #[derive(Default)]
 struct Census {
-    words: HashMap<Box<str>, (i64, u32)>,
+    // Last page, document count, local impact and maximum page impact.
+    words: HashMap<Box<str>, (i64, u32, u16, u16)>,
     bytes: usize,
     documents: u32,
     tokens: u64,
@@ -32,16 +41,19 @@ struct Census {
 impl Census {
     fn record(&mut self, id: i64, doc: &Document) -> Result<()> {
         self.documents += 1;
-        for field in [&doc.text, &doc.title, &doc.url] {
+        for (field, impact) in [(&doc.text, 1u16), (&doc.title, 5), (&doc.url, 1)] {
             let stream = tokenize::stream_words(field)?;
             self.tokens += stream.len() as u64;
             for word in stream {
                 if word.is_empty() || word.len() > 128 { continue; }
-                if let Some((last, df)) = self.words.get_mut(word.as_str()) {
+                if let Some((last, df, local, peak)) = self.words.get_mut(word.as_str()) {
                     if *last != id {
                         *last = id;
                         *df += 1;
+                        *local = 0;
                     }
+                    *local = local.saturating_add(impact);
+                    *peak = (*peak).max(*local);
                     continue;
                 }
                 // Atypical streams of distinct random identifiers cannot
@@ -52,7 +64,7 @@ impl Census {
                     let mid = mass.len() / 2;
                     let threshold = *mass.select_nth_unstable(mid).1;
                     let mut bytes = 0;
-                    self.words.retain(|key, (_, df)| {
+                    self.words.retain(|key, (_, df, _, _)| {
                         if *df <= threshold { return false; }
                         bytes += key.len();
                         true
@@ -63,14 +75,35 @@ impl Census {
                     if self.bytes + word.len() > LITERAL_BYTES { continue; }
                 }
                 self.bytes += word.len();
-                self.words.insert(word.into_boxed_str(), (id, 1));
+                self.words.insert(word.into_boxed_str(), (id, 1, impact, impact));
             }
         }
         Ok(())
     }
 
     fn select(self) -> Vocabulary {
-        let mut words = self.words.into_iter().map(|(key, (_, df))| {
+        // A word used repeatedly on one page can be more discriminating
+        // than a word seen once on many pages. Cap single-page repetition
+        // and compare across the corpus without using the search queries.
+        let mut extra = [Vec::new(),Vec::new()];
+        for (word, &(_,df,_,peak)) in &self.words {
+            if df>12 || word.len()<3 || !word.chars().all(char::is_alphabetic) {continue;}
+            if rtl(word) {
+                extra[0].push((Reverse(df * 64 + u32::from(peak.min(63))),word.as_ref(),df));
+            } else if peak>=5 && word.chars().count()>=5 && df<=6 {
+                extra[1].push((Reverse(u32::from(peak.min(64)) * (df+3)),word.as_ref(),df));
+            }
+        }
+        let mut reserve = Vec::new();
+        for (mut pool,limit) in extra.into_iter().zip([RTL,BURST]) {
+            if pool.len()>limit {
+                pool.select_nth_unstable(limit);
+                pool.truncate(limit);
+            }
+            pool.sort_unstable();
+            reserve.extend(pool.into_iter().map(|(_,word,df)| (Box::<str>::from(word),df)));
+        }
+        let mut words = self.words.into_iter().map(|(key, (_, df, _, _))| {
             let priority = if key.chars().all(char::is_alphabetic) {
                 4
             } else {
@@ -132,6 +165,9 @@ impl Census {
             let (_, Reverse(df), word) = rows.next().unwrap();
             out.admit(word, df);
             *n += 1;
+        }
+        for (word,df) in reserve {
+            if !out.terms.contains_key(word.as_ref()) {out.admit(word,df);}
         }
         out
     }
@@ -531,10 +567,10 @@ mod tests {
             let mut census = Census { documents: 1000, ..Census::default() };
             for i in 0..GLOBAL+SCRIPT {
                 let j = if reverse { GLOBAL+SCRIPT-i-1 } else { i };
-                census.words.insert(format!("item{j}").into_boxed_str(), (1, 50));
+                census.words.insert(format!("item{j}").into_boxed_str(), (1, 50, 1, 1));
             }
             for (w, n) in [("garden", 500), ("Ζωή", 1), ("شجرة", 2), ("熊", 1)] {
-                census.words.insert(w.into(), (1, n));
+                census.words.insert(w.into(), (1, n, 1, 1));
             }
             census.select()
         };
