@@ -15,24 +15,30 @@ class Engine:
     supports_mixed = True
 
     def __init__(self, root: Path, cpu: int, variant="sift"):
-        if variant not in {"sift", "tokens", "discovery", "sift09"}:
+        if variant not in {"sift", "tokens", "discovery", "sift09", "sift10", "balanced", "direct", "mapped", "uncached"}:
             raise ValueError(variant)
         self.variant = variant
         self.root = root
         self.path = root / "sift.sqlite3"
-        folder = "target/suite/sift09" if variant == "sift09" else "target/release/examples"
+        folder = f"target/suite/{variant}" if variant in ("sift09", "sift10") else "target/release/examples"
         self.binary = (ROOT / folder / "benchmark_reader").resolve(strict=True)
+        self.env = {**ENV, "BENCH_POLICY": variant}
         self.proc = None
         self.version = "0.9.0" if variant == "sift09" else "current"
         details = {
             "sift": "Default codec, full display",
             "tokens": "Token codec enabled, full display",
             "sift09": "Release 0.9.0 with benchmark adapter, full display",
-            "discovery": "Lossy discovery 640 B target, 3% premium allocation, quality 0.5, token codec",
+            "sift10": "Release 0.10.0, full display",
+            "direct": "Direct packed bulk writer, 4096 documents per batch, full display",
+            "mapped": "Immutable mapped snapshot, full display, snapshot bytes included",
+            "uncached": "Verified segment cache disabled, full display",
+            "balanced": "Lossy balanced 896 B target, automatic quality, 3% premium ceiling, token codec",
+            "discovery": "Lossy discovery 640 B target, automatic quality, 3% premium ceiling, token codec",
         }
         self.notes = (
             f"{details[variant]}. Title and URL also indexed (host for sparse pages). "
-            "Native TSV batches of 512, packed BM25 via persistent JSON pipes. "
+            f"Native TSV batches of {4096 if variant == 'direct' else 512}, packed BM25 via persistent JSON pipes. "
             "Mixed writes use full lexical Search while pending postings exist. "
             "Index includes packed_* and fts_* B-trees. Total includes WAL/SHM if present."
         )
@@ -42,12 +48,12 @@ class Engine:
         self.cold_restart()
 
     def append(self, path):
-        subprocess.run([self.binary, self.root, path, self.variant], check=True, env=ENV)
+        subprocess.run([self.binary, self.root, path, self.variant], check=True, env=self.env)
 
     def cold_restart(self):
         self.close()
         self.proc = subprocess.Popen([self.binary, self.root], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, env=ENV)
+                                     stdout=subprocess.PIPE, env=self.env)
         self.version = self.proc.stdout.readline().decode("ascii").strip()
         if not self.version:
             raise RuntimeError("SIFT reader exited before startup")
@@ -72,7 +78,7 @@ class Engine:
 
     def storage(self):
         fields = disk_usage(self.root, self.path, packed=True)
-        if self.variant == "discovery":
+        if self.variant in ("discovery", "balanced"):
             with reader(self.path) as db:
                 sparse, premium = db.execute("SELECT sparse,premium FROM density_counts").fetchone()
             fields.update(sparse_documents=sparse, premium_documents=premium)
