@@ -3,10 +3,8 @@
 //! before discarding the input. All feed writes use the document transaction.
 use crate::store::Document;
 use anyhow::{ensure, Result};
-use flate2::{write::ZlibEncoder, Compression};
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -197,13 +195,13 @@ struct Record<'a> {
 }
 
 pub(crate) fn encode(d: &Document) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(&Record {
+    let row = serde_json::to_string(&Record {
         url: &d.url, title: &d.title, text: &d.text, quality: d.quality,
         lang: &d.lang, timestamp: d.timestamp,
     })?;
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(&bytes)?;
-    Ok(encoder.finish()?)
+    // Reuse the thread-local Zstandard context. Independent frames keep
+    // replacements and removals local to a single SQLite row.
+    crate::store::pack(&row)
 }
 
 pub(crate) fn save(db: &Connection, id: i64, data: &[u8]) -> Result<()> {
@@ -242,7 +240,6 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::store::{Outcome, Store};
-    use flate2::read::ZlibDecoder;
     use serde_json::{json, Value};
 
     fn document(name: &str) -> Document {
@@ -309,7 +306,7 @@ mod tests {
     fn record(db: &Connection, id: i64) -> Result<Value> {
         let bytes: Vec<u8> = db.query_row(
             "SELECT payload FROM atlas_feed WHERE id=?", [id], |r| r.get(0))?;
-        Ok(serde_json::from_reader(ZlibDecoder::new(bytes.as_slice()))?)
+        Ok(serde_json::from_slice(&zstd::bulk::decompress(&bytes,13 << 20)?)?)
     }
 
     #[test]

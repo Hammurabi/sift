@@ -59,6 +59,10 @@ pub fn auto_quality(d: &mut Document) {
     }
 }
 
+pub(crate) fn balanced_writes() -> bool {
+    policy().is_some_and(|p| p.balanced)
+}
+
 pub(super) fn policy() -> Option<Policy> {
     POLICY.get().copied()
 }

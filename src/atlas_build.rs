@@ -81,11 +81,23 @@ struct Capture {
 
 fn inflate(payload: &[u8], url: &str, buffer: &mut Vec<u8>) -> Result<()> {
     buffer.clear();
-    buffer.reserve(MAX_LINE);
-    let mut decoder = Decompress::new(true);
-    let state = decoder.decompress_vec(payload, buffer, FlushDecompress::Finish)?;
-    ensure!(state == Status::StreamEnd && decoder.total_in() == payload.len() as u64
-        && buffer.len() < MAX_LINE && !buffer.contains(&b'\n') && !buffer.contains(&b'\r'),
+    if payload.starts_with(&[0x28,0xb5,0x2f,0xfd]) {
+        ensure!(zstd::zstd_safe::find_frame_compressed_size(payload).ok()==Some(payload.len()),
+            "invalid Atlas frame");
+        let size=zstd::zstd_safe::get_frame_content_size(payload).ok().flatten()
+            .filter(|&n|n>0 && n<MAX_LINE as u64).context("invalid Atlas frame size")?;
+        buffer.resize(size as usize,0);
+        let n=zstd::bulk::decompress_to_buffer(payload,buffer.as_mut_slice())?;
+        ensure!(n==buffer.len(),"invalid Atlas frame size");
+    } else {
+        // A previously journaled directory can still contain zlib records.
+        buffer.reserve(MAX_LINE);
+        let mut decoder = Decompress::new(true);
+        let state = decoder.decompress_vec(payload, buffer, FlushDecompress::Finish)?;
+        ensure!(state==Status::StreamEnd && decoder.total_in()==payload.len() as u64,
+            "invalid Atlas feed member");
+    }
+    ensure!(buffer.len() < MAX_LINE && !buffer.contains(&b'\n') && !buffer.contains(&b'\r'),
         "invalid or oversized Atlas feed member");
     let row: Capture = serde_json::from_slice(buffer)?;
     ensure!(row.url == url && row.timestamp > 0 && (0.0..=1.0).contains(&row.quality)
@@ -107,7 +119,7 @@ fn options(stream: &Path) -> Result<compile15::Options> {
     let flags = ["--format", "jsonl", "--tier", "auto", "--limit", "4097",
         "--terms", "8192", "--tail-terms", "57343", "--script-tail", "131072",
         "--field-terms", "2048", "--supplement-bytes", "36000000",
-        "--phrase-bytes", "3200000", "--evidence-bytes", "10000000",
+        "--phrase-bytes", "3200000", "--evidence-bytes", "2000000",
         "--deep-evidence", "--layered-evidence"];
     Ok(Compiler::try_parse_from([OsStr::new("sift"), stream.as_os_str()]
         .into_iter().chain(flags.iter().map(|s| OsStr::new(s))))?.opts)

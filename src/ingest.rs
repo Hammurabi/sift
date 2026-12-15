@@ -416,8 +416,10 @@ fn wet_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
             ..Default::default()
         };
         if let Some(tier) = out.tier { d.tier = tier.into(); }
-        // Compilation retains the same quality as a full positional WET import.
-        if !matches!(&out.destination, Destination::Index(s) if s.tape.is_some()) {
+        // A WET capture has no supplied quality. Give the continuous
+        // compiler the same neutral prior as a positional or standalone
+        // compile, rather than turning a retention heuristic into a boost.
+        if !out.compiling() && !crate::store::density::balanced_writes() {
             crate::store::density::auto_quality(&mut d);
         }
         out.push(d)?;
