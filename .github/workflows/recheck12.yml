@@ -1,0 +1,26 @@
+name: Recheck 0.12
+on:
+  push:
+    branches: [sift-012-checks]
+    paths: ['.github/workflows/recheck12.yml']
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build current binaries
+        run: bash benchmarks/suite/sift.sh
+      - name: Full and hybrid from the same streamed archive
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ref"
+          source "$RUNNER_TEMP/ref/bin/activate"
+          python3 -m pip install numpy==2.2.6 onnxruntime==1.22.1 tokenizers==0.21.4
+          python3 -I benchmarks/hybrid12.py target/release/sift
