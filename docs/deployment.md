@@ -92,6 +92,13 @@ Run `docker compose up -d` again after editing the file. Compose publishes the o
 | `SIFT_STARTER_SITES=true` | Explicitly include the bundled sites, even with a custom list or Common Crawl disabled. |
 | `SIFT_NO_STARTER_SITES=true` | Suppress automatic registration of the bundled sites. Existing schedules stay in place. |
 | `SIFT_SEED_SOURCE=both` and `SIFT_SEED_FILES=10` | On a new selection, sample CCI and stream ten WET files. Without a positive WET limit, `both` and `wet` select the entire multi-terabyte archive. |
+| `SIFT_TOKEN_COMPRESSION=true` | Try the bundled lossless tokenizer on new writes. No model download. |
+| `SIFT_DISCOVERY=true` | Enable sparse discovery and token compression. Some words will be absent from searches. |
+| `SIFT_TARGET_PAGE_BYTES`, `SIFT_PREMIUM_PERCENT` | Discovery targets, default 640 bytes per document and 3% of managed bytes for eligible premium pages. |
+| `SIFT_API_KEY`, `SIFT_API_RPM` | Optional bearer key and shared authorized API requests per minute. Both limits are off by default. Keep secrets out of logs, images and source control. |
+| `SIFT_NEWS_REFRESH_MINUTES` | Optional feed and recent-news cadence, 5 to 1,440 minutes. Zero disables the override. |
+| `SIFT_INTEGRITY_INTERVAL_SECS`, `SIFT_EMERGENCY_FREE_BYTES` | Automatic integrity sampling every 86,400 seconds by default. Pause automatic work at the configured SIFT budget reserve. A zero value disables the corresponding control. |
+| `SIFT_EMERGENCY_READ_ONLY=true` | Start a search-only recovery listener with no automatic writer. The database must exist. |
 | `SIFT_DIRECT_PACK=true` | Build compressed batches directly during automatic WET ingestion. Off by default. CCI discovers URLs and has no body text to pack. |
 | `SIFT_USER_AGENT` | Supply a descriptive crawler identity with your public contact URL. |
 | `SIFT_RAM_MB` | Managed RAM target in MiB. Default 1024. The [memory plan](operations.md#memory-budget) is shared across workers. Allow extra room under a container memory limit. |

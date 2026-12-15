@@ -184,9 +184,13 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ### Storage and search in 0.10
 
-On **4,906 pages** imported from the November 2026 Common Crawl, the default writer used **4,017 live database bytes per page**. Token compression kept the same ordered results on all ten queries and used **3,881 bytes**. Discovery used **795 bytes** and kept 47 of the baseline’s 100 top-ten URLs.
+![Five storage policies on 20,955 Common Crawl pages](docs/storage10.svg)
 
-The comparison includes the packed positional index, document data and live SQLite pages. The directory averaged 802 bytes per discovery page. It excludes the executable, a production crawl queue, backups and temporary merge space. Treat small-sample extrapolations as estimates. [Reproduce the experiment](docs/density.md#reproduce-the-comparison)
+On the same **20,955 pages**, lossless token compression reduced the stored titles and excerpts by **12.8%**. That translated to **2.8%** across the database. All ten queries kept the same ordered URLs, including in strict evidence mode.
+
+Discovery at a 640-byte target averaged **757 live bytes per page** and 759 bytes including the rest of the directory. It shared **31 of 100** top-ten hits with the default index. The smallest setting tested, 384, produced **649 live bytes per page**. Discovery can miss words or phrases and changes ranking.
+
+One client repeated ten queries on one logical CPU. Without the decoded display cache, lossless mode served 1,473 searches/s compared with 1,718 for the default. The warm chart favors repeated results. [All five policies, writes and limitations](docs/storage10.md) · [Raw results](docs/measurements-0.10.json)
 
 ### Earlier comparison of 0.8 and 0.9
 
@@ -234,7 +238,7 @@ Source — [PISA, SIGIR 2025, Search Benchmark, the Game](https://pisa-engine.gi
 
 ### Storage at web scale
 
-On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. SIFT has yet to reach that density on web data.
+On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. The 0.10 discovery experiment came in below this threshold on one WET object. Billion-page capacity remains unproven.
 
 In a [three-way storage test](docs/live.md#space-versus-supporting-text), sharing URL prefixes alone increased size slightly. Combining it with a 256-byte display target reduced the average to **3,439 bytes per page**. The top ten URLs stayed in order on all ten queries, but only 63 of 100 hits had supporting body text, down from 78. For citation-heavy searches, keep the default retention policy.
 

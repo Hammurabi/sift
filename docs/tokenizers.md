@@ -49,7 +49,7 @@ The decoded package is 3,952,368 bytes. Its SHA-256 is `124df495bff4ba74b14f7e9e
 
 ## Reproduce
 
-Run from a checkout in a fresh Python environment. The comparison and regeneration check require network access. They validate model file hashes and fail closed on changed training inputs.
+On Linux the [native ID check](https://github.com/Hammurabi/sift/actions/runs/49456746022) matched 1,077,262 ordinary reference IDs across all 10,000 individual sentences and 12,288 web fields. The comparison can be regenerated from a checkout in a fresh Python environment. The comparison and regeneration check require network access. They validate model file hashes and fail closed on changed training inputs.
 
 ```sh
 python -m pip install tiktoken==0.12.0 regex==2026.11.24
@@ -57,6 +57,8 @@ python -I benchmarks/tokenizers.py
 python -I benchmarks/tokenizers.py --languages
 python -I tools/generate_tokens.py --check
 cargo test --locked --release --lib tokens::tests
+cargo build --locked --release --example check_tokens
+python -I benchmarks/tokenizers.py --reference | target/release/examples/check_tokens
 ```
 
 [Per-field counts](tokenizer-results.json) · [Completed run](https://github.com/Hammurabi/sift/actions/runs/49455116246) · [Entropy coding and frame layout](entropy.md)

@@ -68,7 +68,7 @@ sift --dir ./papers check
 These three options are independent.
 
 * **URL prefixes.** Set `init --compact-urls` when creating a directory. The document table and its unique index reuse an exact prefix for eligible URLs, usually the scheme, host and first directory. Search, links, queue and removal requests use original canonical URLs. This can cost more space on collections with many unrelated hosts. Check `stats.compact_urls`. An existing plain store cannot be switched in place.
-* **Display text.** `--display-budget-bytes N` accepts 64–2,097,152. Set it on each writer that should use it. For an automatic tier, SIFT prices the encoded title and body against `N × (0.5 + quality) × novelty`. It tries full text and a passage of up to 1,536 bytes. When these exceed the allowance, SIFT estimates a shorter passage from the measured byte cost and ends it at a complete word where possible. It can fall back to a compact summary. The target is soft and excludes postings, URL, metadata, SQLite and later grouping. Explicit tiers win. Reprocessing unchanged pages with a changed policy can change the stored excerpt. Search retains positions from the entire indexed text. Shorter copies can leave fewer hits eligible for `--evidence-only`.
+* **Display text.** `--display-budget-bytes N` accepts 64–2,097,152. Set it on each writer that should use it. For an automatic tier, SIFT prices the encoded title and body against `N × (0.5 + quality) × novelty`. It tries full text and a passage of up to 1,536 bytes. When these exceed the allowance, SIFT estimates a shorter passage from the measured byte cost and ends it at a complete word where possible. It can fall back to a compact summary. The target is soft and excludes postings, URL, metadata, SQLite and later grouping. Explicit tiers win. Reprocessing unchanged pages with a changed policy can change the stored excerpt. The ordinary writer retains positions from the entire indexed text. [Discovery](density.md) can omit positions. Shorter copies can leave fewer hits eligible for `--evidence-only`.
 * **Direct packing.** Set `--direct-pack` after `import` or `seed`, or on automatic mode for WET ingestion. A temporary in-memory FTS table supplies token positions before publication. This can save disk writes at the cost of extra temporary memory and more small segments. Measure the entire import and final consolidation on your data.
 
 ## Memory budget
@@ -87,10 +87,13 @@ Set `--ram-mb N` on each launch. One unit is 1 MiB. The alias `--ram-mib` has th
 | Score intervals and segment routes | 12% + 6% | Across readers, allocated as needed |
 | ID maps, dictionary pages | 5% + 5% | Across readers |
 | Shared passage placements, scoring | 2% + 2% | Across readers |
+| Decoded token frames | Up to 1% | Across readers, up to 4 MiB each. Disable with `--no-display-cache`. |
 | Packing buffer | 8% | One active packer, up to 32 MiB |
 | HTTP responses | Up to 5% | Smaller of the requested cache and this share, in whole MiB |
 
 SIFT avoids preallocating the full allowance. Some components hit their caps before others. The manual import batch and the threshold for in-memory [PageRank](ranking.md) also scale with this setting. `stats` reports the calling process's `memory` plan. Inspect `runtime.memory` for the automatic service. The HTTP stats endpoint also reports the current server's result-cache usage.
+
+**Tokenizer memory.** The first use of token compression, a compressed document or a Qwen4 context calculation loads a shared read-only dictionary. Allow about 7 MiB for its decoded package, offsets and rank lookup slots, plus about 3 MiB per language for entropy tables and temporary memory during initialization. This fixed cost sits outside the variable cache percentages. A process that never uses these paths does not allocate the tables.
 
 **Allow headroom.** SQLite's page cache setting is advisory. Mapped bytes may never become resident. Decoded postings, HTTP buffers, thread stacks, model calls, temporary data, filesystem cache and the separate browser can add memory beyond these budgets. For a strict ceiling, use an OS or container limit above the working target and check peak RSS during an import.
 
