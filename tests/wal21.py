@@ -33,8 +33,10 @@ def require(condition, detail):
         raise AssertionError(detail)
 
 
-def exercise(binary, store):
+def exercise(binary, store, *, exact=False):
     base = [binary, "--dir", store, "--balanced", "--snapshot-swap", "--ram-mib", "256"]
+    if exact:
+        base.append("--exact-phrases")
     options = ["--collector-only", "--no-crawl", "--no-seed", "--max-wal-bytes", str(LIMIT),
                "--snapshot-interval", "1s", "--rank-interval-secs", "0", "--maintenance-interval-secs", "0"]
     database = store / "sift.sqlite3"

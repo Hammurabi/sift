@@ -13,7 +13,7 @@ rt = runpy.run_path(str(HERE / 'runtime.py'))
 capture = runpy.run_path(str(HERE / 'ram_bootstrap.py'))['capture']
 
 
-def exercise(binary, root):
+def exercise(binary, root, *, exact=False):
     root.mkdir()
     (root/'sift.id').write_text('trial-21')
     common = [binary, '--dir', root, '--ram-mib', '128']
@@ -30,7 +30,7 @@ def exercise(binary, root):
     def publish():
         return call('--swap-workspace','64KiB','atlas','refresh')
 
-    call('--balanced','--snapshot-swap','--ram-bootstrap','--staged','--max-storage','24MiB',
+    call('--balanced','--snapshot-swap',*(['--exact-phrases'] if exact else []),'--ram-bootstrap','--staged','--max-storage','24MiB',
          'import','-','--format','wet',data=capture('0','Orchid\nFieldwork in mountains'))
     common.extend(['--store-id','trial-21'])
     service = [*common, '--balanced', '--snapshot-swap']

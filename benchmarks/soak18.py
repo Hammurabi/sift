@@ -19,12 +19,15 @@ bench = runpy.run_path(str(Path(__file__).with_name("scale18.py")))
 require, profile, runtime = (bench[k] for k in ("require", "profile", "RUNTIME"))
 
 
-def measure(binary, root, rounds, project=False, rolling=False):
+def measure(binary, root, rounds, project=False, rolling=False, exact=False):
+    rolling = rolling or exact
     project = project or rolling
     ram = 512 if rolling else 128
     base = [binary, "--dir", root/"db", "--balanced", "--ram-mib", str(ram)]
     if project:
         base.append("--experimental-projection")
+    if exact:
+        base.append("--exact-phrases")
     # Keep the longer text in the opt-in test so successive builds exercise
     # the same input. This synthetic fixture measures update behavior only.
     tail = (" An observatory logged the rotation, time, and sky brightness at each telescope." * 14
@@ -73,7 +76,8 @@ def measure(binary, root, rounds, project=False, rolling=False):
             atlas = stats["atlas"]
             if (atlas["pending_ranges"] == 0 and reader.get("documents") == initial and
                     reader["publication"] == atlas["publication"]):
-                page = get(f"/api/search?q=edition{generation}&lexical=true")
+                phrase = f"%22edition{generation}%20field0%20stellar%22" if exact else f"edition{generation}"
+                page = get(f"/api/search?q={phrase}&lexical=true")
                 hits = [h["url"] for h in page["results"]]
                 if page.get("engine") == "atlas-balanced" and hits == ["https://d0.test/0"]:
                     return reader
@@ -87,7 +91,10 @@ def measure(binary, root, rounds, project=False, rolling=False):
         while not stop.is_set():
             topic = (len(samples) + seed) % 17
             t = time.monotonic_ns()
-            page = get(f"/api/search?q=field{topic}&lexical=true")
+            q = f"%22field{topic}%20stellar%20orbit%22" if exact else f"field{topic}"
+            page = get(f"/api/search?q={q}&lexical=true")
+            if exact:
+                require(page.get("phrase_exact") and not page["partial"], "incomplete phrase response")
             samples.append((time.monotonic_ns()-t)/1e6)
             ids = {int(h["url"].rsplit("/", 1)[-1]) for h in page["results"]}
             require(len(ids) == 10 and all(i % 17 == topic for i in ids), "wrong HTTP top ten")
@@ -100,6 +107,8 @@ def measure(binary, root, rounds, project=False, rolling=False):
     put(range(initial), 0)
     with runtime["server"](base, *options) as get, ThreadPoolExecutor(max_workers=2) as pool:
         report["initial"] = current(get, 0)
+        if exact:
+            require(report["initial"]["exact_phrases"], "expected v5")
         if project:
             published = runtime["call"](base, "check")
             report["sealed_initial"] = published["draft_documents"]
@@ -155,6 +164,7 @@ def measure(binary, root, rounds, project=False, rolling=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--exact-phrases", action="store_true", help="use v5 rolling snapshots and quoted queries")
     parser.add_argument("--rounds", type=int, default=30)
     parser.add_argument("--experimental-projection", action="store_true")
     parser.add_argument("--rolling", action="store_true",
@@ -163,6 +173,6 @@ if __name__ == "__main__":
     opt = parser.parse_args()
     require(opt.rounds > 0, "positive round count required")
     with tempfile.TemporaryDirectory() as name:
-        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds, opt.experimental_projection, opt.rolling)
+        summary = measure(opt.binary.resolve(strict=True), Path(name), opt.rounds, opt.experimental_projection, opt.rolling, opt.exact_phrases)
     opt.output.write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    print("SOAK19" if opt.experimental_projection or opt.rolling else "SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])
+    print("SOAK22" if opt.exact_phrases else "SOAK19" if opt.experimental_projection or opt.rolling else "SOAK18", summary["http"], summary["visibility"], "fallback", summary["fallback"])

@@ -377,7 +377,7 @@ fn choose(root:&Path,db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rol
     Ok(0..0)
 }
 
-fn choose_rows(db:&Connection,runs:&Runs,dead:&BTreeSet<i64>,tail:bool,rolling:bool,
+fn choose_rows(db:&Connection,runs:&[(String,Vec<i64>)],dead:&BTreeSet<i64>,tail:bool,rolling:bool,
           allowance:u64)->Result<std::ops::Range<usize>> {
     let first=group(runs,dead,tail,rolling);
     if !rolling || !dynamic(db)? || first.is_empty() || dead.is_empty() {return Ok(first);}

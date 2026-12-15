@@ -9,7 +9,7 @@ import tempfile
 
 capture = runpy.run_path(str(Path(__file__).with_name("ram_bootstrap.py")))["capture"]
 
-def exercise(binary, root):
+def exercise(binary, root, *, exact=False):
     def call(*args, data=b"", fail=False):
         result = subprocess.run([binary, "--dir", root, "--ram-mib", "512", *args],
                                 input=data, capture_output=True, timeout=180)
@@ -17,7 +17,7 @@ def exercise(binary, root):
         return None if fail else json.loads(result.stdout)
 
     def publish(data, pages, *extra, fail=False):
-        return call("--balanced", "--snapshot-swap", "--staged", *extra,
+        return call("--balanced", "--snapshot-swap", "--staged", *(["--exact-phrases"] if exact else []), *extra,
                     "import", "-", "--format", "wet", "--publish-pages", str(pages),
                     data=data, fail=fail)
 
