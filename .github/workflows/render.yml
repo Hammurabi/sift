@@ -2,9 +2,9 @@ name: Isolated JavaScript renderer
 on:
   workflow_dispatch:
   push:
-    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs', 'src/structured.rs', 'src/crawl.rs']
+    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs', 'src/structured.rs', 'src/crawl.rs', 'src/columns.rs', 'src/wear.rs']
   pull_request:
-    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs', 'src/structured.rs', 'src/crawl.rs']
+    paths: ['renderer/**', 'compose.render.yaml', '.github/workflows/render.yml', 'src/render.rs', 'src/structured.rs', 'src/crawl.rs', 'src/columns.rs', 'src/wear.rs']
 permissions:
   contents: read
 jobs:
