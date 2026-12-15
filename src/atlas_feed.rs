@@ -114,7 +114,7 @@ pub(crate) fn published_bytes(db: &Connection) -> Result<u64> {
         return Ok(0);
     }
     Ok(db.prepare_cached("SELECT bytes FROM atlas_clock WHERE id=1")?
-        .query_row([], |r| r.get::<_,u64>(0))?)
+        .query_row([], |r| r.get::<_,i64>(0))?.try_into()?)
 }
 
 pub(crate) fn enabled(db: &Connection) -> Result<bool> {
@@ -187,7 +187,7 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
         )?.exists([])?, "incomplete Atlas feed or missing bucket token");
         let total: u64 = db.query_row(
             "SELECT COALESCE(sum(json_extract(manifest,'$.bytes')),0) FROM atlas_publications",
-            [], |r| r.get(0))?;
+            [], |r| r.get::<_,i64>(0))?.try_into()?;
         ensure!(total == published_bytes(db)?, "incorrect Atlas publication byte count");
     }
     Ok(())

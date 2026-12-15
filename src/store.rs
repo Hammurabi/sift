@@ -324,7 +324,7 @@ impl Store {
                     page_size *= 2;
                 }
                 if page_size > current {
-                    db.pragma_update(None, "page_size", page_size)?;
+                    db.pragma_update(None, "page_size", i64::try_from(page_size)?)?;
                 }
             }
             db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
@@ -392,7 +392,7 @@ impl Store {
         );
         // Confirm that SQLite accepted the limit before persisting a
         // resize. An engine built with a lower ceiling can clamp it.
-        let applied: u64 = tx.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get(0))?;
+        let applied = tx.query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_,i64>(0))? as u64;
         ensure!(applied == pages, "SQLite only accepted {applied} of {pages} requested pages");
         if saved != Some(size) {
             ensure!(crate::atlas_feed::published_bytes(&tx)? <= size / 5,

@@ -1,5 +1,5 @@
 """Offline end-to-end checks for the native Balanced crawler and publisher."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import json
 import runpy
@@ -16,17 +16,31 @@ ORIGIN = "https://fixture.example/"
 BUDGET = 3_000_000_000_000
 
 
+@contextmanager
+def hold_publisher(directory):
+    # Match std::fs::File::try_lock. Closing the handle releases either lock.
+    with (directory / "atlas-live" / "publish.lock").open("r+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
 def exercise(binary, root):
     directory = root / "balanced collection"
     base = [binary, "--dir", directory]
     database = directory / "sift.sqlite3"
 
-    def call(*args, fail=False):
-        run = subprocess.run([*base, *args], env=runtime["ENV"], capture_output=True, timeout=60)
+    def call(*args, fail=False, store=directory, timeout=60):
+        run = subprocess.run([binary, "--dir", store, *args], env=runtime["ENV"],
+                             capture_output=True, timeout=timeout)
         error = run.stderr.decode("utf-8", "replace")
         if fail:
             assert run.returncode > 0 and "panicked" not in error, (args, run.stdout, error)
-            return
+            return error
         assert run.returncode == 0, (args, error)
         return json.loads(run.stdout)
 
@@ -75,8 +89,32 @@ def exercise(binary, root):
     expect(call("search", "العربية"), before)
     first = publications()
     assert set(first) == {0, 1}
+    with hold_publisher(directory):
+        error = call("atlas", "refresh", fail=True, timeout=10)
+        assert "already running" in error, error
+        expect(call("search", "crystal"), before, after)
+    assert publications() == first
     assert put(2, "indigo crystal", 101) == after
     refresh(0, 2)
+    assert publications() == first
+
+    # A portable backup has the authoritative rows and feed, with no dangling
+    # manifest entries or bytes charged for the source directory's files.
+    restored = root / "restored collection"
+    assert call("backup", restored)["complete"]
+    assert not (restored / "atlas-live").exists()
+    with closing(sqlite3.connect(restored / "sift.sqlite3")) as db:
+        assert not db.execute("SELECT 1 FROM atlas_publications").fetchall()
+        assert db.execute("SELECT bytes FROM atlas_clock").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM atlas_feed").fetchone()[0] == 2
+    assert call("check", store=restored)["integrity"] == "ok"
+    fallback = call("search", "crystal", store=restored)
+    assert fallback.get("engine") != ENGINE
+    assert sorted(row["id"] for row in fallback["results"]) == [before, after], fallback
+    rebuilt = call("atlas", "refresh", store=restored)
+    assert rebuilt["rebuilt_buckets"] == 2 and rebuilt["documents"] == 2, rebuilt
+    assert call("check", store=restored)["integrity"] == "ok"
+    expect(call("search", "crystal", store=restored), before, after)
     assert publications() == first
 
     # Bodies can receive new IDs on replacement. Atlas must never expose a
@@ -91,6 +129,18 @@ def exercise(binary, root):
     assert not call("search", "amber")["results"]
     refresh(1, 1)
     expect(call("search", "crystal"), before)
+
+    # The source token and file length agree with the publication, but one
+    # payload bit is wrong. Repair exactly that bucket from its stored source.
+    [(file, intact)] = snapshots().items()
+    damaged = bytearray(intact)
+    damaged[len(damaged) // 2] ^= 1
+    file.write_bytes(damaged)
+    fallback = call("search", "crystal")
+    assert fallback.get("engine") != ENGINE and fallback["results"][0]["id"] == before, fallback
+    refresh(1, 1)
+    expect(call("search", "crystal"), before)
+    refresh(0, 1)
 
     # A worker failing on malformed compressed input must leave the published
     # manifest and bytes intact. Repair the input, then retry normally.
@@ -140,4 +190,4 @@ def exercise(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sift-live-") as temp:
         exercise(Path(sys.argv[1]).resolve(strict=True), Path(temp))
-    print("Verified 3 TB configuration, incremental Atlas, recovery, updates and live HTTP search.")
+    print("Verified 3 TB configuration, incremental Atlas, backup, repair, locks and live HTTP search.")

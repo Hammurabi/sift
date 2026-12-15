@@ -2,7 +2,7 @@
 //! its SQLite pointer changes. Request threads never run or wait on a build.
 use crate::{atlas16::{self,Segment}, atlas_feed, query::{self,Search}, store::Store};
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{
@@ -28,12 +28,20 @@ pub fn duration(raw:&str)->std::result::Result<u64,String> {
 }
 
 #[derive(Deserialize,Serialize)]
-struct Part {file:String,ids:Vec<i64>}
+struct Part {
+    file:String,
+    ids:Vec<i64>,
+    #[serde(default)] modified_ns:u64,
+}
 #[derive(Deserialize,Serialize)]
 struct Manifest {
     token:String, invalidated:i64, parts:Vec<Part>,
     #[serde(default)] name:String,
     #[serde(default)] bytes:u64,
+}
+
+fn modified(info:&fs::Metadata)->Result<u64> {
+    Ok(info.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos().try_into()?)
 }
 
 fn generation(name:&str)->bool {
@@ -64,6 +72,7 @@ impl Manifest {
             ensure!(file.parent().unwrap().symlink_metadata()?.is_dir(),"invalid Atlas subdirectory");
             let info=file.symlink_metadata()?;
             ensure!(info.is_file() && (1..=512<<20).contains(&info.len()),"invalid Atlas file");
+            ensure!(part.modified_ns==modified(&info)?,"Atlas file modified outside the publisher");
             total+=info.len();
         }
         Ok(total)
@@ -156,6 +165,9 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
     let mut manifest:Manifest=serde_json::from_slice(&fs::read(&output)?)?;
     manifest.name=name;
     manifest.validate(bucket)?;
+    for part in &mut manifest.parts {
+        part.modified_ns=modified(&path.join(&part.file).symlink_metadata()?)?;
+    }
     manifest.bytes=manifest.measure(root)?;
     fs::remove_file(output)?;
     fs::remove_file(errors)?;
@@ -170,6 +182,9 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
     // appended after capture their newer token stays dirty for the next pass.
     ensure!(manifest.bytes<=s.atlas_available(atlas_feed::published_bytes(&s.db)?)?,
             "insufficient space to publish Atlas files");
+    let prior:Option<String>=s.db.query_row(
+        "SELECT json_extract(manifest,'$.name') FROM atlas_publications WHERE bucket=?",
+        [bucket],|r|r.get(0)).optional()?;
     let changed=s.db.execute(
         "INSERT INTO atlas_publications(bucket,token,manifest)
          SELECT ?1,?2,?3 WHERE NOT EXISTS(
@@ -177,6 +192,14 @@ fn compile(s:&Store,root:&Path,bucket:i64,timeout:u64,stop:&AtomicBool)->Result<
          ON CONFLICT(bucket) DO UPDATE SET token=excluded.token,manifest=excluded.manifest",
          params![bucket,token,body,manifest.invalidated])?;
     ensure!(changed==1,"bucket changed during refresh, retrying on next pass");
+    if let Some(old)=prior.filter(|n|generation(n) && *n!=manifest.name) {
+        let retired=root.join(&old);
+        if retired.join(".sift-stage").is_file() {
+            if let Err(e)=fs::remove_dir_all(&retired) {
+                eprintln!("Deferring cleanup of {old}: {e}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -189,6 +212,7 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
     if !root.try_exists()? {fs::create_dir(&root)?;}
     ensure!(root.symlink_metadata()?.is_dir(),"expected an Atlas directory");
     let _owner=lock(&root.join("publish.lock"))?;
+    sync_dir(&s.dir)?;
     clean(&root,&s.db)?;
     let mut changed=Vec::new();
     {
@@ -211,12 +235,16 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
         if stop.load(Relaxed) {bail!("shutdown requested");}
         match compile(&s,&root,bucket,timeout,stop) {
             Ok(())=>rebuilt+=1,
-            Err(e)=>failures.push(format!("range {bucket}: {e:#}")),
+            Err(e)=>{
+                // After a failure collect the aborted stage before admitting
+                // another worker. Normal swaps retire just their own old path.
+                clean(&root,&s.db)?;
+                failures.push(format!("range {bucket}: {e:#}"));
+            }
         }
-        clean(&root,&s.db)?;
     }
     ensure!(failures.is_empty(),"{} failed ranges. {}",failures.len(),failures[0]);
-    let (files,documents):(u64,u64)=s.db.query_row(
+    let (files,documents):(i64,i64)=s.db.query_row(
         "SELECT count(*),coalesce(sum(json_array_length(part.value,'$.ids')),0)
          FROM atlas_publications p,json_each(p.manifest,'$.parts') part",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     Ok(json!({"rebuilt_buckets":rebuilt,"files":files,"documents":documents,
@@ -315,6 +343,8 @@ impl Reader {
                     Err(e)=>{
                         let msg=format!("{e:#}");
                         if last_error.as_ref()!=Some(&msg) {eprintln!("Atlas reader deferred: {msg}");}
+                        let prior=std::mem::take(&mut *reader.view.write().unwrap());
+                        drop(prior);
                         last_error=Some(msg);
                         5000
                     }
