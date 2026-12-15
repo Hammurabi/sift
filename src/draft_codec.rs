@@ -157,7 +157,7 @@ fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> 
         if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
         // Single-word leaders are a poor proxy for the winners of
         // conjunctions. Also preserve occurrences in lower ranked rows.
-        let depth=if phrase || list.len()<=n/6 {list.len()} else {512};
+        let depth=if phrase || list.len()<=n/3 {list.len()} else {512};
         if list.len()<=depth {
             for &(i,_) in list {needs[i as usize].push(term);}
             continue;
@@ -199,13 +199,16 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
     for (i,c) in text.char_indices().chain(std::iter::once((text.len(),' '))) {
         if boundary(c) {lo.get_or_insert(i);}
         else if let Some(start)=lo.take() {
-            if i>prefix.len() && !text[start..i].is_ascii() {
+            let word=&text[start..i];
+            let long=word.len()>=12 && word.bytes().all(|c|c.is_ascii_alphabetic());
+            if i>prefix.len() && (!word.is_ascii() || long && start<640) {
                 // Keep one adjacent lexical neighbor when accent folding
                 // would otherwise destroy an original literal pair.
-                let a=if start>0 && text[..start].ends_with(' ') {
+                let a=if start>0 && !long && text[..start].ends_with(' ') {
                     text[..start-1].trim_end_matches(boundary).len().max(prefix.len())
                 } else {start};
-                let b=if text[i..].starts_with(' ') {
+                let b=if text[i..].starts_with(' ') && (!long || text[i+1..].bytes()
+                    .take_while(|c|c.is_ascii_alphabetic()).count()>=7) {
                     text.len()-text[i+1..].trim_start_matches(boundary).len()
                 } else {i};
                 spans.push((a,b));

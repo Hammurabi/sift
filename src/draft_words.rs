@@ -360,10 +360,10 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
     let mut frequency=vec![0u32;n];
     for w in vocab {frequency[w.code as usize]=w.df;}
     let mut singles=singles.into_iter().collect::<Vec<_>>();
-    let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
+    let limit=(tape.lengths.len()*7/2).clamp(16_384,96_000);
     if singles.len()>limit {
         singles.select_nth_unstable_by_key(limit,|(id,rows)|
-            (Reverse(rows.len().max(2)),Reverse(info[*id as usize]),*id));
+            (Reverse(rows.len()),Reverse(info[*id as usize]),*id));
         singles.truncate(limit);
     }
     let mut out=Columns::new();
@@ -381,7 +381,8 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         let shortest=info[a as usize].min(info[b as usize]);
         let longest=info[a as usize].max(info[b as usize]);
         let gain=product/(rows.len() as u64);
-        let class=if rows.len()>1 && (outside || local) {4}
+        let class=if rows.len()>=8 && outside {6}
+            else if rows.len()>1 && (outside || local) {4}
             else if local && shortest>=7 && longest>=9 {3}
             else if outside || local {2} else {1};
         choices.push((Reverse(class),Reverse(gain),pair,rows));
@@ -402,7 +403,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
 pub(crate) fn display_limit(text:&str,topical:bool)->usize {
     let sample=&text.as_bytes()[..text.len().min(384)];
     if sample.iter().filter(|c|!c.is_ascii()).count()*6>sample.len() {return text.len();}
-    if topical {224} else {128}
+    if topical {512} else {128}
 }
 
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {
@@ -416,10 +417,13 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
     } else {(alphabet(&words),Some(words))};
     for (i,w) in words.iter().enumerate() {map[w.code as usize]=(i+1) as u32;}
     let chosen=all.as_ref().map(|v|salient(&tape,v,&map)).unwrap_or_default();
+    // Reserve longer previews for documents that are leaders of
+    // multiple topics. Keep a short lead on the remaining pages.
+    let salient=chosen.iter().map(|a|a.len()>=3).collect::<Vec<_>>();
     let mut shown=Vec::new();
-    for (i,row) in chosen.iter().enumerate() {
+    for (i,&strong) in salient.iter().enumerate() {
         let (_,lead)=crate::atlas16::retained(&docs[i]);
-        let cap=display_limit(lead,!row.is_empty());
+        let cap=display_limit(lead,strong);
         let covered=if lead.len()<=cap {tape.visible[i]} else {
             let mut end=cap;
             while !lead.is_char_boundary(end) {end-=1;}
@@ -428,7 +432,7 @@ pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> 
         shown.push(covered);
     }
     let mut out=all.as_ref().map(|v|bridges(&tape,v,&map,&chosen,&shown)).unwrap_or_default();
-    let salient=chosen.iter().map(|a|!a.is_empty()).collect::<Vec<_>>();
+
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
     for code in &mut tape.tokens { *code=map[*code as usize]; }
