@@ -43,6 +43,9 @@ struct Cli {
     /// Keep term frequencies and longer passages for automatic-tier pages.
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
+    /// Select lexical evidence and display passages independently for automatic tiers.
+    #[arg(long, global = true, conflicts_with_all = ["discovery", "balanced"])]
+    impact: bool,
     /// Disable the per-reader cache of verified immutable posting blocks.
     #[arg(long, global = true)]
     no_segment_cache: bool,
@@ -55,7 +58,7 @@ struct Cli {
     /// Disable automatic direct packing for bulk ingestion.
     #[arg(long, global = true)]
     staged: bool,
-    /// Soft mean size for discovery or balanced pages, including database overhead.
+    /// Soft mean size for discovery, balanced or impact pages, including database overhead.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(256..=8192))]
     target_page_bytes: Option<u32>,
     /// Target share of bytes reserved for full positional pages.
@@ -230,8 +233,8 @@ fn run() -> Result<Value> {
     let args = Cli::parse();
     ensure!(!args.auto.emergency_read_only || args.action.is_none(),
             "--emergency-read-only starts its own listener and cannot be combined with commands");
-    ensure!(args.discovery || args.balanced || (args.target_page_bytes.is_none() && args.premium_percent.is_none()),
-        "use --discovery or --balanced with --target-page-bytes or --premium-percent");
+    ensure!(args.discovery || args.balanced || args.impact || (args.target_page_bytes.is_none() && args.premium_percent.is_none()),
+        "use --discovery, --balanced or --impact with --target-page-bytes or --premium-percent");
     let force_direct = match &args.action {
         Some(Action::Import(opts)) => opts.direct_pack,
         Some(Action::Seed(opts)) => opts.direct_pack,
@@ -242,7 +245,11 @@ fn run() -> Result<Value> {
     ingest::configure_staging(args.staged);
     sift::segments::configure(!args.no_segment_cache, args.mmap_segments);
     crawl::configure_demand(args.learn_misses);
-    sift::tokens::configure(args.token_compression || args.discovery || args.balanced);
+    sift::tokens::configure(args.token_compression || args.discovery || args.balanced || args.impact);
+    if args.impact {
+        sift::store::density::configure_impact(args.target_page_bytes.unwrap_or(800),
+            args.premium_percent.unwrap_or(3))?;
+    }
     if args.balanced {
         sift::store::density::configure_balanced(args.target_page_bytes.unwrap_or(896),
             args.premium_percent.unwrap_or(3))?;

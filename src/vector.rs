@@ -1,5 +1,5 @@
-//! Binary retrieval for 128-, 256- or 512-component embeddings. Documents keep only
-//! signs. The query keeps its magnitudes for asymmetric cosine scoring.
+//! Quantized retrieval with optional adaptive radix buckets. Queries retain
+//! magnitudes for asymmetric scoring, including progressive and residual codes.
 //! Network access is separate from SQLite and opt-in per service.
 
 use anyhow::{anyhow, ensure, Context, Result};
@@ -7,6 +7,8 @@ use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
@@ -15,6 +17,9 @@ use url::{Host, Url};
 
 #[path = "projections.rs"]
 mod projections;
+#[path = "vector_radix.rs"]
+mod radix;
+pub(crate) use radix::{check, maintain, seal, status};
 pub(crate) use projections::{payload_bytes, rerank_only, should_embed, signature, CHECK_SQL};
 use projections::{Geometry, Scorer};
 
@@ -24,7 +29,7 @@ const BANDS: usize = 6;
 const BUCKET_CAP: usize = 96;
 
 pub fn init(db: &Connection) -> Result<()> {
-    // An old, *unbound* store has CHECK constraints for 256 and 512 only.
+    // Old unbound stores can lack the 16 or 48 byte CHECK alternatives.
     // Replace just its empty vector tables in the writer's schema transaction.
     // Never rewrite a populated code table, or forget a binding after deletes.
     let schema: Option<String> = db
@@ -34,7 +39,7 @@ pub fn init(db: &Connection) -> Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    if schema.is_some_and(|s| !s.contains("16,32,64"))
+    if schema.is_some_and(|s| !s.contains("16,32,48,64"))
         && !db.prepare("SELECT 1 FROM vector_meta LIMIT 1")?.exists([])?
         && !db.prepare("SELECT 1 FROM vector_codes LIMIT 1")?.exists([])?
     {
@@ -48,15 +53,16 @@ pub fn init(db: &Connection) -> Result<()> {
         );
         CREATE TABLE IF NOT EXISTS vector_codes(
             id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
-            code BLOB NOT NULL CHECK(length(code) IN (16,32,64))
+            code BLOB NOT NULL CHECK(length(code) IN (16,32,48,64))
         );
         CREATE TRIGGER IF NOT EXISTS vector_add AFTER INSERT ON vector_codes
           BEGIN UPDATE vector_meta SET population=population+1 WHERE singleton=1; END;
         CREATE TRIGGER IF NOT EXISTS vector_drop AFTER DELETE ON vector_codes
           BEGIN UPDATE vector_meta SET population=population-1 WHERE singleton=1; END;",
     )?;
-    // Expression indexes keep the 3-byte LSH keys out of the primary rows.
-    // They still cost B-tree space on disk in addition to the 16/32/64-byte code.
+    let configured = setting("SIFT_VECTOR_INDEX")?;
+    if radix::init(db, configured.as_deref())? { return Ok(()); }
+    // The legacy path uses one SQLite expression index per band.
     for band in 0..BANDS {
         let start = band * 3 + 1;
         db.execute_batch(&format!(
@@ -259,6 +265,33 @@ fn top_hits(mut hits: Vec<(i64, f64)>, limit: usize) -> Vec<(i64, f64)> {
     hits
 }
 
+// Recomputing a top-k threshold once per k arrivals avoids one heap update
+// per document. The stale threshold is conservative and can only cost work.
+struct Pool {
+    hits: Vec<(i64, f64)>,
+    limit: usize,
+    floor: f64,
+}
+
+impl Pool {
+    fn new(limit: usize) -> Self {
+        Self { hits: Vec::new(), limit, floor: f64::NEG_INFINITY }
+    }
+
+    fn offer(&mut self, id: i64, code: &[u8], scorer: &Scorer) -> Result<()> {
+        if let Some(value) = scorer.score_above(code, self.floor)? {
+            self.hits.push((id, value));
+            if self.hits.len() >= self.limit.saturating_mul(2).max(64) {
+                self.hits = top_hits(std::mem::take(&mut self.hits), self.limit);
+                self.floor = self.hits.last().map_or(f64::NEG_INFINITY, |hit|hit.1);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Vec<(i64, f64)> { top_hits(self.hits, self.limit) }
+}
+
 /// Approximate above FULL_SCAN. Bounds work even for heavily skewed buckets,
 /// at the cost of potentially missing neighbors. Results use score descending,
 /// then document ID ascending. A missing vector index yields no candidates.
@@ -307,23 +340,26 @@ fn retrieve(
     let scorer = Scorer::new(&x, geometry)?;
     let scan_cap = if filtered { 4 * FULL_SCAN } else { FULL_SCAN };
     let limit = if filtered { usize::MAX } else { limit };
+    let mut pool = Pool::new(limit);
     if count <= scan_cap {
         // The primary key guarantees uniqueness. Only LSH probes can overlap.
-        let mut hits = Vec::with_capacity(count as usize);
         let mut stmt = db.prepare_cached("SELECT id,code FROM vector_codes LIMIT ?")?;
         let mut rows = stmt.query([scan_cap])?;
         while let Some(row) = rows.next()? {
-            hits.push((row.get(0)?, scorer.score(row.get_ref(1)?.as_blob()?)?));
+            pool.offer(row.get(0)?, row.get_ref(1)?.as_blob()?, &scorer)?;
         }
-        return Ok(top_hits(hits, limit));
+        return Ok(pool.finish());
     }
-    let mut scores = HashMap::<i64, f64>::new();
+    if radix::enabled(db)? {
+        radix::candidates(db, &x, filtered, &mut pool, &scorer)?;
+        return Ok(pool.finish());
+    }
+    let mut seen = HashSet::new();
     let mut consume = |mut rows: rusqlite::Rows<'_>| -> Result<()> {
         while let Some(row) = rows.next()? {
             let id = row.get::<_, i64>(0)?;
-            if let std::collections::hash_map::Entry::Vacant(entry) = scores.entry(id) {
-                let code = row.get_ref(1)?.as_blob()?;
-                entry.insert(scorer.score(code)?);
+            if seen.insert(id) {
+                pool.offer(id, row.get_ref(1)?.as_blob()?, &scorer)?;
             }
         }
         Ok(())
@@ -357,7 +393,7 @@ fn retrieve(
             consume(stmt.query(params![&lo[..], &hi[..]])?)?;
         }
     }
-    Ok(top_hits(scores.into_iter().collect(), limit))
+    Ok(pool.finish())
 }
 
 // Only process configuration can select a destination. Never use a URL from

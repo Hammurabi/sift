@@ -4,12 +4,18 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde::Deserialize;
 use std::{fs::File, io::Read, sync::OnceLock};
 
+#[path = "residual.rs"]
+mod residual;
+
 // dim is always the INPUT width. The codec binds one fixed (f) or maximum
 // adaptive (a) prefix width and the exact projection artifact.
 pub(crate) const CHECK_SQL: &str =
     "SELECT 1 FROM vector_codes JOIN vector_meta ON singleton=1
      WHERE NOT (
         (format='sift-hadamard2-msb-v1' AND 8*length(code)=dim)
+        OR (format GLOB 'sift-rpq-v1:?*' AND length(format)=76
+            AND substr(format,13) NOT GLOB '*[^0-9a-f]*'
+            AND dim IN (256,512) AND length(code)=48)
         OR (format GLOB 'sift-sign-v2:[af]???:?*'
             AND substr(format,15,3) IN ('128','256','512')
             AND CAST(substr(format,15,3) AS INTEGER)<=dim
@@ -26,12 +32,19 @@ struct Projection {
     model: String,
     mean: Vec<f64>,
     rows: Vec<Vec<f64>>,
+    #[serde(default)]
+    residual: Option<residual::Model>,
 }
 
 impl Projection {
     fn read(data: &[u8], model: &str) -> Result<Self> {
         let p: Self = serde_json::from_slice(data).context("invalid projection JSON")?;
-        ensure!(p.format == "sift-pca-itq-v1", "unknown projection format");
+        if let Some(model) = &p.residual {
+            ensure!(p.format == "sift-rpq-v1" && p.rows.len()==256, "invalid residual projection");
+            model.validate()?;
+        } else {
+            ensure!(p.format == "sift-pca-itq-v1", "unknown projection format");
+        }
         ensure!(p.model == model, "projection model mismatch");
         let dim = p.mean.len();
         ensure!(
@@ -101,7 +114,15 @@ impl Geometry {
         };
         let bits = self.bits.unwrap_or(max);
         ensure!(bits <= max, "requested code wider than projection");
+        if self.residual().is_some() {
+            ensure!(bits==256 && !self.adaptive && !self.hamming,
+                    "residual projection requires fixed 256 sign bits and asymmetric scoring");
+        }
         Ok(bits)
+    }
+
+    fn residual(&self) -> Option<&residual::Model> {
+        self.learned.as_ref()?.0.residual.as_ref()
     }
 
     fn retained(&self, dim: usize, quality: f64) -> Result<usize> {
@@ -123,6 +144,9 @@ impl Geometry {
             || "hadamard2".to_string(),
             |(_, hash)| hash.to_string(),
         );
+        if self.residual().is_some() {
+            return Ok(format!("sift-rpq-v1:{transform}"));
+        }
         Ok(format!("sift-sign-v2:{kind}{bits}:{transform}"))
     }
 
@@ -154,6 +178,9 @@ impl Geometry {
     }
 
     pub(super) fn encode(&self, v: &[f32], quality: f64) -> Result<Vec<u8>> {
+        if let Some(model) = self.residual() {
+            return model.encode(&self.project(v)?);
+        }
         let x = self.prefix(v, self.retained(v.len(), quality)?)?;
         ensure!(x.iter().any(|&y| y != 0.0), "zero document projection");
         Ok(pack(&x))
@@ -172,7 +199,9 @@ fn normalize(x: &mut [f64]) -> Result<()> {
 }
 
 pub(crate) fn payload_bytes(dim: usize, quality: f64) -> Result<usize> {
-    Ok(Geometry::get()?.retained(dim, quality)? / 8)
+    let g = Geometry::get()?;
+    let bits = g.retained(dim, quality)?;
+    Ok(if g.residual().is_some() { residual::BYTES } else { bits / 8 })
 }
 
 pub(crate) fn signature(h: &mut blake3::Hasher) {
@@ -215,6 +244,9 @@ pub(super) struct Scorer {
     scale: [f64; 3],
     tables: Vec<[f64; 256]>,
     query: Vec<u8>,
+    residual: Option<residual::Lookup>,
+    // Largest possible absolute suffix contribution at successive boundaries.
+    suffix: [f64; 3],
 }
 
 impl Scorer {
@@ -229,16 +261,39 @@ impl Scorer {
                 }
             }
         }
-        let (tables, query) = if g.hamming {
+        let mut residual = None;
+        let (tables, query) = if let Some(model) = g.residual() {
+            let (lookup, tables) = residual::Lookup::build(x, model)?;
+            residual = Some(lookup);
+            (tables, Vec::new())
+        } else if g.hamming {
             (Vec::new(), pack(x))
         } else {
             (score_table(x), Vec::new())
         };
-        Ok(Self { bytes: x.len()/8, adaptive: g.adaptive, scale, tables, query })
+        let mut suffix = [0.; 3];
+        if query.is_empty() {
+            let alpha = (x.len() as f64).sqrt().recip();
+            for (i,n) in [128,256,512].into_iter().enumerate() {
+                if n < x.len() {
+                    suffix[i] = if residual.is_some() {
+                        tables[n/8..].iter().map(|table|
+                            table.iter().copied().fold(f64::NEG_INFINITY, f64::max)).sum()
+                    } else {
+                        x[n..].iter().map(|x| x.abs()*alpha).sum()
+                    };
+                }
+            }
+        }
+        Ok(Self { bytes: x.len()/8, adaptive: g.adaptive, scale, tables, query, residual, suffix })
     }
 
     #[inline]
     pub(super) fn score(&self, code: &[u8]) -> Result<f64> {
+        if let Some(r) = &self.residual {
+            return r.score_above(&self.tables, code, f64::NEG_INFINITY, self.suffix[0])?
+                .context("invalid residual score");
+        }
         let n = code.len();
         // Keep the default fixed-width scoring loop unchanged.
         if n == self.bytes && self.query.is_empty() {
@@ -262,6 +317,54 @@ impl Scorer {
         }
         Ok((score(&self.tables[..n], code)? * scale).clamp(-1.0, 1.0))
     }
+
+    /// The floor comes from the live top-k heap. The unconsumed coordinates
+    /// could all agree with the query. Even this best case has to reach the
+    /// floor. Exact ties stay eligible for the caller's document-ID ordering.
+    pub(super) fn score_above(&self, code: &[u8], floor: f64) -> Result<Option<f64>> {
+        ensure!(!floor.is_nan(), "invalid vector score cutoff");
+        if let Some(r) = &self.residual {
+            return r.score_above(&self.tables, code, floor, self.suffix[0]);
+        }
+        let n = code.len();
+        if n <= 16 || floor <= -1. {
+            return Ok(Some(self.score(code)?).filter(|&s| s >= floor));
+        }
+        ensure!(n==self.bytes || (self.adaptive && n==32 && self.bytes==64),
+                "corrupt vector code length");
+        let scale = self.scale[n.trailing_zeros() as usize - 4];
+        if scale == 0. { return Ok((floor<=0.).then_some(0.)); }
+        let mut sum = 0.;
+        let mut start = 0;
+        let mut distance = 0u32;
+        for (i,end) in [16,32,64].into_iter().enumerate() {
+            if self.query.is_empty() {
+                for (t,&b) in self.tables[start..end].iter().zip(&code[start..end]) {
+                    sum += t[b as usize];
+                }
+                if end==n {
+                    let score = (sum*scale).clamp(-1.,1.);
+                    return Ok((score>=floor).then_some(score));
+                }
+                // For an adaptive short code, exclude the unavailable tail.
+                // A near-zero prefix norm amplifies subtraction error. In
+                // that extreme case bypass early pruning altogether.
+                if scale < 100. && (sum + self.suffix[i] - self.suffix[n.trailing_zeros() as usize - 4])
+                        * scale + 1e-10 < floor { return Ok(None); }
+            } else {
+                for (q, d) in self.query[start..end].chunks_exact(8).zip(code[start..end].chunks_exact(8)) {
+                    let q = u64::from_ne_bytes(q.try_into().unwrap());
+                    let d = u64::from_ne_bytes(d.try_into().unwrap());
+                    distance += (q ^ d).count_ones();
+                }
+                let best = 1.0 - 2.0 * f64::from(distance) / (8 * n) as f64;
+                if best < floor { return Ok(None); }
+                if end == n { return Ok(Some(best)); }
+            }
+            start = end;
+        }
+        unreachable!("validated sign width")
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +372,100 @@ mod tests {
     use super::*;
     use crate::vector::{init, retrieve, write_code};
     use rusqlite::Connection;
+
+    #[test]
+    fn progressive_cutoffs_match_exhaustive_scores() -> Result<()> {
+        let mut state = 5321_u64;
+        let mut byte = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        };
+        for width in [128usize,256,512] {
+            for hamming in [false,true] {
+                for adaptive in [false,true] {
+                    let g = Geometry {hamming, adaptive, ..Default::default()};
+                    for _ in 0..8 {
+                        let mut x = (0..width).map(|_| f64::from(byte())-127.).collect::<Vec<_>>();
+                        normalize(&mut x)?;
+                        let scorer = Scorer::new(&x,&g)?;
+                        for n in [16usize,32,64] {
+                            if n*8>width || (!adaptive && n*8!=width) { continue; }
+                            for _ in 0..32 {
+                                let code = (0..n).map(|_| byte()).collect::<Vec<_>>();
+                                let full = scorer.score(&code)?;
+                                for cutoff in [-1., -0.1, 0., full, full+1e-12, 0.7, 1.] {
+                                    assert_eq!(scorer.score_above(&code,cutoff)?,
+                                        (full>=cutoff).then_some(full));
+                                }
+                            }
+                        }
+                        assert!(scorer.score_above(&[0;48],0.).is_err());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn residual_scores_bind_codebooks_and_match_reconstruction() -> Result<()> {
+        // One axis distinguishes the two coarse centroids. The second
+        // coordinate uses a nonzero residual from product table zero.
+        let row = |i:usize, x:f64| {
+            let mut v = vec![0.;256]; v[i]=x; v
+        };
+        let mut books = (0..14).map(|i| {
+            vec![vec![0.; (i+1)*256/14-i*256/14];256]
+        }).collect::<Vec<_>>();
+        books[0][7][1] = 0.20;
+        let mut artifact = serde_json::json!({
+            "format":"sift-rpq-v1", "model":"manual",
+            "rows":(0..256).map(|i|row(i,1.)).collect::<Vec<_>>(), "mean":vec![0.;256],
+            "residual":{
+                "magnitude":vec![0.05;256], "centers":[row(0,-1.),row(0,1.)],
+                "offsets":[row(0,-0.30),row(0,0.30)], "books":books
+            }
+        });
+        let data = serde_json::to_vec(&artifact)?;
+        let mut g = Geometry {
+            learned: Some((Projection::read(&data,"manual")?,blake3::hash(&data))),
+            ..Default::default()
+        };
+        let mut v = [0.05f32;256];
+        v[0] = 0.35;
+        v[1] = 0.25;
+        let x = g.project(&v)?;
+        let scorer = Scorer::new(&x,&g)?;
+        let code = g.encode(&v,1.)?;
+        assert_eq!(code.len(),48);
+        assert_eq!(&code[..32],&pack(&x));
+        assert_eq!(&code[32..34],&[1,7]);
+        let expected = x.iter().zip(v).map(|(q,y)| q*f64::from(y)).sum::<f64>()
+            * 2_f64.powf((128.-f64::from(code[47]))/64.);
+        let similarity = scorer.score(&code)?;
+        assert!((similarity-expected.min(1.)).abs()<1e-7);
+        for cutoff in [-1.,0.,similarity,similarity+1e-8,1.] {
+            assert_eq!(scorer.score_above(&code,cutoff)?,
+                (similarity>=cutoff).then_some(similarity));
+        }
+        assert!(scorer.score(&code[..32]).is_err());
+        let mut bad = code.clone();
+        bad[32]=2;
+        assert!(scorer.score(&bad).is_err());
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE docs(id INTEGER PRIMARY KEY); INSERT INTO docs VALUES(1);")?;
+        init(&db)?;
+        write_code(&db,1,&v,1.,&g)?;
+        assert_eq!(retrieve(&db,&v,1,false,&g)?,vec![(1,similarity)]);
+        assert!(!db.prepare(CHECK_SQL)?.exists([])?);
+        db.execute("UPDATE vector_codes SET code=zeroblob(32)",[])?;
+        assert!(db.prepare(CHECK_SQL)?.exists([])?);
+        g.hamming = true;
+        assert!(g.encode(&v,1.).is_err());
+        artifact["residual"]["books"][0] = serde_json::json!([]);
+        assert!(Projection::read(&serde_json::to_vec(&artifact)?,"manual").is_err());
+        Ok(())
+    }
 
     #[test]
     fn mixed_prefix_scores_match_brute_force() -> Result<()> {

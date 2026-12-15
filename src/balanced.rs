@@ -142,7 +142,7 @@ mod tests {
                 of fish along this stretch of coastline.".into(),
             ..Document::default()
         };
-        let p = Policy { target: 4096, premium_percent: 100, balanced: false };
+        let p = Policy { target: 4096, premium_percent: 100, balanced: false, impact: false };
         assert_eq!(select(&s.db, &d, p, 300, 0, 0)?.0, 1);
         estimate_quality(&mut d);
         assert!((0.8..=1.0).contains(&d.quality));

@@ -8,12 +8,15 @@ use std::sync::OnceLock;
 
 #[path = "balanced.rs"]
 mod balanced;
+#[path = "impact.rs"]
+mod impact;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Policy {
     pub(super) target: u32,
     pub(super) premium_percent: u8,
     pub(super) balanced: bool,
+    pub(super) impact: bool,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -21,18 +24,28 @@ static POLICY: OnceLock<Policy> = OnceLock::new();
 /// Set the discovery writer's mean page target and share of bytes for complete
 /// pages. Configure once, before starting any ingest workers.
 pub fn configure(target: u32, premium_percent: u8) -> Result<()> {
-    configure_writer(target, premium_percent, false)
+    configure_writer(target, premium_percent, false, false)
 }
 
 /// Spend more of the writer's byte budget on phrase and frequency evidence.
 pub fn configure_balanced(target: u32, premium_percent: u8) -> Result<()> {
-    configure_writer(target, premium_percent, true)
+    configure_writer(target, premium_percent, true, false)
 }
 
-fn configure_writer(target: u32, premium_percent: u8, balanced: bool) -> Result<()> {
+/// Independently select a display passage and an impact-priced lexical stream.
+pub fn configure_impact(target: u32, premium_percent: u8) -> Result<()> {
+    configure_writer(target, premium_percent, false, true)
+}
+
+pub(super) fn impact_signature(h: &mut blake3::Hasher) {
+    impact::signature(h);
+}
+
+fn configure_writer(target: u32, premium_percent: u8, balanced: bool, impact: bool) -> Result<()> {
     ensure!((256..=8192).contains(&target), "target page bytes must be 256..8192");
     ensure!(premium_percent <= 100, "premium percent must be 0..100");
-    let p = Policy { target, premium_percent, balanced };
+    let p = Policy { target, premium_percent, balanced, impact };
+    if impact { impact::configure()?; }
     ensure!(POLICY.get_or_init(|| p) == &p, "density policy already configured");
     Ok(())
 }
@@ -40,7 +53,8 @@ fn configure_writer(target: u32, premium_percent: u8, balanced: bool) -> Result<
 /// Apply only to captures from sources without an explicit quality field.
 /// Ordinary imports bypass this hook, even for an explicit score of 0.5.
 pub fn auto_quality(d: &mut Document) {
-    if policy().is_some() {
+    // With complete postings retain the ordinary writer's quality and rank.
+    if policy().is_some_and(|p| !p.impact || !impact::complete()) {
         balanced::estimate_quality(d);
     }
 }
@@ -97,6 +111,8 @@ pub(super) fn stats(db: &Connection, live: u64, n: u64) -> Result<Value> {
             "database_bytes_per_document":(n>0).then(|| live as f64 / n as f64),
             "active_target_bytes":p.map(|v| v.target),
             "active_balanced":p.map(|v| v.balanced),
+            "active_impact":p.map(|v| v.impact),
+            "impact_settings":p.filter(|v| v.impact).map(|_| impact::stats()),
             "active_premium_percent":p.map(|v| v.premium_percent)
         })))?)
 }
@@ -249,13 +265,16 @@ pub(super) fn select<'a>(
     let credit = if prior == 2 { old_size } else { 0 };
     let available = budget.saturating_sub(premium.saturating_sub(credit));
     let base = (fixed + d.text.len() / 3) as u64;
-    if d.quality >= 0.8 && scale >= 1.0 && base < available {
+    if !(policy.impact && impact::complete()) && d.quality >= 0.8 && scale >= 1.0 && base < available {
         let full = passage(d, &d.text)?;
         if base + full.3.len() as u64 <= available {
             return Ok((2, full, None));
         }
     }
     let scaled = (target as f64 * scale) as usize;
+    if policy.impact {
+        return impact::select(d, scaled);
+    }
     let allowance = (scaled * 3 / 10).min(crate::memory::display_budget().unwrap_or(u32::MAX) as usize);
     let window = (allowance * 3).clamp(96, 1536);
     let (span, mut terms) = if policy.balanced && d.text.len() <= window {
@@ -335,7 +354,7 @@ mod tests {
         use crate::query::{search, Search};
         let dir = tempfile::tempdir()?;
         let mut s = super::super::Store::open(dir.path(), None)?;
-        let policy = Policy { target: 896, premium_percent: 0, balanced: true };
+        let policy = Policy { target: 896, premium_percent: 0, balanced: true, impact: false };
         let d = Document {
             url: "https://example.org/north/river".into(),
             title: "Ocean survey".into(),
@@ -379,7 +398,7 @@ mod tests {
     fn premium_cost_and_transactional_credit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut s = super::super::Store::open(dir.path(), None)?;
-        let policy = Policy {target: 640, premium_percent: 3, balanced: false};
+        let policy = Policy {target: 640, premium_percent: 3, balanced: false, impact: false};
         {
             let tx = s.db.transaction()?;
             let mut batch = crate::columns::Batch::default();

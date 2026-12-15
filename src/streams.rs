@@ -12,6 +12,10 @@ pub(crate) const WIDTH: usize = 512;
 const HEADER: usize = 13;
 const BLOCKED: u8 = 16;
 const FACTORED: u8 = 32;
+const CODED: u8 = 64;
+
+#[path = "positions12.rs"]
+mod compact;
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -221,6 +225,9 @@ fn encode_split(posts:&[Posting], lengths:&[u32], layout:Layout, blocked:bool) -
     if let Some(factored) = factor_column(posts, layout, plain.len()) {
         out[3] |= FACTORED;
         out.extend_from_slice(&factored);
+    } else if let Some(encoded) = compact::encode(posts, plain.len()) {
+        out[3] |= CODED;
+        out.extend_from_slice(&encoded);
     } else {
         out.extend_from_slice(&plain);
     }
@@ -228,9 +235,13 @@ fn encode_split(posts:&[Posting], lengths:&[u32], layout:Layout, blocked:bool) -
 }
 
 pub(crate) fn adapt(posts:&[Posting],old:&[u8],lengths:&[u32])->Result<Option<Vec<u8>>> {
-    if posts.len()<64 || old.len()<240 {return Ok(None);}
+    if posts.len()<4 || old.len()<240 {return Ok(None);}
     let layout=describe(old)?;
     if layout.positions.iter().all(|c|matches!(c,Code::Fixed(0))) {return Ok(None);}
+    if posts.len()<64 {
+        let split=encode_split(posts,lengths,layout,false);
+        return Ok((split.len()+4<old.len()).then_some(split));
+    }
     let last=posts.last().unwrap().doc as usize;
     // Virtual placements contribute to real documents in different blocks.
     // They can use the split stream but never a direct-document bound.
@@ -244,7 +255,8 @@ pub(crate) fn adapt(posts:&[Posting],old:&[u8],lengths:&[u32])->Result<Option<Ve
 }
 
 fn header(data:&[u8],docs:usize)->Result<(Layout,usize,usize)> {
-    ensure!(data.len()>=HEADER && data[3]<64,"invalid stream header");
+    ensure!(data.len()>=HEADER && data[3]<128 &&
+        (data[3] & (FACTORED|CODED)) != (FACTORED|CODED),"invalid stream header");
     ensure!(data[3]&FACTORED == 0 ||
         (data[3]&8 != 0 && (data[3]&7).is_power_of_two()), "invalid position factor");
     let n=1+usize::from(u16::from_le_bytes([data[4],data[5]]));
@@ -301,6 +313,7 @@ fn finished(read:&Reader<'_>)->Result<()> {
 
 fn visit<const POSITIONS:bool>(
     b:&Block<'_>, end:usize, shape:Layout, weights:[u32;3], pos:&mut Reader<'_>,
+    coded:&mut Option<std::vec::IntoIter<u32>>,
     left:&mut usize, mut emit:impl FnMut(u32,Vec<u32>,u32)->Result<()>,
 )->Result<()> {
     if !POSITIONS && shape.singles && shape.common!=0 && !shape.dense && b.n>=32 {
@@ -366,14 +379,18 @@ fn visit<const POSITIONS:bool>(
             *left-=freq;
             if POSITIONS {
                 let code=shape.positions[usize::from(field!=0)];
-                if !matches!(code,Code::Fixed(0)) {
+                if let Some(gaps)=coded.as_ref() {
+                    ensure!(freq<=gaps.len(),"truncated adaptive offset run");
+                } else if !matches!(code,Code::Fixed(0)) {
                     ensure!(freq<=pos.bytes.len().saturating_mul(8).saturating_add(pos.bits as usize),
                         "truncated offsets");
                 }
                 positions.reserve_exact(freq);
                 let mut next=0u32;
                 for _ in 0..freq {
-                    let v=if let Some(common)=shape.factor {
+                    let v=if let Some(gaps)=coded.as_mut() {
+                        next+gaps.next().context("missing adaptive position")?
+                    } else if let Some(common)=shape.factor {
                         if pos.take(1)?==0 {common} else {code.get(pos)?}
                     } else {next+code.get(pos)?};
                     ensure!(v<=OFFSET,"offset overflow");
@@ -394,7 +411,10 @@ pub(super) fn unpack<const POSITIONS:bool,T>(
     data:&[u8], docs:usize, weights:[u32;3], mut emit:impl FnMut(u32,Vec<u32>,u32)->T,
 )->Result<Vec<T>> {
     let (mut shape,n,end)=header(data,docs)?;
-    let mut pos=bits(&data[end..]);
+    let mut coded=if POSITIONS && data[3]&CODED!=0 {
+        Some(compact::decode(&data[end..])?)
+    } else {None};
+    let mut pos=bits(if coded.is_some(){&[]}else{&data[end..]});
     if POSITIONS && data[3]&FACTORED!=0 {
         let common = shape.positions[usize::from(shape.common != 1)].get(&mut pos)?;
         ensure!(common<=OFFSET,"bad common position");
@@ -405,14 +425,17 @@ pub(super) fn unpack<const POSITIONS:bool,T>(
     let mut left=MAX_HITS;
     if data[3]&BLOCKED==0 {
         let b=Block{start:0,n,upper:0.,max_weight:0,data:&data[HEADER..end]};
-        visit::<POSITIONS>(&b,docs,shape,weights,&mut pos,&mut left,&mut push)?;
+        visit::<POSITIONS>(&b,docs,shape,weights,&mut pos,&mut coded,&mut left,&mut push)?;
     } else {
         let mut cursor=Blocks::new(data,docs,n,1.0)?;
         while let Some(b)=cursor.next()? {
-            visit::<POSITIONS>(&b.block,docs.min(b.start()+WIDTH),shape,weights,&mut pos,&mut left,&mut push)?;
+            visit::<POSITIONS>(&b.block,docs.min(b.start()+WIDTH),shape,weights,&mut pos,&mut coded,&mut left,&mut push)?;
         }
     }
-    if POSITIONS { finished(&pos)?; }
+    if POSITIONS {
+        finished(&pos)?;
+        ensure!(coded.is_none_or(|v|v.len()==0),"extra adaptive offsets");
+    }
     Ok(out)
 }
 
@@ -444,7 +467,7 @@ impl Impact<'_> {
     pub(crate) fn count(&self)->usize { self.block.n }
     pub(crate) fn score(&self, mut emit:impl FnMut(u32,u32)->Result<()>)->Result<()> {
         let mut left=MAX_HITS;
-        visit::<false>(&self.block,self.end,self.shape,WEIGHT,&mut bits(&[]),&mut left,
+        visit::<false>(&self.block,self.end,self.shape,WEIGHT,&mut bits(&[]),&mut None,&mut left,
             |doc,_,weight|emit(doc,weight))
     }
 }

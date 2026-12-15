@@ -10,6 +10,8 @@ import numpy as np
 
 WIDTHS = (128, 256, 512)
 FORMAT = "sift-pca-itq-v1"
+RESIDUAL = "sift-rpq-v1"
+PARTS = 14
 
 
 def unit(x):
@@ -84,10 +86,84 @@ def hadamard(x):
     return unit(y)
 
 
+def slices():
+    for i in range(PARTS):
+        yield slice(i*256//PARTS, (i+1)*256//PARTS)
+
+
+def nearest(x, centers):
+    # Remove the query's squared norm, common to every candidate.
+    half = .5*np.einsum("ij,ij->i", centers, centers)
+    return np.concatenate([np.argmin(half - x[i:i+2048] @ centers.T, axis=1)
+                           for i in range(0, len(x), 2048)])
+
+
+def kmeans(x, n, iterations, rng):
+    centers = x[rng.choice(len(x), n, replace=False)].copy()
+    for _ in range(iterations):
+        ids = nearest(x, centers)
+        counts = np.bincount(ids, minlength=n)
+        nonempty = counts > 0
+        totals = np.zeros_like(centers)
+        np.add.at(totals, ids, x)
+        centers[nonempty] = totals[nonempty] / counts[nonempty,None]
+    return centers
+
+
+def fit_residual(x, transform, iterations, clusters):
+    """Preserve all 32 sign bytes and quantize the residual in 16 bytes."""
+    if len(transform["rows"]) != 256 or not 1 <= clusters <= 256:
+        raise ValueError("residual fit requires --bits 256 and 1..256 clusters")
+    rng = np.random.default_rng(12)
+    z = project(x, transform)
+    magnitude = np.abs(z).mean(axis=0)
+    residual = z - np.where(z >= 0, magnitude, -magnitude)
+    centers = kmeans(z, clusters, iterations, rng)
+    ids = nearest(z, centers)
+    offsets = np.zeros_like(centers)
+    np.add.at(offsets, ids, residual)
+    offsets /= np.maximum(1,np.bincount(ids,minlength=clusters))[:,None]
+    residual -= offsets[ids]
+    books = [kmeans(residual[:, s], 256, iterations, rng).tolist() for s in slices()]
+    return dict(transform, format=RESIDUAL, residual=dict(
+        magnitude=magnitude.tolist(), centers=centers.tolist(),
+        offsets=offsets.tolist(), books=books))
+
+
+def reconstruct(z, artifact):
+    state = artifact["residual"]
+    magnitude = np.array(state["magnitude"])
+    centers = np.array(state["centers"])
+    offsets = np.array(state["offsets"])
+    def valid(m, shape):
+        return m.shape == shape and np.isfinite(m).all() and np.abs(m).max() <= 4.
+    if (z.shape[1] != 256 or not valid(magnitude, (256,)) or (magnitude < 0).any()
+            or (magnitude > 1).any() or not (magnitude > 0).any()
+            or not 1 <= len(centers) <= 256 or not valid(centers, (len(centers),256))
+            or not valid(offsets, centers.shape) or len(state["books"]) != PARTS):
+        raise ValueError("invalid residual model")
+    ids = nearest(z, centers)
+    estimate = np.where(z >= 0, magnitude, -magnitude) + offsets[ids]
+    parts = [np.packbits(z >= 0, axis=1), ids[:,None]]
+    for section, book in zip(slices(),state["books"]):
+        words = np.array(book)
+        if not valid(words, (256,section.stop-section.start)):
+            raise ValueError("invalid residual codebook")
+        code = nearest(z[:,section]-estimate[:,section], words)
+        estimate[:,section] += words[code]
+        parts.append(code[:,None])
+    n = np.linalg.norm(estimate, axis=1, keepdims=True)
+    if (n<=0).any():
+        raise ValueError("zero residual reconstruction")
+    log_scale = np.floor(128.5 + 64.*np.log2(n)).clip(0,255)
+    parts.append(log_scale)
+    return estimate * np.exp2((128. - log_scale)/64.), np.hstack(parts).astype(np.uint8)
+
+
 def project(x, artifact):
     rows = np.asarray(artifact["rows"], dtype=np.float64)
     mean = np.asarray(artifact["mean"], dtype=np.float64)
-    if (artifact["format"] != FORMAT or rows.ndim != 2 or len(rows) not in WIDTHS
+    if (artifact["format"] not in (FORMAT, RESIDUAL) or rows.ndim != 2 or len(rows) not in WIDTHS
             or rows.shape[1] != x.shape[1] or len(rows) > x.shape[1]
             or mean.shape != (x.shape[1],) or not np.isfinite(mean).all()
             or not np.allclose(np.linalg.norm(rows, axis=1), 1., atol=1e-5)):
@@ -99,15 +175,17 @@ def evaluate(docs, queries, artifact, k):
     if len(docs) < k or docs.shape[1] != queries.shape[1]:
         raise ValueError("check document count, k and embedding dimensions")
     # Bound peak memory. Ties always favor earlier document IDs.
-    def top(d, q):
+    def top(d, q, clip=False):
         for i in range(0, len(q), 32):
             scores = q[i:i+32] @ d.T
+            if clip:
+                scores = scores.clip(-1.,1.)
             yield from np.argsort(-scores, axis=1, kind="stable")[:, :k]
 
     truth = [set(ids) for ids in top(docs, queries)]
 
-    def overlap(d, q):
-        hits = sum(len(exact.intersection(ids)) for exact, ids in zip(truth, top(d, q)))
+    def overlap(d, q, clip=False):
+        hits = sum(len(exact.intersection(ids)) for exact, ids in zip(truth, top(d, q, clip)))
         return round(hits / (len(queries) * k), 6)
 
     results = []
@@ -122,6 +200,12 @@ def evaluate(docs, queries, artifact, k):
             results.append(dict(method=method, bits=bits, payload_bytes=bits // 8,
                                 asymmetric_overlap=overlap(signs, probe),
                                 hamming_overlap=overlap(signs, np.where(probe >= 0, 1., -1.))))
+    if artifact["format"] == RESIDUAL:
+        estimate, code = reconstruct(d,artifact)
+        assert code.shape == (len(d),48)
+        assert np.array_equal(code[:,:32],np.packbits(d>=0,axis=1))
+        results.append(dict(method="residual", bits=384, payload_bytes=48,
+                            asymmetric_overlap=overlap(estimate, q, True)))
     return dict(documents=len(docs), queries=len(queries), dimensions=docs.shape[1], k=k,
                 target="float cosine top-k neighbors, exhaustive search", results=results)
 
@@ -162,6 +246,34 @@ def self_test():
                 numpy=np.__version__, **metrics)
 
 
+def residual_test():
+    rng = np.random.default_rng(12)
+    # Shared semantic subspace plus noise. New samples for every split.
+    basis = rng.normal(size=(96,512))
+    def sample(n):
+        x = rng.normal(size=(n,len(basis))) @ basis + rng.normal(size=(n,512))
+        return unit(x.astype(np.float32).astype(np.float64))
+    train, docs, queries = sample(4096), sample(1024), sample(96)
+    artifact = fit_residual(train, fit(train,256,6,"manual"), 6,32)
+    payload = json.dumps(artifact, allow_nan=False, separators=(",", ":"))
+    artifact = json.loads(payload)
+    metrics = evaluate(docs,queries,artifact,10)
+    z = project(docs, artifact)
+    estimate, code = reconstruct(z, artifact)
+    assert len(np.unique(code[:,32])) > 1
+    assert np.allclose(np.linalg.norm(estimate,axis=1), 1., atol=.006)
+    block = artifact["residual"]["books"][0].pop()
+    try:
+        reconstruct(z,artifact)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted short codebook")
+    artifact["residual"]["books"][0].append(block)
+    return dict(synthetic=True, seed=12, training_rows=len(train), iterations=6,
+                numpy=np.__version__, artifact_bytes=len(payload), clusters=32, **metrics)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True, dest="operation")
@@ -172,6 +284,9 @@ def main():
     train.add_argument("--bits", type=int, choices=WIDTHS, default=128)
     train.add_argument("--iterations", type=int, default=10)
     train.add_argument("--max-samples", type=int, default=32768)
+    train.add_argument("--residual", action="store_true",
+                       help="fit 256 sign bits plus a 16-byte clustered residual")
+    train.add_argument("--clusters", type=int, default=32)
     test = sub.add_parser("evaluate")
     test.add_argument("projection", type=Path)
     test.add_argument("documents", type=Path)
@@ -180,22 +295,28 @@ def main():
     test.add_argument("--max-queries", type=int, default=512)
     test.add_argument("--k", type=int, default=10)
     sub.add_parser("self-test")
+    sub.add_parser("residual-test")
     args = parser.parse_args()
     if args.operation == "fit":
         if not (1 <= args.iterations <= 100 and args.max_samples > args.bits):
             parser.error("expected 1..100 iterations and more samples than bits")
         x = matrix(args.training, args.max_samples, 11)
         data = fit(x, args.bits, args.iterations, args.model)
+        if args.residual:
+            data = fit_residual(x, data, args.iterations, args.clusters)
         # Never overwrite a projection that could be bound to a live store.
         with args.output.open("x", encoding="utf-8") as f:
             json.dump(data, f, allow_nan=False, separators=(",", ":"))
-        result = dict(path=str(args.output), training_rows=len(x), bits=args.bits)
+        result = dict(path=str(args.output), training_rows=len(x), bits=384 if args.residual else args.bits,
+                      artifact_bytes=args.output.stat().st_size)
     elif args.operation == "evaluate":
         if min(args.max_documents, args.max_queries, args.k) < 1:
             parser.error("limits and k must be positive")
         artifact = json.loads(args.projection.read_text(encoding="utf-8"))
         result = evaluate(matrix(args.documents, args.max_documents, 12),
                           matrix(args.queries, args.max_queries, 13), artifact, args.k)
+    elif args.operation == "residual-test":
+        result = residual_test()
     else:
         result = self_test()
     print(json.dumps(result, indent=2))
