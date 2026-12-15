@@ -1,4 +1,4 @@
-"""Exercise a real SIFT 0.6 → 0.7 upgrade, interrupted writes and safe retries."""
+"""Exercise a real SIFT 0.6 → 0.10 upgrade, interrupted writes and safe retries."""
 import argparse
 from contextlib import closing
 import json

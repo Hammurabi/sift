@@ -549,6 +549,22 @@ mod tests {
     }
 
     #[test]
+    fn joint_fields_preserve_splits_and_reject_corruption() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let title = "مدن العراق | Cities";
+        let text = "A report from the university about the waterways of southern Iraq.";
+        let pair = format!("{}{title}{text}", char::from_u32(title.len() as u32).unwrap());
+        let mut frame = crate::entropy::encode_trial(&pair).unwrap();
+        frame.insert(0, JOINT);
+        let mut reader = Reader::default();
+        assert_eq!(reader.decode(&db, 1, &frame, "", "")?, (title.to_owned(), text.to_owned()));
+        assert!(reader.decode(&db, 1, &frame, "duplicate", "").is_err());
+        frame[6] ^= 1;
+        assert!(reader.decode(&db, 1, &frame, "", "").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn site_dictionary_roundtrips_unicode_and_bounds_every_field() -> Result<()> {
         // The Arabic letters share a UTF-8 leading byte. The common prefix
         // deliberately finishes between the bytes of the character.

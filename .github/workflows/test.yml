@@ -26,12 +26,14 @@ jobs:
         run: rustup default stable
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
-      - name: Exercise compact storage, research endpoints, snapshots and federation
-        run: |
-          python -I tests/discovery.py ${{ matrix.binary }}
-          python -I tests/api10.py ${{ matrix.binary }}
-          python -I tests/ops10.py ${{ matrix.binary }}
-          python -I tools/models.py --self-test
+      - name: Verify compact storage
+        run: python -I tests/discovery.py ${{ matrix.binary }}
+      - name: Exercise research endpoints
+        run: python -I tests/api10.py ${{ matrix.binary }}
+      - name: Test snapshots and federation
+        run: python -I tests/ops10.py ${{ matrix.binary }}
+      - name: Verify local model transport
+        run: python -I tools/models.py --self-test
       - name: Verify memory scaling, bounded metadata and result parity
         run: python -I tests/memory.py ${{ matrix.binary }}
       - name: Check positional segments with and without a mutable tail
@@ -67,10 +69,17 @@ jobs:
       - name: Compare fresh and reused compression contexts
         if: runner.os == 'Linux'
         run: cargo test --release --locked --lib store::tests::benchmark_storage_hot_path -- --ignored --nocapture
+      - name: Include vocabulary redistribution notices
+        shell: bash
+        run: |
+          mkdir -p target/release/licenses
+          cp licenses/* target/release/licenses/
       - name: Keep the tested executable
         uses: actions/upload-artifact@v5
         with:
           name: sift-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ matrix.binary }}
+          path: |
+            ${{ matrix.binary }}
+            target/release/licenses/
           if-no-files-found: error
           retention-days: 7

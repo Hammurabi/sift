@@ -4,6 +4,8 @@ Only --workload wet reads the network. Its compressed stream goes to each
 importer's stdin. Logs contain counts and identity digests, never page text.
 """
 import argparse
+from contextlib import closing
+import sqlite3
 import json
 import os
 from pathlib import Path
@@ -53,7 +55,8 @@ def wet_stream(binary, root, stores):
 
 
 def generated(binary, root, stores):
-    command = compare["input_command"]("generated", root)
+    # The shared fixture pins explicit tiers. Compare automatic retention for all policies.
+    command = (*compare["input_command"]("generated", root), "--tier", "auto")
     metrics = {}
     for name, store in stores.items():
         start = time.monotonic()
@@ -83,6 +86,15 @@ def trial(binary, root, workload):
             assert stats["density"]["discovery_documents"] > 0
         row.update(density=stats["density"], ingest=ingest[name], pack=pack,
                    host_output_bytes=ingest[name]["oublock_bytes"] + pack["oublock_bytes"])
+        with closing(sqlite3.connect((store/"sift.sqlite3").as_uri()+"?mode=ro", uri=True)) as db:
+            payload, ordinary, joint, derived, grouped = db.execute("""
+                SELECT sum(length(cast(title AS blob))+length(body)),
+                       total(substr(body,1,1)=x'eb'),total(substr(body,1,1)=x'ec'),
+                       total(substr(body,1,1)=x'e8' AND substr(body,4,1)=x'eb'),
+                       total(substr(body,1,1)=x'e9') FROM docs""").fetchone()
+            shared = db.execute("SELECT coalesce(sum(length(data)),0) FROM display_groups").fetchone()[0]
+            row["display"] = dict(field_bytes=payload+shared, tokens=ordinary,
+                                  joint=joint, derived_tokens=derived, grouped=grouped)
         rows[name] = row
         samples[name] = []
         rankings[name] = []

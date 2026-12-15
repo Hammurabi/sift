@@ -28,7 +28,7 @@ def runtimes():
         ranks={base64.b64decode(a):int(i) for a,i in (row.split() for row in data.splitlines())}
         pattern=QWEN_PAT if name=='qwen' else o200k_base()['pat_str']
         enc=tiktoken.Encoding(name=name,pat_str=pattern,mergeable_ranks=ranks,special_tokens={})
-        print("VOCAB",name,sha,len(ranks),flush=True)
+        print("VOCAB",name,sha,len(ranks),file=sys.stderr,flush=True)
         yield name,enc.encode_ordinary,enc.decode_bytes,len(ranks)
 
 def book(train,n):
@@ -125,7 +125,24 @@ def languages():
                     sizes.append(8+(sum(lengths[k] for k in seq)+7)//8)
             print('LANG',name,code,len(sizes),sum(sizes),sum(x<=192 for x in sizes),flush=True)
 
+def reference():
+    """Stream independent ordinary token IDs into the native verifier."""
+    for name,encode,_,_ in runtimes():
+        if name=='qwen':
+            break
+    else:
+        raise ValueError('missing Qwen4')
+    for rows in sentences().values():
+        for text in rows:
+            print(json.dumps([text,encode(text)],ensure_ascii=True))
+    for row in webrows(4096):
+        for text in row:
+            print(json.dumps([text,encode(text)],ensure_ascii=True))
+
 if __name__=='__main__':
+    if '--reference' in sys.argv:
+        reference()
+        sys.exit(0)
     if '--languages' in sys.argv:
         languages()
         sys.exit(0)
