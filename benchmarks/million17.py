@@ -103,11 +103,16 @@ def verify(get, query, expected):
 
 
 def ready(get, count):
-    stats = RUNTIME["wait_until"](
-        get, lambda s: s["atlas"]["pending_ranges"] == 0 and
-        s["atlas_reader"]["publication"] == s["atlas"]["publication"] > 0,
-        "reader to load all published ranges", seconds=180)
-    require(stats["documents"] == count, "reader document total differs from import")
+    deadline = time.monotonic() + 180
+    while True:
+        stats = get()
+        if (stats["atlas"]["pending_ranges"] == 0 and
+                stats["atlas_reader"]["publication"] == stats["atlas"]["publication"] > 0):
+            break
+        require(time.monotonic() < deadline, "reader did not load all published ranges")
+        time.sleep(0.005)
+    require(stats["documents"] == stats["atlas_reader"]["documents"] == count,
+            "reader document total differs from import")
     require(stats["budget_bytes"] == 3_000_000_000_000, "storage setting changed")
     return stats["atlas_reader"]
 
@@ -168,7 +173,7 @@ def measure(binary, pages, workers, root):
                 and result["updated" if edited else "indexed"] == len(indices), result)
         return dict(**data, import_s=elapsed, direct_pack=result["direct_pack"])
 
-    def publish(count, get=None):
+    def publish(count, compiled, get=None):
         samples = []
         start = time.monotonic()
         if get is None:
@@ -181,8 +186,10 @@ def measure(binary, pages, workers, root):
                 while proc.poll() is None:
                     require(time.monotonic() - start < 600, "publication stalled")
                     samples.append(verify(get, "steadycompass", [0]))
-                    if proc.poll() is None:
-                        time.sleep(0.025)
+                    try:
+                        proc.wait(timeout=0.025)
+                    except subprocess.TimeoutExpired:
+                        pass
                 elapsed = time.monotonic() - start
                 output = proc.communicate(timeout=10)[0]
                 require(proc.returncode == 0, f"publisher exited with {proc.returncode}")
@@ -193,6 +200,7 @@ def measure(binary, pages, workers, root):
                     proc.wait(timeout=10)
                 proc.stdout.close()
         require(publication["documents"] == count, publication)
+        require(publication["compiled_documents"] == compiled, publication)
         result = dict(refresh_s=elapsed, publication=publication)
         if get is not None:
             result["reader"] = ready(get, count)
@@ -204,14 +212,14 @@ def measure(binary, pages, workers, root):
         2: "fernquartz", 3: "willowmaple", 4: "willowmaple", pages-1: "fringestone"},
         seed=17, initial=True)
     emit("INGEST17", report["input"])
-    report["initial"] = publish(pages)
+    report["initial"] = publish(pages, pages)
     report["initial"].update(sizes(store, pages))
     report["ingest_and_publish_s"] = report["input"]["import_s"] + report["initial"]["refresh_s"]
     emit("INITIAL17", report["initial"])
     with closing(sqlite3.connect((store/"sift.sqlite3").as_uri()+"?mode=ro", uri=True)) as db:
         require(db.execute("SELECT COUNT(*) FROM docs").fetchone()[0] == pages,
                 "unexpected number of stored pages")
-    report["idle"] = publish(pages)
+    report["idle"] = publish(pages, 0)
     require(report["idle"]["publication"]["rebuilt_buckets"] == 0, "unnecessary rebuild")
 
     def serve(ram):
@@ -233,6 +241,12 @@ def measure(binary, pages, workers, root):
         if pages >= 1_000_000:
             require(low["disk"], "small RAM plan failed to exercise disk-backed search")
     report["top_tens"] = reference
+    if pages == 1_000_000:
+        started = time.monotonic()
+        with serve(8192) as get:
+            hot, ordered = probe_reader(get, 8192, started)
+            require(not hot["disk"] and ordered == reference,
+                    "resident reader did not reproduce disk top tens")
     total = pages
     started = time.monotonic()
     with serve(RAM) as get:
@@ -241,7 +255,7 @@ def measure(binary, pages, workers, root):
         for stage, (n, marker) in enumerate(ADDS):
             row = ingest(range(total, total+n), {total+n-1: marker}, 100+stage)
             total += n
-            row.update(publish(total, get))
+            row.update(publish(total, n, get))
             verify(get, marker, [total-1])
             report["updates"][f"append_{n}"] = row
             emit("APPEND17", row)
@@ -250,7 +264,7 @@ def measure(binary, pages, workers, root):
         # can then distinguish genuine Atlas deletion from mutable fallback.
         changed = [1] + random.Random(120).sample(range(5, pages-1), 999)
         row = ingest(changed, {1: "goldenacorn", changed[-1]: "copperlily"}, 211, edited=True)
-        row.update(publish(total, get))
+        row.update(publish(total, 1000, get))
         verify(get, "fernquartz", [2])
         verify(get, "goldenacorn", [1])
         verify(get, "copperlily", [changed[-1]])
@@ -260,7 +274,7 @@ def measure(binary, pages, workers, root):
         removal, duration = call([*plan, "remove", ORIGIN + "3"])
         require(removal["removed"], removal)
         total -= 1
-        row = dict(remove_s=duration, **publish(total, get))
+        row = dict(remove_s=duration, **publish(total, 0, get))
         verify(get, "willowmaple", [4])
         report["updates"]["remove"] = row
         emit("REMOVE17", row)
