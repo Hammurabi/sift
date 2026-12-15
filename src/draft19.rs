@@ -18,6 +18,21 @@ fn rolling(db:&Connection)->Result<bool> {
 pub(crate) fn enabled(db:&Connection)->Result<bool> {
     Ok(db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_files'")?.exists([])?)
 }
+// Exact stores need source positions for every token. Mark the format
+// before accepting data, so older writers refuse to publish lossy runs.
+pub(crate) fn exact(db:&Connection)->Result<bool> {
+    Ok(enabled(db)? && db.prepare_cached(
+        "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=5")?.exists([])?)
+}
+pub(crate) fn init_exact(db:&Connection)->Result<()> {
+    ensure!(enabled(db)? && dynamic(db)? && atlas_feed::published_bytes(db)?==0,
+        "exact phrase search requires a new dynamic snapshot store");
+    db.execute_batch("DROP TABLE atlas_feed_meta;
+        CREATE TABLE atlas_feed_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL CHECK(version=5));
+        INSERT INTO atlas_feed_meta VALUES(1,5);
+        CREATE TABLE draft_rolling(id INTEGER PRIMARY KEY CHECK(id=1));")?;
+    Ok(())
+}
 pub(crate) fn init(db:&Connection)->Result<()> {
     db.execute_batch("
         DROP TABLE atlas_feed_meta;
@@ -212,7 +227,7 @@ pub(crate) fn status(db:&Connection)->Result<Value> {
     Ok(json!({"publication":seq,"invalidations":invalid,"bytes":bytes,
         "pending_ranges":queue,"published_ranges":n,"dynamic_budget":elastic,"active_slot_bytes":active_cap,
         "draft_slot_bytes":draft_cap,"draft_reserved_bytes":reserved(db)?,"snapshot_swap":true,
-        "rolling":rolling(db)?}))
+        "rolling":rolling(db)?,"exact_phrases":exact(db)?}))
 }
 
 type Runs=Vec<(String,Vec<i64>)>;
@@ -274,13 +289,17 @@ pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
     let mut withdrawn=invalidations.query_map([],|row|row.get::<_,i64>(0))?;
     let mut next=withdrawn.next().transpose()?;
     let mut verifier=draft_keys::Verifier::new(db)?;
+    let positions=exact(db)?;
     let (mut total,mut count)=(0u64,0usize);
     each_file(db,|name,ids| {
         let (bytes,tag)=metadata(db,&name)?;
         validate_file(&root,&name,bytes,Some(&tag))?;
         total=total.checked_add(bytes).context("oversized snapshot")?;
         count+=1;
-        for row in atlas16::draft_identity(&root.join(name),&ids)? {
+        let path=root.join(name);
+        let identity=if positions {atlas16::exact::identity(&path,ids)?}
+                     else {atlas16::draft_identity(&path,&ids)?};
+        for row in identity {
             ensure!(next.is_none_or(|id|id>=row.0),"stray snapshot withdrawal");
             if next==Some(row.0) {next=withdrawn.next().transpose()?;}
             else {verifier.push(&row)?;}
@@ -293,7 +312,7 @@ pub(crate) fn check(db:&Connection,dir:&Path)->Result<Value> {
     let (active_cap,draft_cap,elastic)=slots(db)?;
     Ok(json!({"integrity":"ok","draft_identity":identity,"draft_documents":documents,
         "draft_files":count,"dynamic_budget":elastic,"active_slot_bytes":active_cap,"draft_slot_bytes":draft_cap,
-        "rolling":rolling(db)?}))
+        "rolling":rolling(db)?,"exact_phrases":exact(db)?}))
 }
 
 // Combine contiguous runs only. A sparse replacement has a new id at the
@@ -378,6 +397,7 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
     let mut s=Store::publisher(dir)?;
     let tx=s.db.unchecked_transaction()?;
     let rolling=rolling(&tx)?;
+    let positions=exact(&tx)?;
     let invalidated=tx.query_row("SELECT invalidated FROM atlas_clock WHERE id=1",[],|r|r.get(0))?;
     let (ids,data)=if bucket==-1 {
         let mut ids=Vec::<i64>::new();
@@ -409,7 +429,10 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         // before the row limit. Publish a smaller prefix in that case.
         let mut n=ids.len();
         loop {
-            match atlas16::encode_draft(&docs[..n],&digests[..n],&signals[..n]) {
+            let result=if positions {
+                atlas16::exact::encode(&docs[..n],&digests[..n],&signals[..n])
+            } else {atlas16::encode_draft(&docs[..n],&digests[..n],&signals[..n])};
+            match result {
                 Ok(data) if data.len() as u64<=allowance || n==1 => {
                     ids.truncate(n);
                     break (ids,data);
@@ -430,7 +453,8 @@ pub(super) fn build(dir:&Path,bucket:i64,stage:&Path,allowance:u64)->Result<Valu
         }
         ensure!(!parts.is_empty(),"no draft files to compact");
         tx.commit()?;
-        atlas16::merge_drafts(&parts,&dead)?
+        if positions {atlas16::exact::merge(&parts,&dead)?}
+        else {atlas16::merge_drafts(&parts,&dead)?}
     };
     let compiled=if bucket==-1 {ids.len()} else {0};
     let mut manifest=Manifest{invalidated,..Default::default()};

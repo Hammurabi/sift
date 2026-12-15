@@ -313,6 +313,7 @@ impl Store {
         crate::live::location::recheck(dir)?;
         let feed_requested = crate::atlas_feed::requested(dir);
         let projecting = crate::atlas_feed::projecting(dir);
+        let exact = crate::atlas_feed::exact_requested(dir);
         ensure!(!dir.join("tensor.sft").exists() && !dir.join("atlas.sft").exists(),
                 "use a separate directory for mutable stores");
         ensure!(!dir.as_os_str().is_empty(), "directory cannot be empty");
@@ -392,7 +393,13 @@ impl Store {
         tx.execute_batch(include_str!("packed.sql"))?;
         crate::routing::init(&tx)?;
         tx.execute_batch(include_str!("epoch.sql"))?;
+        let existing=crate::atlas_feed::enabled(&tx)?;
         crate::atlas_feed::initialize(&tx, feed_requested, projecting)?;
+        if exact {
+            if !existing {crate::draft19::init_exact(&tx)?;}
+            ensure!(crate::draft19::exact(&tx)?,
+                "--exact-phrases requires a new snapshot store and a source reimport");
+        }
         crate::columns::init(&tx)?;
         let saved: Option<u64> = tx
             .query_row("SELECT bytes FROM limits WHERE id=1", [], |r| r.get::<_, i64>(0))
@@ -504,7 +511,7 @@ impl Store {
             return Self::open(dir,None);
         }
         ensure!(crate::draft19::enabled(&db)? && db.prepare(
-            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=4")?.exists([])?,
+            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version IN (4,5)")?.exists([])?,
             "incomplete or unsupported snapshot store");
         let budget=u64::try_from(db.query_row("SELECT bytes FROM limits WHERE id=1",
             [],|r|r.get::<_,i64>(0))?)?;

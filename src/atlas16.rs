@@ -23,6 +23,9 @@ pub(crate) use rank::{draft_identity,search_draft};
 #[path = "doc20.rs"]
 mod doc20;
 
+#[path = "exact22.rs"]
+pub(crate) mod exact;
+
 #[path = "draft_codec.rs"]
 mod draft_codec;
 pub(crate) use draft_codec::{encode_draft,encode_shards,merge_drafts,retained};
@@ -66,7 +69,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug,PartialEq,Default)]
+#[derive(Clone,Debug,PartialEq,Default)]
 struct Doc {
     url:String, title:String, lang:String, tier:String,
     digest:[u8;32], timestamp:i64, len:u32,

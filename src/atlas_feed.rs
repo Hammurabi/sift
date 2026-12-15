@@ -11,6 +11,17 @@ use std::sync::OnceLock;
 static REQUEST: OnceLock<PathBuf> = OnceLock::new();
 static PROJECT: OnceLock<PathBuf> = OnceLock::new();
 
+static EXACT: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn request_exact(dir:&Path)->Result<()> {
+    request_projection(dir)?;
+    ensure!(EXACT.get_or_init(||dir.to_owned()).as_path()==dir,"another exact store was requested");
+    Ok(())
+}
+pub(crate) fn exact_requested(dir:&Path)->bool {
+    EXACT.get().is_some_and(|p|p.as_path()==dir)
+}
+
 pub fn request_projection(dir: &Path) -> Result<()> {
     request(dir)?;
     ensure!(PROJECT.get_or_init(|| dir.to_owned()).as_path()==dir,
@@ -241,7 +252,7 @@ pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> 
               "--snapshot-swap requires a separate new Balanced directory");
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
-        )?.exists([if crate::draft19::enabled(db)? {4} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
+        )?.exists([if crate::draft19::exact(db)? {5} else if crate::draft19::enabled(db)? {4} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
         ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?
                 && !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?
@@ -466,4 +477,15 @@ mod tests {
         s.check()?;
         Ok(())
     }
+}
+
+/// Reject an explicit exact request against a pre-existing lossy store, even
+/// when no writer is opened (e.g. search or emergency read-only service).
+pub fn require_exact_if_present(dir: &Path) -> Result<()> {
+    if dir.join(crate::store::DB).try_exists()? {
+        let reader = crate::store::Store::reader(dir)?;
+        ensure!(crate::draft19::exact(&reader.db)?,
+                "--exact-phrases requires a fresh exact store and reimport from source");
+    }
+    Ok(())
 }

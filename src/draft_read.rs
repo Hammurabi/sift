@@ -2,13 +2,33 @@
 //! swaps its Arc, so queries keep their previous score columns during a build.
 //! A writer can invalidate a page before the next snapshot. Re-read only the
 //! tombstones on that path and recompute the global document and token counts.
-use crate::{atlas16::{self,Segment}, draft19, live, query::Search, store::Store};
+use crate::{atlas16::{self,Segment,exact::Disk}, draft19, live, query::Search, store::Store};
 use anyhow::{ensure,Result};
 use rusqlite::Connection;
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Component,Path};
 use std::sync::{Arc,RwLock};
+
+// A store has exactly one durable format. Both formats share the same
+// manifest pinning and withdrawal epoch, including overlapping generations.
+#[derive(Clone)]
+enum Range {
+    Memory(Arc<Segment>),
+    Disk(Arc<Disk>),
+}
+
+impl Range {
+    fn draft_ids(&self)->&[i64] {
+        match self {Self::Memory(s)=>s.draft_ids(),Self::Disk(d)=>d.draft_ids()}
+    }
+    fn memory_bytes(&self)->usize {
+        match self {Self::Memory(s)=>s.memory_bytes(),Self::Disk(d)=>d.memory_bytes()}
+    }
+    fn mask_draft(&self,dead:&BTreeSet<i64>)->(Vec<u8>,u64,u64) {
+        match self {Self::Memory(s)=>s.mask_draft(dead),Self::Disk(d)=>d.mask_draft(dead)}
+    }
+}
 
 #[derive(Clone,Default)]
 struct Visibility {
@@ -19,7 +39,7 @@ struct Visibility {
 }
 
 impl Visibility {
-    fn read(db:&Connection,segments:&[Arc<Segment>],invalidated:i64,generation:i64)->Result<Self> {
+    fn read(db:&Connection,segments:&[Range],invalidated:i64,generation:i64)->Result<Self> {
         let mut retired=db.prepare_cached("SELECT id FROM draft_dead ORDER BY id")?
             .query_map([],|r|r.get::<_,i64>(0))?
             .collect::<rusqlite::Result<BTreeSet<_>>>()?;
@@ -48,7 +68,10 @@ impl Visibility {
 pub(crate) struct View {
     generation:i64,
     names:Vec<String>,
-    segments:Vec<Arc<Segment>>,
+    segments:Vec<Range>,
+    exact:bool,
+    memory:Vec<Arc<Segment>>,
+    disk:Vec<Arc<Disk>>,
     grants:Vec<Arc<crate::volume::Grant>>,
     visible:Arc<RwLock<Arc<Visibility>>>,
     bytes:usize,
@@ -61,7 +84,9 @@ impl View {
         let (generation,invalidated):(i64,i64)=db.query_row(
             "SELECT published,invalidated FROM atlas_clock WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let base=s.dir.join(live::ROOT);
-        let mut next=Self{generation,..Self::default()};
+        let exact=draft19::exact(db)?;
+        let mut next=Self{generation,exact,..Self::default()};
+        ensure!(previous.segments.is_empty() || exact==previous.exact,"snapshot format changed");
         let mut prior=previous.names.iter().map(String::as_str)
             .zip(previous.segments.iter().zip(previous.grants.iter())).collect::<BTreeMap<_,_>>();
         let mut files=draft19::files(db)?;
@@ -88,15 +113,22 @@ impl View {
                 let file=base.join(path);
                 ensure!(file.symlink_metadata()?.is_file(),"invalid published Atlas file");
                 let mut grant=crate::volume::Grant::default();
-                if crate::volume::reader_limit()!=0 {
+                if !exact && crate::volume::reader_limit()!=0 {
                     grant.resize(file.metadata()?.len().saturating_mul(2))?;
                 }
-                let seg=Arc::new(Segment::open_draft(&file,ids)?);
+                let seg=if exact {
+                    let tag:String=db.query_row("SELECT tag FROM draft_files WHERE file=?",[&name],|r|r.get(0))?;
+                    Range::Disk(Arc::new(Disk::open(&file,ids,Some(&tag))?))
+                } else {Range::Memory(Arc::new(Segment::open_draft(&file,ids)?))};
                 grant.resize((seg.memory_bytes()+name.capacity()+128) as u64)?;
                 (seg,Arc::new(grant))
             };
             next.grants.push(grant);
             next.bytes+=segment.memory_bytes()+name.capacity()+128;
+            match &segment {
+                Range::Memory(s)=>next.memory.push(s.clone()),
+                Range::Disk(d)=>next.disk.push(d.clone()),
+            }
             next.segments.push(segment);
             next.names.push(name);
         }
@@ -112,8 +144,11 @@ impl View {
             Ok(db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?
                 .query_row([],|r|r.get(0))?)
         };
-        let score=|visible:&Visibility| atlas16::search_draft(&self.segments,&visible.masks,
-            visible.documents,visible.tokens,q);
+        let score=|visible:&Visibility| if self.exact {
+            atlas16::exact::search(&self.disk,&visible.masks,visible.documents,visible.tokens,q)
+        } else {
+            atlas16::search_draft(&self.memory,&visible.masks,visible.documents,visible.tokens,q)
+        };
         // Keep the steady-state query free of SQLite body reads. A withdrawal
         // concurrent with ranking forces a fresh, transaction-pinned rerank.
         let cached=self.visible.read().unwrap().clone();
@@ -140,7 +175,8 @@ impl View {
         let visible=self.visible.read().unwrap();
         let bytes=self.bytes+visible.masks.iter().map(Vec::capacity).sum::<usize>();
         json!({"publication":self.generation,"documents":visible.documents,
-            "tokens":visible.tokens,"segments":self.segments.len(),"disk":false,
+            "tokens":visible.tokens,"segments":self.segments.len(),"disk":self.exact,"exact_phrases":self.exact,
+            "grammar_segments":self.disk.iter().filter(|d|d.uses_grammar()).count(),
             "routing_groups":self.segments.len(),"resident_bytes_estimate":bytes,
             "limit_bytes":limit,"over_limit":bytes>limit})
     }
