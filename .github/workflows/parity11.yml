@@ -1,0 +1,36 @@
+name: Differential posting verification
+on:
+  push:
+    paths: ['.github/workflows/parity11.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [upgrade]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TRIAL: ${{ matrix.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Restore 0.10 and 0.11 binaries
+        run: |
+          set -euo pipefail
+          gh run download 49465921546 -n baseline10 -D "$RUNNER_TEMP"
+          gh run download 49467264431 -n candidate11 -D "$RUNNER_TEMP"
+          mkdir -p target/old
+          tar xzf "$RUNNER_TEMP/baseline.tar.gz" -C target/old
+          tar xzf "$RUNNER_TEMP/candidate.tar.gz"
+          sha256sum target/{old/target/,}release/sift
+          lscpu | head -22
+      - run: |
+          mkdir -p target/suite/sift10
+          cp target/old/target/release/examples/benchmark_reader target/suite/sift10/benchmark_reader
+          python3 -I benchmarks/suite/parity11.py
