@@ -167,6 +167,21 @@ def test(root, exe):
     with closing(sqlite3.connect(root / "lean" / "sift.sqlite3")) as db:
         assert not db.execute("SELECT 1 FROM packed_champions WHERE substr(term,1,1) IN ('!', '^')").fetchone()
 
+    deep = call("deep", *args, "--vacuum", "--deep-evidence", flags=SPARSE)["compiler"]
+    assert deep["deep_evidence"] and deep["live_bytes"] > 0
+    assert urls(search("diamond", store="deep", flags=PROOFS, strict=True)) == urls(full)
+    pooled = call("pooled", *COMPILE, path, "--tier", "auto", "--terms", "1",
+                  "--tail-terms", "1024", "--evidence-bytes", "0", flags=SPARSE)["compiler"]
+    assert pooled["terms"] == 1 and pooled["tail_terms"] > 96
+    assert pooled["tail_postings"] > pooled["tail_terms"] and pooled["tail_bytes"] > 0
+    assert pooled["payload_bytes"] <= pooled["budget_bytes"]
+    for q in ["diamond", "غيث", "violet AND indigo", "غيث OR ندى", "violet -indigo", "v99"]:
+        assert urls(search(q, store="pooled")) == urls(search(q, store="control", flags={})), q
+    assert not urls(search("diamand", store="pooled"))
+    with closing(sqlite3.connect(root / "pooled" / "sift.sqlite3")) as db, db:
+        assert db.execute("UPDATE packed_champions SET payload=x'00' WHERE term GLOB '~*'").rowcount >= 2
+    call("pooled", "search", "--lexical", "--", "diamond", flags=ACTIVE, fail=True)
+
     # A disposable, valid gzip WET fixture ensures this is the compiler's
     # rejection of deletion, independent of JSONL's own discard restriction.
     wet = root / "input.wet.gz"

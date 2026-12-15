@@ -1,4 +1,4 @@
-"""One pinned Common Crawl WET object, three streaming builds and two controls.
+"""One pinned Common Crawl WET object, five streaming builds and two controls.
 
 Linux, Python 3.11+, GNU time. Concurrent import wall times include network
 and pipe stalls. They cannot establish independent ingestion throughput.
@@ -30,6 +30,13 @@ PLANS = {
     "lean": ((*IMPACT, "--terms", "8192", "--field-terms", "64",
               "--supplement-bytes", "7700000", "--phrase-bytes", "720000",
               "--evidence-bytes", "900000"), {"SIFT_IMPACT_POSTINGS_BYTES": "32"}),
+    "micro": ((*IMPACT, "--terms", "4096", "--global-vocab", "--field-terms", "64",
+                "--phrase-bytes", "700000", "--evidence-bytes", "0", "--vacuum"),
+               {"SIFT_IMPACT_POSTINGS_BYTES": "32"}),
+    "deep": ((*IMPACT, "--terms", "8192", "--tail-terms", "57343", "--field-terms", "2048",
+               "--supplement-bytes", "32000000", "--phrase-bytes", "3200000",
+               "--evidence-bytes", "8000000", "--deep-evidence", "--vacuum"),
+              {"SIFT_IMPACT_POSTINGS_BYTES": "32"}),
     "wide": ((*IMPACT, "--terms", "16384", "--supplement-bytes", "23000000",
               "--phrase-bytes", "1600000", "--evidence-bytes", "5500000"), {}),
 }

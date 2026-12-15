@@ -34,22 +34,26 @@ impl Evidence {
     }
 }
 
-// Negatives are enforced against indexed terms by retrieval.
-// Their absence cannot be inferred from a short quotation.
-fn positive(expr: &Expr) -> u64 {
+// A hit establishes the mandatory exclusions on its path through AND.
+// Under OR it may have qualified through a different branch. The display
+// reader has no branch-level match credits, so a NOT in such a branch
+// cannot be certified by the presence of its positive words in an excerpt.
+fn positive(expr: &Expr, mandatory: bool) -> u64 {
     match expr {
         Expr::Atom(i) => 1u64 << i,
-        Expr::And(parts) | Expr::Or(parts) => parts.iter().fold(0, |bits, e| bits | positive(e)),
-        Expr::Not(include, _) => positive(include),
+        Expr::And(parts) => parts.iter().fold(0, |bits, e| bits | positive(e, mandatory)),
+        Expr::Or(parts) => parts.iter().fold(0, |bits, e| bits | positive(e, false)),
+        Expr::Not(include, _) if mandatory => positive(include, true),
+        Expr::Not(_, _) => 0,
     }
 }
 
-fn proves(expr: &Expr, bits: u64) -> bool {
+fn proves(expr: &Expr, bits: u64, mandatory: bool) -> bool {
     match expr {
         Expr::Atom(i) => bits & (1u64 << i) != 0,
-        Expr::And(parts) => parts.iter().all(|part| proves(part, bits)),
-        Expr::Or(parts) => parts.iter().any(|part| proves(part, bits)),
-        Expr::Not(include, _) => proves(include, bits),
+        Expr::And(parts) => parts.iter().all(|part| proves(part, bits, mandatory)),
+        Expr::Or(parts) => parts.iter().any(|part| proves(part, bits, false)),
+        Expr::Not(include, _) => mandatory && proves(include, bits, true),
     }
 }
 
@@ -102,8 +106,8 @@ fn centered(text: &str, start: usize, len: usize) -> Range<usize> {
 
 pub(super) fn inspect(plan: &Plan, main: Range<usize>, title: &str, url: &str,
                       text: &str, tier: &str, body_digest: String, strict: bool) -> Option<Evidence> {
-    let included = plan.expression.as_ref().map_or(0, positive);
-    let covered = |bits| plan.expression.as_ref().is_some_and(|expr| proves(expr,bits));
+    let included = plan.expression.as_ref().map_or(0, |expr| positive(expr, true));
+    let covered = |bits| plan.expression.as_ref().is_some_and(|expr| proves(expr, bits, true));
     // The 1,536-byte passage cutoff can retreat three bytes to keep
     // UTF-8 valid. Never mistake a clipped final token for a whole word.
     let verified = if tier == "passage" && text.len() >= 1533 {
@@ -162,4 +166,43 @@ pub(super) fn inspect(plan: &Plan, main: Range<usize>, title: &str, url: &str,
             text: text[r].to_owned(),
         }).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::Search;
+
+    #[test]
+    fn optional_exclusions_cannot_certify_a_different_branch() -> anyhow::Result<()> {
+        fn check(q: &str, body: &str, title: &str, strict: bool) -> anyhow::Result<Option<Evidence>> {
+            let plan = Plan::parse(&Search { q: q.into(), lexical: true, ..Search::default() })?;
+            Ok(inspect(&plan, 0..body.len(), title, "", body, "full", "digest".into(), strict))
+        }
+
+        // Only the title matches the second branch. A quotation can omit
+        // beta even when the indexed document contains it elsewhere.
+        for body in ["alpha beta", "alpha"] {
+            let q = "(alpha -beta) OR gamma";
+            let proof = check(q, body, "gamma", false)?.unwrap();
+            assert_eq!(proof.match_field, "title");
+            assert!(!proof.excerpt_contains_match && !proof.spans_cover_query);
+            assert!(check(q, body, "gamma", true)?.is_none());
+            assert!(check("((alpha -beta) AND delta) OR gamma",
+                          &format!("{body} delta"), "gamma", true)?.is_none());
+        }
+
+        // A direct alternative still qualifies. So do mandatory exclusions
+        // enforced by retrieval, including one applied to an entire union.
+        for (q, body) in [
+            ("(alpha -beta) OR gamma", "alpha beta gamma"),
+            ("alpha -beta", "alpha"),
+            ("(alpha OR gamma) -beta", "gamma"),
+            ("(alpha -beta) AND delta", "alpha delta"),
+        ] {
+            let proof = check(q, body, "", true)?.unwrap();
+            assert!(proof.spans_cover_query && proof.excerpt_contains_match, "{q}");
+        }
+        Ok(())
+    }
 }

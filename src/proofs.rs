@@ -199,7 +199,8 @@ pub(crate) fn build(teacher: &Connection, target: &Connection, terms: &[(String,
 // The streaming compiler passes the same rank-based priorities from the
 // selected posting columns. No secondary positional database is involved.
 pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
-                 wants:BTreeMap<u32,BTreeMap<&str,u64>>,gen:i64,universe:usize,budget:usize)
+                 wants:BTreeMap<u32,BTreeMap<&str,u64>>,phrases:&[String],
+                 phrase_docs:&BTreeMap<u32,Vec<usize>>,gen:i64,universe:usize,budget:usize)
                  ->Result<Value> {
     let mut spans=Vec::new();
     if budget>0 {
@@ -215,7 +216,44 @@ pub(crate) fn from_tape(target:&Connection,tape:&crate::compile15::Tape,
             let local=display(&mut reader,target,row)?;
             let current=retained(tier,&local);
             if raw.is_empty() || current==raw {continue;}
-            spans.extend(windows(id,&raw,current,needs,budget/universe));
+            let mut candidates=windows(id,&raw,current,needs,budget/universe);
+            if let Some(keys)=phrase_docs.get(&id) {
+                // A phrase is worth storing as a single interval even if the
+                // individual words were already retained in distant places.
+                for &index in keys {
+                    let needle=phrases[index].as_str();
+                    if needle.len()>208 || current.contains(needle) {continue;}
+                    let at=raw.match_indices(needle).find_map(|(i,_)| {
+                        (!raw[..i].chars().next_back().is_some_and(word) &&
+                         !raw[i+needle.len()..].chars().next().is_some_and(word)).then_some(i)
+                    });
+                    let Some(at)=at else {continue};
+                    let end=at+needle.len();
+                    let left=raw[..at].char_indices().rev().take_while(|(i,_)|at-*i<=48)
+                        .filter(|(_,c)|c.is_whitespace()).map(|(i,c)|i+c.len_utf8()).last().unwrap_or(at);
+                    let right=raw[end..].char_indices().take_while(|(i,_)|*i<=60)
+                        .filter(|(_,c)|c.is_whitespace()).map(|(i,_)|end+i).last().unwrap_or(end);
+                    if let Some(s)=candidates.iter_mut().find(|s|s.start as usize<=at &&
+                            end<=s.start as usize+s.text.len()) {
+                        s.gain+=6144;
+                    } else {
+                        candidates.push(Span{id,start:left as u32,text:raw[left..right].into(),
+                            gain:6144,count:1});
+                    }
+                }
+                candidates.sort_unstable_by(by_value);
+                let mut kept=Vec::<Span>::new();
+                let mut bytes=0;
+                for s in candidates {
+                    if bytes+s.text.len()>MAX_SPAN || kept.iter().any(|k|
+                        (s.start as usize)<k.start as usize+k.text.len() &&
+                        (k.start as usize)<s.start as usize+s.text.len()) {continue;}
+                    bytes+=s.text.len();
+                    kept.push(s);
+                    if kept.len()==PER_PAGE {break;}
+                }
+                spans.extend(kept);
+            } else {spans.extend(candidates);}
         }
         spans.sort_unstable_by(by_value);
     }

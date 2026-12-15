@@ -25,6 +25,9 @@ pub struct Options {
     /// Number of exact candidate terms before byte allocation.
     #[arg(long,default_value_t=8192)]
     terms:usize,
+    /// Number of additional exact, infrequent words to pool in sorted blocks.
+    #[arg(long,default_value_t=0)]
+    tail_terms:usize,
     /// Cap the combined payload. Zero derives a budget from live document count.
     #[arg(long,default_value_t=0)]
     supplement_bytes:usize,
@@ -34,6 +37,12 @@ pub struct Options {
     /// Maximum compressed reference passage bytes, after lexical allocation.
     #[arg(long,default_value_t=3145728)]
     evidence_bytes:usize,
+    /// Collect more unigram candidates and score original phrase windows.
+    #[arg(long)]
+    deep_evidence:bool,
+    /// Rebuild the completed SQLite file to remove page fragmentation.
+    #[arg(long)]
+    vacuum:bool,
     /// Number of popular title and URL operands to keep in each field.
     #[arg(long,default_value_t=256)]
     field_terms:usize,
@@ -184,7 +193,68 @@ impl Writer<'_> {
     }
 }
 
+// Pool infrequent operands in sorted blocks. A seek on the block minimum
+// identifies the only possible block. The literal UTF-8 bytes must match.
+// No fingerprints, document sampling or approximate membership are involved.
+const TAIL_RAW: usize = 1 << 20;
+fn tail_block(words:&[(String,u64)],columns:&[Vec<Row>],model:&Corpus)->Result<Vec<u8>> {
+    let mut raw=Vec::new();
+    for ((word,df),rows) in words.iter().zip(columns) {
+        ensure!(rows.len() as u64==*df && *df<=512 && word.len()<=128,
+                "invalid rare operand");
+        let bytes=encoded(rows,model)?;
+        raw.push(word.len() as u8);
+        raw.extend_from_slice(word.as_bytes());
+        raw.extend_from_slice(&u16::try_from(bytes.len())?.to_le_bytes());
+        raw.extend_from_slice(&bytes);
+    }
+    ensure!(raw.len()<=TAIL_RAW,"oversized rare term block");
+    Ok(zstd::bulk::compress(&raw,6)?)
+}
+
+fn tail_read(db:&Connection,max:u32,gen:i64,word:&str)->Result<Option<Vec<u8>>> {
+    if word.is_empty() || word.len()>128 || !word.chars().all(char::is_alphanumeric) {
+        return Ok(None);
+    }
+    let start:Option<String>=db.prepare_cached(
+        "SELECT term FROM packed_champions WHERE term>='~' AND term<=?
+         AND generation=? AND universe=? ORDER BY term DESC LIMIT 1")?
+        .query_row(params![format!("~{word}"),gen,max],|r|r.get(0)).optional()?;
+    let Some(key)=start else {return Ok(None)};
+    let bytes=stored_column(db,max,gen,&key)?.context("missing rare term block")?;
+    let data=zstd::bulk::decompress(&bytes,TAIL_RAW)?;
+    let mut input=data.as_slice();
+    while let Some((&n,rest))=input.split_first() {
+        let n=n as usize;
+        ensure!((1..=128).contains(&n) && rest.len()>=n+2,"truncated rare key");
+        let m=u16::from_le_bytes(rest[n..n+2].try_into()?) as usize;
+        ensure!(m>=9 && rest.len()>=n+2+m,"truncated rare operand");
+        match rest[..n].cmp(word.as_bytes()) {
+            std::cmp::Ordering::Equal=>return Ok(Some(rest[n+2..n+2+m].to_vec())),
+            std::cmp::Ordering::Greater=>return Ok(None),
+            std::cmp::Ordering::Less=>input=&rest[n+2+m..],
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn column(db:&Connection,max:u32,gen:i64,key:&str)->Result<Option<Vec<u8>>> {
+    if let Some(data)=stored_column(db,max,gen,key)? {return Ok(Some(data));}
+    tail_read(db,max,gen,key)
+}
+
+// Expansion may use rare terms as exact matches without enumerating every
+// rare alternative for each spelling request.
+pub(crate) fn rare_exact(db:&Connection,word:&str)->Result<bool> {
+    let epoch=db.prepare_cached(
+        "SELECT universe,generation FROM packed_champions JOIN sift_mutation m
+            ON m.id=1 AND m.visible=generation WHERE term=''")?
+        .query_row([],|r| Ok((r.get::<_,u32>(0)?,r.get::<_,i64>(1)?))).optional()?;
+    if let Some((max,gen))=epoch {return Ok(tail_read(db,max,gen,word)?.is_some());}
+    Ok(false)
+}
+
+fn stored_column(db:&Connection,max:u32,gen:i64,key:&str)->Result<Option<Vec<u8>>> {
     let mut stmt=db.prepare_cached(
         "SELECT payload FROM packed_champions WHERE term=? AND generation=? AND universe=?")?;
     let Some(value)=stmt.query_row(params![key,gen,max],|r|r.get::<_,Vec<u8>>(0)).optional()?
@@ -298,7 +368,6 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         let count=stats[code as usize].1;
         (count>0).then(|| (w.clone(),u64::from(count)))
     }).collect::<Vec<_>>();
-    drop(stats);
     if opts.global_vocab {
         words.sort_unstable_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         words.truncate(opts.terms);
@@ -308,6 +377,27 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     ensure!(!words.is_empty(),"no indexable tokens");
     let mut map=vec![0u16;tape.ids.len()+1];
     for (i,(w,_)) in words.iter().enumerate() {map[tape.ids[w] as usize]=i as u16+1;}
+    let mut tail=Vec::new();
+    if opts.tail_terms>0 {
+        // The extra vocabulary uses independent exact IDs. Give higher DF
+        // terms priority and break ties with the actual UTF-8 bytes.
+        let mut candidates=tape.ids.iter().filter_map(|(word,&code)| {
+            let df=stats[code as usize].1;
+            (map[code as usize]==0 && (1..=512).contains(&df) &&
+             word.chars().any(char::is_alphabetic)).then_some((std::cmp::Reverse(df),word,code))
+        }).collect::<Vec<_>>();
+        if candidates.len()>opts.tail_terms {
+            candidates.select_nth_unstable(opts.tail_terms);
+            candidates.truncate(opts.tail_terms);
+        }
+        candidates.sort_unstable_by(|a,b|a.1.cmp(b.1));
+        for (std::cmp::Reverse(df),word,code) in candidates {
+            map[code as usize]=u16::try_from(words.len()+tail.len()+1)?;
+            tail.push((word.to_owned(),u64::from(df)));
+        }
+    }
+    drop(stats);
+    let mut rare=vec![Vec::<Row>::new();tail.len()];
     let vocabulary=tape.ids.len();
     drop(std::mem::take(&mut tape.ids));
 
@@ -318,9 +408,12 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     tape.visit(db,|id,_,tokens| {
         coordinates(tokens,&map,|code,f| {
             let i=code as usize-1;
+            if i>=words.len() {append(&mut rare[i-words.len()],id-1,weights[f]);return;}
             append(&mut columns[i],id-1,weights[f]);
             if f>0 && opts.field_terms>0 {append(&mut fields[i][f-1],id-1,weights[f]);}
-        },|gram,_| if opts.phrase_bytes>0 {census.record(gram,id)});
+        },|gram,_| if opts.phrase_bytes>0 && gram.iter().all(|&x|x as usize<=words.len()) {
+            census.record(gram,id)
+        });
         Ok(())
     })?;
     let mut pairs=census.winners();
@@ -363,6 +456,8 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     if potential>sink.remaining.saturating_sub(reserve) {
         costed.sort_unstable_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     }
+    let mut phrase_names=Vec::new();
+    let mut phrase_docs=BTreeMap::<u32,Vec<usize>>::new();
     let mut wants=BTreeMap::<u32,BTreeMap<&str,u64>>::new();
     let (mut included,mut postings)=(0usize,0usize);
     for (_,i,data) in costed {
@@ -377,7 +472,8 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
                 (d+1,packed::saturation(w,norm))
             }).collect::<Vec<_>>();
             let cmp=|a:&(u32,f64),b:&(u32,f64)|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
-            if candidates.len()>28 {candidates.select_nth_unstable_by(28,cmp);candidates.truncate(28);}
+            let depth=if opts.deep_evidence {80} else {28};
+            if candidates.len()>depth {candidates.select_nth_unstable_by(depth,cmp);candidates.truncate(depth);}
             candidates.sort_unstable_by(cmp);
             for (rank,(id,_)) in candidates.into_iter().enumerate() {
                 let value=1024*(1+u64::from(df.ilog2()))/(rank as u64+3);
@@ -397,7 +493,25 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
         let parts=g.iter().filter(|&&id|id!=0).map(|&id|words[id as usize-1].0.clone()).collect::<Vec<_>>();
         let name=key(&parts,None).context("invalid phrase")?;
         let data=encoded(&rows,&model)?;
-        if sink.add(&name,&data,remaining)? {phrases+=1;}
+        if sink.add(&name,&data,remaining)? {
+            phrases+=1;
+            if opts.deep_evidence && opts.evidence_bytes>0 && phrase_names.len()<4096 {
+                let idx=phrase_names.len();
+                phrase_names.push(parts.join(" "));
+                // Phrases have fewer literal body matches than postings.
+                // Keep a deeper list and verify the actual spelling later.
+                let mut ranked=rows.iter().map(|&(d,w)| {
+                    let norm=1.2*(0.25+0.75*model.lens[d as usize+1] as f64/model.avg);
+                    (d+1,packed::saturation(w,norm))
+                }).collect::<Vec<_>>();
+                let cmp=|a:&(u32,f64),b:&(u32,f64)|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+                if ranked.len()>512 {ranked.select_nth_unstable_by(512,cmp);ranked.truncate(512);}
+                for (id,_) in ranked {
+                    wants.entry(id).or_default();
+                    phrase_docs.entry(id).or_default().push(idx);
+                }
+            }
+        }
     }
     let phrase_bytes=before-sink.remaining;
     let before=sink.remaining;
@@ -413,8 +527,23 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     }
     drop(fields);
     let field_bytes=before-sink.remaining;
+    let before=sink.remaining;
+    let (mut tail_terms,mut tail_postings)=(0,0);
+    // Keep an evidence reservation. Each pooled block is independently
+    // decodable and charged with its complete directory and checksum cost.
+    let reserve=opts.evidence_bytes.min(budget/10);
+    for (keys,lists) in tail.chunks(96).zip(rare.chunks(96)) {
+        let data=tail_block(keys,lists,&model)?;
+        let key=format!("~{}",keys[0].0);
+        if sink.add(&key,&data,sink.remaining.saturating_sub(reserve))? {
+            tail_terms+=keys.len();
+            tail_postings+=lists.iter().map(Vec::len).sum::<usize>();
+        }
+    }
+    drop(rare);
+    let tail_bytes=before-sink.remaining;
     sink.flush()?;
-    let evidence=proofs::from_tape(db,tape,wants,gen,max as usize,
+    let evidence=proofs::from_tape(db,tape,wants,&phrase_names,&phrase_docs,gen,max as usize,
         sink.remaining.min(opts.evidence_bytes))?;
     let quote_bytes=evidence["payload_bytes"].as_u64().unwrap_or(0) as usize;
     let payload=budget-sink.remaining+quote_bytes;
@@ -422,10 +551,11 @@ fn publish(db:&Connection,tape:&mut Tape,opts:&Options)->Result<Value> {
     let tape_bytes:i64=tape.db.query_row("SELECT page_size*page_count FROM pragma_page_size(),pragma_page_count()",[],|r|r.get(0))?;
     Ok(json!({"documents":model.total,"universe":max,"tokens":tape.tokens,
         "vocabulary":vocabulary,"selected":words.len(),"terms":included,
+        "tail_bytes":tail_bytes,"tail_terms":tail_terms,"tail_postings":tail_postings,
         "postings":postings,"term_bytes":term_bytes,"phrases":phrases,"phrase_bytes":phrase_bytes,
         "fields":field_count,"field_bytes":field_bytes,"evidence":evidence,"metadata_bytes":root.len(),
         "payload_bytes":payload,"budget_bytes":budget,"temporary_tape_bytes":tape_bytes,
-        "script_quotas":!opts.global_vocab,"reference_store":false}))
+        "deep_evidence":opts.deep_evidence,"script_quotas":!opts.global_vocab,"reference_store":false}))
 }
 
 // Write into an owned, previously absent sibling. Only publish after the
@@ -438,6 +568,7 @@ impl Drop for Stage {
 pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
     ensure!((1..=16384).contains(&options.terms) && options.field_terms<=16384,
             "choose 1..16384 words and at most 16384 operands per field");
+    ensure!(options.tail_terms<=65535-options.terms,"head plus tail exceeds 65535 terms");
     ensure!(options.supplement_bytes<=128<<20 && options.phrase_bytes<=64<<20 &&
             options.evidence_bytes<=64<<20,"supplement must fit 128 MiB, each sub-budget 64 MiB");
     ensure!(!options.source.discard_wet,"compile always preserves the input");
@@ -458,10 +589,13 @@ pub fn run(dir:&Path,budget:Option<u64>,options:&Options)->Result<Value> {
     store.pack()?;
     let tx=store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut compiled=publish(&tx,&mut tape,options)?;
-    let live=store::used(&tx)?;
-    ensure!(live<=store.budget*9/10,"compiled output exceeds the storage reserve");
+    let before=store::used(&tx)?;
     tx.commit()?;
     drop(tape);
+    if options.vacuum {store.db.execute_batch("VACUUM")?;}
+    let live=store::used(&store.db)?;
+    ensure!(live<=store.budget*9/10,"compiled output exceeds the storage reserve");
+    compiled["before_vacuum_bytes"]=json!(before);
     store.check()?;
     store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     compiled["live_bytes"]=json!(live);

@@ -317,6 +317,9 @@ fn alternatives(db:&Connection,word:&str,aliases:&Aliases)->Result<Vec<String>> 
             ON m.id=1 AND m.visible=c.generation WHERE c.term=?")?.exists([&original])? {
         return Ok(output);
     }
+    if word.is_ascii() && key==original && crate::compile15::rare_exact(db,&original)? {
+        return Ok(output);
+    }
     let script=family(&key);
     let root=(script==Script::Arabic).then(||arabic_root(&key));
     let chars:Vec<_>=key.chars().collect();
@@ -377,13 +380,13 @@ mod tests {
         let db=Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE docs(lang TEXT);
             INSERT INTO docs VALUES('ar-IQ'),('en'),('ru'),('zh_Hans');
-            CREATE TABLE packed_champions(term TEXT PRIMARY KEY, generation INTEGER);
+            CREATE TABLE packed_champions(term TEXT PRIMARY KEY, generation INTEGER, universe INTEGER DEFAULT 100);
             CREATE TABLE sift_mutation(id INTEGER PRIMARY KEY, visible INTEGER);
             INSERT INTO sift_mutation VALUES(1,7);")?;
         for term in ["search","beach","sear","speech","strasse","إيمان",
                      "جامعة","الجامعات","بغداد","خبر","الخبر","123","أخبار","إخبار",
                      "العراق","^left right","!1","$1","@1",""] {
-            db.execute("INSERT INTO packed_champions VALUES(?,7)",[term])?;
+            db.execute("INSERT INTO packed_champions(term,generation) VALUES(?,7)",[term])?;
         }
         Ok(db)
     }

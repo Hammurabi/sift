@@ -254,13 +254,19 @@ def storage(store, expected):
 def trial(exe, root, inputs, ids, probes):
     results, baselines = {}, {}
     anchor = None
-    for name in ("full", "impact256", "wide14", "compiled15", "expanded15"):
+    for name in ("full", "impact256", "wide14", "compiled15", "expanded15", "tail15"):
         store = root / ("compiled15" if name == "expanded15" else name)
         flags = {} if name in ("full", "impact256") else {"SIFT_CHAMPIONS": "1"}
         if name == "expanded15":
             flags["SIFT_EXPAND"] = "1"
         build = Runner(exe, store, {})
-        if name == "compiled15":
+        if name == "tail15":
+            detail = build.call("--impact", "--target-page-bytes", "256", "compile", inputs,
+                                "--terms", "8192", "--tier", "auto", "--tail-terms", "57343",
+                                "--supplement-bytes", "12000000", "--evidence-bytes", "0",
+                                "--field-terms", "0", "--phrase-bytes", "0")["compiler"]
+            require(detail["tail_terms"] > 0, "missing rare term blocks")
+        elif name == "compiled15":
             build.call("--impact", "--target-page-bytes", "256", "compile", inputs,
                        "--terms", "8192", "--tier", "auto")
         elif name != "expanded15":
@@ -278,6 +284,8 @@ def trial(exe, root, inputs, ids, probes):
         anchor = anchor or info["ordered_sha256"]
         require(info["ordered_sha256"] == anchor, "ordered corpus differs between stores")
         data = results[name] = dict(storage=info, flags=flags)
+        if name == "tail15":
+            data["compiler"] = detail
         if build.times:
             data["build"] = build.usage()
             data["build"]["docs_per_second"] = len(ids) / data["build"]["wall_s"]
