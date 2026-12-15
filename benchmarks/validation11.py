@@ -31,7 +31,15 @@ ROUNDS = compare["ROUNDS"]
 ITERATIONS = compare["ITERATIONS"]
 
 
-def configurations(old, new):
+def configurations(old, new, sweep=False):
+    if sweep:
+        plans = {"0.10-full": (old, (), False), "0.11-full": (new, (), False),
+                 "0.11-discovery-direct": (new, DISCOVERY, True)}
+        for size in (512, 640, 768, 896):
+            flags = ("--balanced", "--target-page-bytes", str(size), "--premium-percent", "3",
+                     "--token-compression")
+            plans[f"balanced-{size}-direct"] = (new, flags, True)
+        return plans
     # Use explicit writer choices for stdin. There is no file size from
     # which to infer the automatic direct-pack threshold.
     return {
@@ -120,8 +128,8 @@ def overlap(baseline, actual):
                 hits=sum(map(len, actual)), queries_with_hits=sum(map(bool, actual)))
 
 
-def trial(root, old, new, full):
-    plans = configurations(old, new)
+def trial(root, old, new, full, sweep=False):
+    plans = configurations(old, new, sweep)
     stores = {name: root / name for name in plans}
     archive, seconds, usage = ingest(root, plans, stores, full)
     rows, hits = {}, {}
@@ -170,6 +178,7 @@ if __name__ == "__main__":
     parser.add_argument("--old", type=Path, required=True, help="SIFT 0.10 release executable")
     parser.add_argument("--new", type=Path, required=True, help="SIFT 0.11 release executable")
     parser.add_argument("--full-object", action="store_true", help="consume the complete WET object")
+    parser.add_argument("--sweep", action="store_true", help="compare reduced coverage targets under direct packing")
     args = parser.parse_args()
     old, new = (p.resolve(strict=True) for p in (args.old, args.new))
     if old.samefile(new):
@@ -177,5 +186,5 @@ if __name__ == "__main__":
     cpu = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpu})
     with tempfile.TemporaryDirectory() as tmp:
-        report = trial(Path(tmp), old, new, args.full_object)
+        report = trial(Path(tmp), old, new, args.full_object, args.sweep)
     print(json.dumps(dict(report, cpu=cpu), indent=2, sort_keys=True, allow_nan=False))
