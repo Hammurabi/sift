@@ -27,11 +27,13 @@ jobs:
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
       - name: Verify reversible tensor snapshots and trained rankers
-        run: |
-          python -I tests/tensor13.py ${{ matrix.binary }}
-          python -I tools/confidence13.py --self-test
-          python -I tools/allocate13.py --self-test
-          python -I tools/postings13.py --self-test
+        run: python -I tests/tensor13.py ${{ matrix.binary }}
+      - name: Verify confidence fitting
+        run: python -I tools/confidence13.py --self-test
+      - name: Verify storage allocation
+        run: python -I tools/allocate13.py --self-test
+      - name: Verify posting variants
+        run: python -I tools/postings13.py --self-test
       - name: Verify schema, cache and mapped lookup parity
         run: python -I tests/release11.py ${{ matrix.binary }}
       - name: Check compressed lexical priorities and hybrid retrieval
