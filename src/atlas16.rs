@@ -383,11 +383,14 @@ fn layout(docs:&[Doc],columns:&Columns,draft:bool)->Vec<usize> {
 }
 
 fn doc_frame(docs:&[Doc],order:&[usize])->Result<Vec<u8>> {
-    doc_frame_at(docs,order,9)
+    doc_frame_at(docs,order,9,false)
 }
 
-fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32)->Result<Vec<u8>> {
+fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32,delta:bool)->Result<Vec<u8>> {
     let mut raw=Vec::new();
+    // The old first item is a zero-based ordinal. The exclusive
+    // upper bound is an unambiguous escape for grouped interval codes.
+    if delta {put(&mut raw,docs.len());}
     // A common frame permits prefix and substring reuse. Group digests
     // separately so their entropy cannot break repeated text matches.
     for &i in order {
@@ -397,7 +400,21 @@ fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32)->Result<Vec<u8>> {
         for v in [d.quality,d.seo,d.pagerank] {raw.extend(v.to_le_bytes());}
         for s in [&d.url,&d.title,&d.lang,&d.tier,&d.display] {blob(&mut raw,s.as_bytes());}
         put(&mut raw,d.quotes.len());
-        for (off,s) in &d.quotes {put(&mut raw,*off);blob(&mut raw,s.as_bytes());}
+        if delta {
+            // Gap lengths cluster near zero. Separate them from the
+            // literal streams so they cannot interrupt repeated substrings.
+            let mut end=0;
+            for (off,s) in &d.quotes {
+                ensure!(*off>=end && *off<=2<<20 && (1..=16384).contains(&s.len()),
+                        "invalid grouped quotation");
+                put(&mut raw,*off-end);
+                put(&mut raw,s.len());
+                end=*off+s.len();
+            }
+            for (_,s) in &d.quotes {raw.extend_from_slice(s.as_bytes());}
+        } else {
+            for (off,s) in &d.quotes {put(&mut raw,*off);blob(&mut raw,s.as_bytes());}
+        }
         ensure!(raw.len()<=MAX_RAW,"atlas documents overflow");
     }
     for d in docs {raw.extend(d.digest);}
@@ -406,6 +423,9 @@ fn doc_frame_at(docs:&[Doc],order:&[usize],level:i32)->Result<Vec<u8>> {
 
 fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
     let mut r=Input(raw);
+    ensure!((1..=MAX_DOCS).contains(&n),"invalid atlas document count");
+    let delta=r.num(n)?==n;
+    if !delta {r=Input(raw);}
     let mut out=Vec::with_capacity(n);
     let mut seen=vec![false;n];
     for _ in 0..n {
@@ -424,11 +444,26 @@ fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
         let display=r.string(2<<20)?;
         let mut quotes=Vec::new();
         let mut end=0;
-        for _ in 0..r.num(1024)? {
-            let offset=r.num(2<<20)?;
-            let s=r.string(16384)?;
-            ensure!(!s.is_empty() && offset>=end,"invalid quotation");
-            end=offset+s.len();quotes.push((offset,s));
+        let count=r.num(1024)?;
+        if delta {
+            let mut spans=Vec::with_capacity(count);
+            for _ in 0..count {
+                let offset=end+r.num(2<<20)?;
+                let width=r.num(16384)?;
+                ensure!(offset<=2<<20 && width>0,"invalid grouped quotation");
+                end=offset+width;
+                spans.push((offset,width));
+            }
+            for (offset,width) in spans {
+                quotes.push((offset,std::str::from_utf8(r.take(width)?)?.to_owned()));
+            }
+        } else {
+            for _ in 0..count {
+                let offset=r.num(2<<20)?;
+                let s=r.string(16384)?;
+                ensure!(!s.is_empty() && offset>=end,"invalid quotation");
+                end=offset+s.len();quotes.push((offset,s));
+            }
         }
         out.push((i,Doc{url,title,lang,tier,display,digest:[0;32],timestamp,len,quality,seo,pagerank,quotes}));
     }

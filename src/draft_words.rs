@@ -360,10 +360,10 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
     let mut frequency=vec![0u32;n];
     for w in vocab {frequency[w.code as usize]=w.df;}
     let mut singles=singles.into_iter().collect::<Vec<_>>();
-    let limit=(tape.lengths.len()*4).clamp(16_384,96_000);
+    let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
     if singles.len()>limit {
         singles.select_nth_unstable_by_key(limit,|(id,rows)|
-            (Reverse(rows.len()),Reverse(info[*id as usize]),*id));
+            (Reverse(rows.len().max(2)),Reverse(info[*id as usize]),*id));
         singles.truncate(limit);
     }
     let mut out=Columns::new();
@@ -378,13 +378,15 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
         // Favor rare collocations of independently popular words. A
         // repeated collocation with unseen occurrences gets first claim.
         let product=u64::from(frequency[a as usize])*u64::from(frequency[b as usize]);
+        let shortest=info[a as usize].min(info[b as usize]);
+        let longest=info[a as usize].max(info[b as usize]);
         let gain=product/(rows.len() as u64);
-        let class=if outside && rows.len()>1 {4}
-            else if outside || rows.len()>1 && local {3}
-            else if local {2} else {1};
+        let class=if rows.len()>1 && (outside || local) {4}
+            else if local && shortest>=7 && longest>=9 {3}
+            else if outside || local {2} else {1};
         choices.push((Reverse(class),Reverse(gain),pair,rows));
     }
-    let limit=(tape.lengths.len()*4).clamp(16_384,96_000);
+    let limit=(tape.lengths.len()*3).clamp(16_384,96_000);
     if choices.len()>limit {
         choices.select_nth_unstable(limit);
         choices.truncate(limit);
@@ -400,7 +402,7 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32],chosen:&[Vec<u32>],shown:&[usize
 pub(crate) fn display_limit(text:&str,topical:bool)->usize {
     let sample=&text.as_bytes()[..text.len().min(384)];
     if sample.iter().filter(|c|!c.is_ascii()).count()*6>sample.len() {return text.len();}
-    if topical {272} else {176}
+    if topical {224} else {128}
 }
 
 pub(crate) fn columns(docs:&[Document]) -> Result<(Vec<u32>,Columns,Vec<bool>)> {

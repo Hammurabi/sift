@@ -157,7 +157,11 @@ fn witnesses<'a>(columns:&'a Columns,lens:&[u32],tokens:u64)->Vec<Vec<&'a str>> 
         if term.len()<3 || list.len()<if phrase {16} else {32} {continue;}
         // Single-word leaders are a poor proxy for the winners of
         // conjunctions. Also preserve occurrences in lower ranked rows.
-        let depth=if phrase {list.len()} else {list.len().min(512)};
+        let depth=if phrase || list.len()<=n/6 {list.len()} else {512};
+        if list.len()<=depth {
+            for &(i,_) in list {needs[i as usize].push(term);}
+            continue;
+        }
         let mut top=list.to_vec();
         if list.len()>depth {
             top.select_nth_unstable_by(depth,|&(a,x),&(b,y)|
@@ -195,7 +199,17 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
     for (i,c) in text.char_indices().chain(std::iter::once((text.len(),' '))) {
         if boundary(c) {lo.get_or_insert(i);}
         else if let Some(start)=lo.take() {
-            if i>prefix.len() && !text[start..i].is_ascii() {spans.push((start,i));}
+            if i>prefix.len() && !text[start..i].is_ascii() {
+                // Keep one adjacent lexical neighbor when accent folding
+                // would otherwise destroy an original literal pair.
+                let a=if start>0 && text[..start].ends_with(' ') {
+                    text[..start-1].trim_end_matches(boundary).len().max(prefix.len())
+                } else {start};
+                let b=if text[i..].starts_with(' ') {
+                    text.len()-text[i+1..].trim_start_matches(boundary).len()
+                } else {i};
+                spans.push((a,b));
+            }
         }
     }
     spans.sort_unstable();
@@ -269,7 +283,7 @@ fn encode(docs: Vec<Doc>, mut columns: Columns, complete: bool) -> Result<Vec<u8
     // Physical placement and the posting permutation solve different
     // problems. Use one entropy pass per frame for continuous publication.
     let large=docs.len()>=512;
-    let pages=doc_frame_at(&docs,&order,if large {16} else {5})?;
+    let pages=doc_frame_at(&docs,&order,if large {18} else {5},large)?;
     let (scores,_)=pack_ordered(&docs,&columns,if large {12} else {5},large)?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
@@ -365,6 +379,25 @@ mod tests {
 
 
     #[test]
+    fn grouped_intervals_keep_absolute_offsets_and_read_legacy_frames() -> Result<()> {
+        let mut docs=vec![
+            Doc {len:22,tier:"passage".into(),display:"sky".into(),
+                 quotes:vec![(301,"شمال".into()),(1600,"earth science".into())],
+                 ..Doc::default()},
+            Doc {len:4,tier:"full".into(),display:"lake".into(),..Doc::default()},
+        ];
+        for delta in [false,true] {
+            let data=doc_frame_at(&docs,&[1,0],1,delta)?;
+            let raw=Input(&data).frame()?;
+            assert_eq!(unpack_docs(&raw,2)?,docs);
+            assert!(unpack_docs(&raw[..raw.len()-1],2).is_err());
+        }
+        docs[0].quotes[1].0=302;
+        assert!(doc_frame_at(&docs,&[0,1],1,true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn short_display_preserves_independent_source_intervals() {
         let body="text ahead of the lead. Shore Station with many other words then شمال محطة.";
         let (prefix,quotes)=cut(body,14,&["shore station","شمال","shore","station","tion"]);
@@ -372,7 +405,7 @@ mod tests {
         assert_eq!(quotes.len(),2);
         for (at,q) in &quotes {assert_eq!(q,&body[*at..*at+q.len()]);}
         assert_eq!(quotes[0].1,"Shore Station");
-        assert_eq!(quotes[1].1,"شمال محطة");
+        assert_eq!(quotes[1].1,"then شمال محطة");
     }
 
     fn page(id: i64, word: &str) -> store::Document {
