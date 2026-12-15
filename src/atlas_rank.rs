@@ -1,14 +1,16 @@
-//! Resident Atlas search. Stable document IDs make the second sort key
+//! Resident and disk-backed Atlas search. Stable document IDs make the second sort key
 //! independent of the order in which the snapshot builder finished work.
 use super::{Atlas, Candidate, Doc, MAX_FILE, Plan, Profile, Rows, Search, WINDOW,
             compile15, matcher, packed, read_file, store};
 use super::super::{Hit, MAX_LIMIT, MAX_OFFSET};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
+use crate::atlas_file::{Columns,Directory};
+use rusqlite::{Connection,OptionalExtension};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use crate::matcher::{Atom, Expr};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
@@ -188,19 +190,217 @@ impl Segment {
     pub fn is_empty(&self) -> bool { self.ids.is_empty() }
 }
 
-// Keep the hot vector small. With sorted segments and a strictly increasing
-// map inside each, (segment, ordinal) has the same order as the stable ID.
+// An immutable run has two representations of the same postings. The disk
+// reader retains only the directory, lengths, visibility and stable ID map.
+// Resident reads additionally keep a short shared-source preview per page.
+pub(crate) struct Run {
+    directory: Arc<Directory>,
+    resident: Option<Arc<Segment>>,
+    ids: Arc<Vec<i64>>,
+    base: i64,
+    deleted: Vec<u8>,
+    live: usize,
+    tokens: u64,
+    memory: usize,
+}
+
+fn dead(deleted:&[u8], i:usize) -> bool {
+    !deleted.is_empty() && deleted[i/8] & (1 << (i%8)) != 0
+}
+
+fn filter_deleted(columns:&mut Columns, deleted:&[u8]) {
+    if !deleted.is_empty() {
+        for rows in columns.values_mut() {
+            rows.retain(|&(d,_)| !dead(deleted,d as usize));
+        }
+    }
+}
+
+fn display(mut d:store::Document, len:u32, seo:f64, pagerank:f64, full:bool) -> Doc {
+    if !full && d.text.len()>384 {
+        let mut end=384;
+        while !d.text.is_char_boundary(end) { end-=1; }
+        d.text.truncate(end);
+        d.text.shrink_to_fit();
+        d.tier="passage".into();
+    }
+    Doc {
+        len, timestamp:d.timestamp, quality:d.quality, seo, pagerank, digest:[0;32],
+        url:d.url, title:d.title, lang:d.lang, tier:d.tier, display:d.text, quotes:vec![]
+    }
+}
+
+impl Run {
+    pub(crate) fn open(path:&Path, mut ids:Vec<i64>, deleted:Vec<u8>, resident:bool,
+                       db:&Connection) -> Result<Self> {
+        let directory=Directory::open(path)?;
+        let lens=directory.lens();
+        ensure!(!ids.is_empty() && ids.len()==lens.len() && ids[0]>0
+            && ids.windows(2).all(|p| p[0]<p[1]), "invalid live ID mapping");
+        ensure!(deleted.is_empty() || deleted.len()==ids.len().div_ceil(8),
+                "invalid Atlas deletion mask");
+        let base=ids[0];
+        let last=*ids.last().unwrap();
+        let mut live=0;
+        let mut tokens=0;
+        for (i,&n) in lens.iter().enumerate() {
+            if !dead(&deleted,i) {
+                live+=1;
+                tokens+=u64::from(n);
+            }
+        }
+        let mut memory=size_of::<Self>()+directory.memory_bytes()+deleted.capacity()+96;
+        let resident=if resident {
+            let mut columns=directory.all()?;
+            let wanted=ids.iter().enumerate().filter_map(|(i,&id)|
+                (!dead(&deleted,i)).then_some(id)).collect::<BTreeSet<_>>();
+            let mut docs=(0..ids.len()).map(|_|Doc::default()).collect::<Vec<_>>();
+            let mut hidden=deleted.clone();
+            {
+                let _tx=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+                let mut ranks=vec![(0.0,0.0);ids.len()];
+                let mut query=db.prepare_cached(
+                    "SELECT id,seo,pagerank FROM ranks WHERE id BETWEEN ? AND ? ORDER BY id")?;
+                let mut rows=query.query([base,last])?;
+                while let Some(row)=rows.next()? {
+                    if let Ok(i)=ids.binary_search(&row.get::<_,i64>(0)?) {
+                        ranks[i]=(row.get(1)?,row.get(2)?);
+                    }
+                }
+                drop(rows);
+                let only=(wanted.len()!=ids.len() || last-base!=ids.len() as i64-1)
+                    .then_some(&wanted);
+                crate::atlas_source::load_range(db,base,last,only,|id,d| {
+                    let i=ids.binary_search(&id).map_err(|_|anyhow::anyhow!("unknown source ID"))?;
+                    let (seo,pagerank)=ranks[i];
+                    docs[i]=display(d,lens[i],seo,pagerank,false);
+                    Ok(())
+                })?;
+            }
+            // A withdrawal can commit between publication and opening.
+            // Suppress it locally. Keep the published normalizer until the
+            // actual deletion mask arrives, like any other existing reader.
+            for (i,d) in docs.iter().enumerate() {
+                if d.url.is_empty() {
+                    if hidden.is_empty() {hidden.resize(ids.len().div_ceil(8),0);}
+                    hidden[i/8]|=1<<(i%8);
+                }
+            }
+            filter_deleted(&mut columns,&hidden);
+            let avg=(tokens as f64/live.max(1) as f64).max(1.0);
+            let index=Atlas { docs, columns, lens:lens.to_vec(), avg, profile:Profile::Balanced };
+            let segment=Segment::new(index,std::mem::take(&mut ids))?;
+            memory+=segment.memory_bytes();
+            Some(Arc::new(segment))
+        } else {
+            // Dense runs require no explicit ID array.
+            if last-base==ids.len() as i64-1 {ids=Vec::new();}
+            memory+=ids.capacity()*size_of::<i64>();
+            None
+        };
+        Ok(Self{directory:Arc::new(directory),resident,ids:Arc::new(ids),base,
+                deleted,live,tokens,memory})
+    }
+
+    // Only the visibility mask changed. Recompute the published totals
+    // from the newly retired ordinals and share the entire immutable
+    // directory, column storage, projection bounds and preview cache.
+    pub(crate) fn remask(&self,deleted:Vec<u8>)->Result<Self> {
+        let lens=self.directory.lens();
+        ensure!(deleted.len()==lens.len().div_ceil(8) ||
+                (deleted.is_empty() && self.deleted.is_empty()),"invalid replacement mask");
+        let (mut live,mut tokens)=(self.live,self.tokens);
+        for (byte,&new) in deleted.iter().enumerate() {
+            let old=self.deleted.get(byte).copied().unwrap_or_default();
+            ensure!(old & !new==0,"cannot resurrect a retired Atlas ordinal");
+            let mut delta=new & !old;
+            while delta!=0 {
+                let i=8*byte+delta.trailing_zeros() as usize;
+                let n=*lens.get(i).context("out-of-range deletion")?;
+                live-=1;
+                tokens-=u64::from(n);
+                delta&=delta-1;
+            }
+        }
+        let memory=self.memory-self.deleted.capacity()+deleted.capacity();
+        Ok(Self{directory:self.directory.clone(),resident:self.resident.clone(),
+            ids:self.ids.clone(),base:self.base,deleted,live,tokens,memory})
+    }
+
+    pub(crate) fn memory_bytes(&self)->usize { self.memory }
+    pub(crate) fn len(&self)->usize { self.live }
+    pub(crate) fn tokens(&self)->u64 { self.tokens }
+    pub(crate) fn is_disk(&self)->bool { self.resident.is_none() }
+    pub(crate) fn may_contain(&self,key:&str)->bool { self.directory.may_contain(key) }
+    pub(crate) fn filter(&self)->&[u8] { self.directory.filter() }
+
+    fn selected(&self,keys:&[String])->Result<Columns> {
+        let mut columns=self.directory.select(keys)?;
+        filter_deleted(&mut columns,&self.deleted);
+        Ok(columns)
+    }
+}
+
+// One merge across independent deltas, old standalone files and cold
+// blocks. Ordinals in different files may interleave after a metadata edit.
+#[derive(Clone, Copy)]
+enum Slice<'a> {
+    Hot(&'a Segment,&'a [u8]),
+    Cold(&'a Run),
+}
+
+impl<'a> Slice<'a> {
+    #[inline]
+    fn lens(self)->&'a [u32] {
+        match self {
+            Self::Hot(s,_)=>&s.index.lens,
+            Self::Cold(r)=>r.directory.lens(),
+        }
+    }
+
+    #[inline]
+    fn id(self,doc:u32)->i64 {
+        match self {
+            Self::Hot(s,_)=>s.ids[doc as usize],
+            Self::Cold(r) if r.ids.is_empty()=>r.base+i64::from(doc),
+            Self::Cold(r)=>r.ids[doc as usize],
+        }
+    }
+
+    #[inline]
+    fn hidden(self,doc:u32)->bool {
+        // Cold runs are filtered when their selected columns are decoded.
+        matches!(self,Self::Hot(_,mask) if dead(mask,doc as usize))
+    }
+
+    #[inline]
+    fn count(self,rows:&[(u32,u32)])->usize {
+        if let Self::Hot(_,mask)=self {
+            if !mask.is_empty() {
+                return rows.iter().filter(|&&(d,_)|!dead(mask,d as usize)).count();
+            }
+        }
+        rows.len()
+    }
+
+    fn list<'b>(self,disk:Option<&'b Columns>,key:&str)->Option<&'b [(u32,u32)]> where 'a:'b {
+        match self {
+            Self::Hot(s,_)=>s.index.columns.get(key),
+            Self::Cold(_)=>disk?.get(key).map(|v|v.as_slice()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Point {
     score: f64,
+    id: i64,
     segment: u32,
     doc: u32,
 }
 
 fn cmp(a:&Point,b:&Point) -> Ordering {
-    b.score.total_cmp(&a.score)
-        .then(a.segment.cmp(&b.segment))
-        .then(a.doc.cmp(&b.doc))
+    b.score.total_cmp(&a.score).then(a.id.cmp(&b.id))
 }
 
 fn cut(rows:&mut Vec<Point>, k:usize) {
@@ -215,17 +415,25 @@ struct Window {
     count: usize,
     wanted: usize,
     floor: f64,
+    tail: Option<Point>,
 }
 
 impl Window {
     fn new(wanted:usize) -> Self {
-        Self { points:Vec::with_capacity(2*WINDOW), count:0, wanted, floor:0.0 }
+        Self { points:Vec::with_capacity(2*WINDOW), count:0, wanted, floor:0.0, tail:None }
     }
 
     #[inline]
-    fn push(&mut self, segment:u32, doc:u32, score:f64) {
-        if self.points.len()==2*WINDOW { cut(&mut self.points,WINDOW); }
-        self.points.push(Point { segment, doc, score });
+    fn push(&mut self, segment:u32, doc:u32, id:i64, score:f64) {
+        let p=Point { segment, doc, id, score };
+        if self.tail.is_some_and(|tail|cmp(&p,&tail)!=Ordering::Less) {return;}
+        if self.points.len()==2*WINDOW {
+            // The first discarded item is a safe upper bound for
+            // subsequent lexical losers, even with exact-score ties.
+            self.tail=Some(*self.points.select_nth_unstable_by(WINDOW,cmp).1);
+            self.points.truncate(WINDOW);
+        }
+        self.points.push(p);
     }
 
     // Once k lexical scores above the floor have been seen, the top k
@@ -240,38 +448,65 @@ impl Window {
         }
     }
 
-    fn finish(mut self, segments:&[Arc<Segment>], now:i64) -> (Vec<Point>,usize) {
+    fn finish(mut self, segments:&[Slice<'_>], db:Option<&Connection>, now:i64)
+        -> Result<(Vec<Point>,usize)> {
         cut(&mut self.points,WINDOW);
+        let mut signals=None;
+        // Don't read any shared body until after the global lexical cut.
+        // On disk even a very broad query needs at most WINDOW rank rows.
         for p in &mut self.points {
-            let d = &segments[p.segment as usize].index.docs[p.doc as usize];
-            p.score *= Candidate { timestamp:d.timestamp, quality:d.quality, seo:d.seo,
-                pagerank:d.pagerank, ..Candidate::default() }.boost(now);
+            let c=match segments[p.segment as usize] {
+                Slice::Hot(seg,_)=>{
+                    let d=&seg.index.docs[p.doc as usize];
+                    Candidate { timestamp:d.timestamp,quality:d.quality,seo:d.seo,
+                                pagerank:d.pagerank,..Candidate::default() }
+                }
+                Slice::Cold(_)=>{
+                    if signals.is_none() {
+                        signals=Some(db.context("missing live index")?.prepare_cached(
+                            "SELECT d.quality,d.timestamp,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)
+                             FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.id=?")?);
+                    }
+                    let data=signals.as_mut().unwrap().query_row([p.id],|row|Ok(Candidate {
+                        quality:row.get(0)?,timestamp:row.get(1)?,seo:row.get(2)?,pagerank:row.get(3)?,
+                        ..Candidate::default()
+                    })).optional()?;
+                    let Some(c)=data else {p.score=0.0;continue;};
+                    c
+                }
+            };
+            p.score*=c.boost(now);
         }
+        self.points.retain(|p|p.score>0.0);
         if self.wanted>0 { cut(&mut self.points,self.wanted); }
         self.points.sort_unstable_by(cmp);
-        (self.points,self.count.min(WINDOW))
+        Ok((self.points,self.count.min(WINDOW)))
     }
 }
 
 #[inline]
 fn norm(len:u32, avg:f64) -> f64 { 1.2*(0.25+0.75*len as f64/avg) }
 
-fn single(out:&mut Window, s:u32, segment:&Segment, key:&str, list:&[(u32,u32)],
+fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)],
           avg:f64, idf:f64) {
-    let lens = &segment.index.lens;
-    out.count += list.len();
+    let lens=segment.lens();
+    out.count += segment.count(list);
     let value = |d:u32,w:u32| idf * packed::saturation(w,norm(lens[d as usize],avg));
-    if let Some(p) = segment.projected.get(key).filter(|_|out.wanted>0) {
-        for (b, indices) in p.order.chunks(BLOCK).enumerate() {
-            out.certify();
-            if p.ceiling(b,segment.index.avg,avg,idf)*1.201 < out.floor { break; }
-            for &idx in indices {
-                let (d,w) = list[idx as usize];
-                out.push(s,d,value(d,w));
+    if let Slice::Hot(hot,_)=segment {
+        if let Some(p) = hot.projected.get(key).filter(|_|out.wanted>0) {
+            for (b, indices) in p.order.chunks(BLOCK).enumerate() {
+                out.certify();
+                if p.ceiling(b,hot.index.avg,avg,idf)*1.201 < out.floor { break; }
+                for &idx in indices {
+                    let (d,w) = list[idx as usize];
+                    if !segment.hidden(d) {out.push(s,d,segment.id(d),value(d,w));}
+                }
             }
+            return;
         }
-    } else {
-        for &(d,w) in list { out.push(s,d,value(d,w)); }
+    }
+    for &(d,w) in list {
+        if !segment.hidden(d) {out.push(s,d,segment.id(d),value(d,w));}
     }
 }
 
@@ -291,10 +526,10 @@ fn pair(expr:&Expr) -> Option<Pair> {
 // Merge two increasing sparse axes directly instead of constructing a
 // bitset and a vector of frequencies per candidate. Repeated terms receive
 // their normal separate atom credits, even if both columns are shared.
-fn two(out:&mut Window, s:u32, segment:&Segment, mode:Pair, lists:&[&[(u32,u32)]],
+fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, lists:&[&[(u32,u32)]],
        avg:f64, idf:&[f64]) {
     let (a,b) = (lists[0],lists[1]);
-    let lens = &segment.index.lens;
+    let lens = segment.lens();
     let (mut i,mut j) = (0,0);
     while i<a.len() || j<b.len() {
         let x = a.get(i).map_or(u32::MAX, |t|t.0);
@@ -311,69 +546,157 @@ fn two(out:&mut Window, s:u32, segment:&Segment, mode:Pair, lists:&[&[(u32,u32)]
             j+=1;
         }
         if match mode { Pair::Both=>x==y, Pair::Either=>true, Pair::Except=>x<y } {
-            out.push(s,d,score);
+            if segment.hidden(d) {continue;}
+            out.push(s,d,segment.id(d),score);
             out.count+=1;
         }
     }
 }
 
-fn rank(segments:&[Arc<Segment>], plan:&Plan, atoms:&[Atom], keys:&[String],
-        wanted:usize, now:i64) -> Result<Option<(Vec<Point>,usize,bool)>> {
-    let Some(expr) = plan.expression.as_ref() else { return Ok(None); };
-    let mut df = vec![0u64;keys.len()];
-    let (mut docs,mut tokens) = (0u64,0u64);
-    let mut previous = 0;
-    let mut partial = false;
+// Document frequency must include all live postings across immutable runs,
+// including negative branches. Keep a bounded cache of selected columns.
+// Wider queries make a second pass over only their matching disk blocks.
+fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
+              plan:&Plan,atoms:&[Atom],keys:&[String],wanted:usize,now:i64)
+    -> Result<Option<(Vec<Point>,usize,bool)>> {
+    let Some(expr)=plan.expression.as_ref() else {return Ok(None);};
     ensure!(segments.len()<=u32::MAX as usize,"too many segments");
-    for seg in segments {
-        ensure!(seg.ids[0]>previous,"overlapping Atlas segments");
-        previous = *seg.ids.last().unwrap();
-        docs += seg.len() as u64;
-        tokens += seg.tokens;
-        for (i,key) in keys.iter().enumerate() {
-            if let Some(list) = seg.index.columns.get(key) { df[i]+=list.len() as u64; }
-            else if !seg.certifies_absent(key) { partial=true; }
+    if docs==0 || tokens==0 || keys.is_empty() {return Ok(None);}
+    let mut df=vec![0u64;keys.len()];
+    let mut partial=false;
+    let mut cache=BTreeMap::<usize,Columns>::new();
+    let mut remaining=4usize<<20;
+    for (i,&seg) in segments.iter().enumerate() {
+        let selected=match seg {
+            Slice::Hot(_,_)=>None,
+            Slice::Cold(run)=>Some(run.selected(keys)?),
+        };
+        for (j,key) in keys.iter().enumerate() {
+            if let Some(rows)=seg.list(selected.as_ref(),key) {
+                df[j]+=seg.count(rows) as u64;
+            } else if db.is_some() {
+                // Both the title/URL fields and every single word are exact.
+                // Multi-word adjacency has an independent selection budget.
+                partial|=key.starts_with('^');
+            } else if let Slice::Hot(s,_)=seg {
+                partial|=!s.certifies_absent(key);
+            }
+        }
+        if let Some(columns)=selected {
+            let cost=96+columns.iter().map(|(k,r)|k.capacity()+8*r.capacity()+128).sum::<usize>();
+            if cost<=remaining {
+                cache.insert(i,columns);
+                remaining-=cost;
+            }
         }
     }
     // A missing operand is not a certificate of absence. A gap on NOT
     // must not allow a document to qualify through an omitted exclusion.
-    if docs==0 || df.contains(&0) || (partial && plan.has_exclusions) { return Ok(None); }
-    let avg = tokens as f64/docs as f64;
-    let idf = df.into_iter().map(|d|packed::inverse_frequency(docs,d)).collect::<Vec<_>>();
-    let mut out = Window::new(wanted);
-    let mut lists = Vec::with_capacity(keys.len());
-    for (s,seg) in segments.iter().enumerate() {
-        let s = s as u32;
-        lists.clear();
-        lists.extend(keys.iter().map(|k|seg.index.columns.get(k).unwrap_or_default()));
+    if df.contains(&0) || (partial && plan.has_exclusions) {return Ok(None);}
+    ensure!(df.iter().all(|&count|count<=docs),"overlapping live Atlas postings");
+    let avg=tokens as f64/docs as f64;
+    let idf=df.into_iter().map(|d|packed::inverse_frequency(docs,d)).collect::<Vec<_>>();
+    let mut out=Window::new(wanted);
+    for (i,&seg) in segments.iter().enumerate() {
+        let s=i as u32;
+        let selected=match seg {
+            Slice::Hot(_,_)=>None,
+            Slice::Cold(run)=>Some(match cache.remove(&i) {
+                Some(columns)=>columns,
+                None=>run.selected(keys)?,
+            }),
+        };
+        let lists=keys.iter().map(|k|seg.list(selected.as_ref(),k).unwrap_or_default())
+                      .collect::<Vec<_>>();
         if matches!(expr,Expr::Atom(0)) && keys.len()==1 {
             single(&mut out,s,seg,&keys[0],lists[0],avg,idf[0]);
-        } else if let Some(mode) = pair(expr).filter(|_|keys.len()==2) {
+        } else if let Some(mode)=pair(expr).filter(|_|keys.len()==2) {
             two(&mut out,s,seg,mode,&lists,avg,&idf);
         } else {
             // Retain the shared Boolean evaluator's branch-level score
             // credits for nested groups, including inner exclusions.
-            let evaluation = matcher::evaluate_with(atoms,expr,&seg.index.lens,
+            let evaluation=matcher::evaluate_with(atoms,expr,seg.lens(),
                 |_,_|anyhow::bail!("unexpected position lookup"), |a| {
                     let i=atoms.iter().position(|v|v==a).unwrap();
                     Ok(Some(lists[i].to_vec()))
                 })?;
-            out.count += evaluation.hits.len();
             for hit in evaluation.hits {
-                let n = norm(seg.index.lens[hit.doc as usize],avg);
-                let score = hit.frequencies.iter().map(|&(i,w)|idf[i]*packed::saturation(w,n)).sum();
-                out.push(s,hit.doc,score);
+                if seg.hidden(hit.doc) {continue;}
+                out.count+=1;
+                let n=norm(seg.lens()[hit.doc as usize],avg);
+                let score=hit.frequencies.iter().map(|&(i,w)|idf[i]*packed::saturation(w,n)).sum();
+                out.push(s,hit.doc,seg.id(hit.doc),score);
             }
         }
     }
-    let (points,count) = out.finish(segments, now);
+    let (points,count)=out.finish(segments,db,now)?;
     Ok(Some((points,count,partial)))
 }
 
-/// A caller owns the live transaction, verifies snapshot currency, and
-/// retries on the mutable index if the requested feature needs that reader.
-/// The count and average use all segments, including nonmatching ones.
+fn legacy(segments:&[Arc<Segment>])->Result<(Vec<Slice<'_>>,u64,u64)> {
+    let mut previous=0;
+    let (mut docs,mut tokens)=(0u64,0u64);
+    let mut slices=Vec::with_capacity(segments.len());
+    for seg in segments {
+        ensure!(seg.ids[0]>previous,"overlapping Atlas segments");
+        previous=*seg.ids.last().unwrap();
+        docs+=seg.len() as u64;
+        tokens+=seg.tokens;
+        slices.push(Slice::Hot(seg,&[]));
+    }
+    Ok((slices,docs,tokens))
+}
+
+#[cfg(test)]
+fn rank(segments:&[Arc<Segment>], plan:&Plan, atoms:&[Atom], keys:&[String],
+        wanted:usize, now:i64) -> Result<Option<(Vec<Point>,usize,bool)>> {
+    let (slices,docs,tokens)=legacy(segments)?;
+    rank_views(None,&slices,docs,tokens,plan,atoms,keys,wanted,now)
+}
+
 pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Value>> {
+    let (slices,docs,tokens)=legacy(segments)?;
+    search_views(None,&slices,docs,tokens,q)
+}
+
+/// Route on the union of all operands. An AND branch that contains only
+/// one term can still change its global IDF even if it supplies no hits.
+pub(crate) fn routing_keys(q:&Search)->Result<Option<Vec<String>>> {
+    if q.vector.is_some() || q.explore || q.arabic {return Ok(None);}
+    let plan=Plan::parse(q)?;
+    if !plan.filters.is_empty() || plan.recent || plan.literals.iter().any(|a|a.prefix) {
+        return Ok(None);
+    }
+    let atoms=plan.atoms()?;
+    if atoms.is_empty() || atoms.iter().any(|a|a.terms.len()!=1) {return Ok(None);}
+    Ok(atoms.iter().map(|a|compile15::key(&a.terms,a.field)).collect())
+}
+
+pub(crate) fn search_runs(db:&Connection,runs:&[Arc<Run>],docs:u64,tokens:u64,q:&Search)
+    ->Result<Option<Value>> {
+    let segments=runs.iter().map(|r|match &r.resident {
+        Some(s)=>Slice::Hot(s,&r.deleted),
+        None=>Slice::Cold(r),
+    }).collect::<Vec<_>>();
+    let need_sql=q.evidence || q.evidence_only || runs.iter().any(|r|r.is_disk());
+    let _tx=if need_sql && db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+    search_views(Some(db),&segments,docs,tokens,q)
+}
+
+fn load_document(db:&Connection,id:i64,evidence:bool)->Result<Option<Doc>> {
+    let stats=db.prepare_cached(
+        "SELECT d.digest,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)
+         FROM docs d LEFT JOIN ranks r ON r.id=d.id WHERE d.id=?")?
+        .query_row([id],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,f64>(1)?,r.get::<_,f64>(2)?)))
+        .optional()?;
+    let Some((digest,seo,pagerank))=stats else {return Ok(None);};
+    let mut doc=display(crate::atlas_source::load(db,id)?,0,seo,pagerank,evidence);
+    doc.digest=digest.as_slice().try_into()?;
+    Ok(Some(doc))
+}
+
+fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,q:&Search)
+    ->Result<Option<Value>> {
     let start = Instant::now();
     if segments.is_empty() || q.vector.is_some() || q.arabic || q.explore
         || (!q.lexical && (std::env::var_os("SIFT_EMBED_URL").is_some()
@@ -393,7 +716,7 @@ pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Val
     let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field))
         .collect::<Option<Vec<_>>>() else { return Ok(None); };
     let wanted = if q.evidence_only { 0 } else { end };
-    let Some((points,count,partial)) = rank(segments,&plan,&atoms,&keys,wanted,store::now())?
+    let Some((points,count,partial)) = rank_views(db,segments,docs,tokens,&plan,&atoms,&keys,wanted,store::now())?
         else { return Ok(None); };
 
     let mut anchors = plan.terms.clone();
@@ -401,8 +724,17 @@ pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Val
     let mut hits = Vec::with_capacity(limit);
     let mut verified = 0;
     for p in points.iter().skip(if q.evidence_only {0} else {q.offset}) {
-        let seg = &segments[p.segment as usize];
-        let d = &seg.index.docs[p.doc as usize];
+        let hydrated;
+        let inspect=q.evidence || q.evidence_only;
+        let d=match segments[p.segment as usize] {
+            Slice::Hot(seg,_) if !inspect || db.is_none()=>&seg.index.docs[p.doc as usize],
+            _=>{
+                let Some(row)=load_document(db.context("missing shared source")?,p.id,inspect)?
+                    else {return Ok(None);};
+                hydrated=row;
+                &hydrated
+            }
+        };
         let (proof,snippet) = super::excerpt(d,&plan,&anchors,q.evidence || q.evidence_only,
                                             q.evidence_only,false);
         if q.evidence_only {
@@ -412,7 +744,7 @@ pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Val
             if verified<=q.offset { continue; }
         }
         hits.push(Hit {
-            id:seg.ids[p.doc as usize], url:d.url.clone(), title:d.title.clone(),
+            id:p.id, url:d.url.clone(), title:d.title.clone(),
             lang:d.lang.clone(), tier:d.tier.clone(), timestamp:d.timestamp, score:p.score,
             seo:d.seo, pagerank:d.pagerank, snippet, evidence:proof, source_group:None
         });
@@ -430,7 +762,6 @@ pub fn search_segments(segments:&[Arc<Segment>], q:&Search) -> Result<Option<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::Columns;
     use std::ops::Range;
 
     fn fixture(range:Range<u32>) -> Atlas {
@@ -457,6 +788,57 @@ mod tests {
     fn seg(range:Range<u32>) -> Result<Arc<Segment>> {
         let ids = range.clone().map(|n|i64::from(n)*11+41).collect();
         Ok(Arc::new(Segment::new(fixture(range),ids)?))
+    }
+
+    #[test]
+    fn disk_and_resident_runs_merge_tied_interleaved_ids_and_masks() -> Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let mut store=store::Store::open(tmp.path(),None)?;
+        crate::atlas_feed::init(&store.db,true)?;
+        for i in 1..=6 {
+            store.put(store::Document {
+                url:format!("https://example.test/items/{i}"),
+                title:"Test record".into(), lang:"en".into(), timestamp:123,
+                text:format!("stellar field item{i}{}",if i&1==0 {" red"} else {" sky"}),
+                ..store::Document::default()
+            })?;
+        }
+        let mut sets=Vec::new();
+        for first in [2,1] {
+            let path=tmp.path().join(format!("part-{first}"));
+            let ids=vec![first,first+2,first+4];
+            let mut columns=Columns::new();
+            let rows=vec![(0,5),(1,5),(2,5)];
+            columns.insert("stellar".into(),rows.clone());
+            if first==2 {columns.insert("red".into(),rows);}
+            crate::atlas_file::write(&path,&[10,100,10],&columns)?;
+            assert!(Run::open(&path,ids.clone(),vec![1,0],false,&store.db).is_err());
+            sets.push((path,ids));
+        }
+        // Each run retires ordinal 1, including its unusually large norm.
+        for mode in [[true,true],[false,false],[false,true]] {
+            let mut runs=Vec::new();
+            for ((path,ids),resident) in sets.iter().zip(mode) {
+                let base=Run::open(path,ids.clone(),vec![],resident,&store.db)?;
+                let run=base.remask(vec![2])?;
+                assert_eq!((base.len(),base.tokens()),(3,120));
+                assert!(Arc::ptr_eq(&base.directory,&run.directory));
+                assert!(run.remask(vec![0]).is_err());
+                assert_eq!((run.len(),run.tokens(),run.is_disk()),(2,20,!resident));
+                assert!(run.may_contain("stellar"));
+                runs.push(Arc::new(run));
+            }
+            for (query,expected) in [("stellar",vec![1,2,5,6]),("stellar -red",vec![1,5]),
+                                     ("stellar red",vec![2,6])] {
+                let q=Search{q:query.into(),lexical:true,..Search::default()};
+                let page=search_runs(&store.db,&runs,4,40,&q)?.unwrap();
+                assert_eq!(page["partial"],false);
+                let ids=page["results"].as_array().unwrap().iter()
+                    .map(|hit|hit["id"].as_i64().unwrap()).collect::<Vec<_>>();
+                assert_eq!(ids,expected);
+            }
+        }
+        Ok(())
     }
 
     #[test]

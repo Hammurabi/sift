@@ -1,0 +1,62 @@
+name: Million-page Balanced benchmark
+on:
+  push:
+    branches: [sift-0.17a]
+    paths: ['src/**', 'benchmarks/million17.py', 'Cargo.*', '.github/workflows/million17.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  million:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Record host and toolchain
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: cache
+        with:
+          key: scale-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ hashFiles('Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            target/release
+      - run: cargo build --release --locked --bin sift
+      - name: Save dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+      - name: Bundle notices with the tested binary
+        run: |
+          mkdir -p target/release/licenses
+          cp licenses/* target/release/licenses/
+      - uses: actions/upload-artifact@v5
+        with:
+          name: scale-binary
+          path: |
+            target/release/sift
+            target/release/licenses/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build, query and update one million pages
+        run: |
+          target/release/sift --version
+          python3 -I benchmarks/million17.py target/release/sift --pages 1000000 --output "$RUNNER_TEMP/million17.json"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: scale-million
+          path: ${{ runner.temp }}/million17.json
+          retention-days: 14
+          if-no-files-found: error

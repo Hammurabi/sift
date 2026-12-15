@@ -1071,7 +1071,7 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
             if ts != d.timestamp {
                 db.prepare_cached("UPDATE docs SET timestamp=? WHERE id=?")?
                     .execute(params![d.timestamp,id])?;
-                if feed { crate::atlas_feed::save(db, id, &crate::atlas_feed::encode(&d)?)?; }
+                if feed { crate::atlas_feed::save(db, id, &crate::atlas_source::retime(db,id,&d)?)?; }
             }
             return Ok(Outcome::Updated);
         }
@@ -1118,8 +1118,8 @@ fn write_weighted(db: &Connection, d: Document, pool: u64, novelty:f64,
         Some(terms) => (terms, host),
         None => (d.text.as_str(), d.url.as_str()),
     };
-    // The full source is additional storage, including on sparse tiers.
-    let payload = feed.then(|| crate::atlas_feed::encode(&d)).transpose()?;
+    // Store only the part of the full capture missing from this display.
+    let payload = feed.then(|| crate::atlas_source::encode(&d,kept)).transpose()?;
     let size = fixed + packed.len() + body_terms.len() / 3
         + payload.as_ref().map_or(0, Vec::len);
     let admission_quality=((d.quality+0.05)*novelty-0.05).max(0.0);

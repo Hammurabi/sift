@@ -49,6 +49,12 @@ struct Cli {
     /// Deadline per changed range. Bare numbers are seconds.
     #[arg(long, global=true, default_value="2m", value_parser=sift::live::duration)]
     snapshot_timeout: u64,
+    /// Maximum concurrent snapshot compilers (default up to four, memory and CPU limited).
+    #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(1..=16))]
+    snapshot_workers: Option<u32>,
+    /// Merge outstanding Atlas deltas during a manual atlas refresh.
+    #[arg(long, global=true)]
+    compact_atlas: bool,
     /// Select lexical evidence and display passages independently for automatic tiers.
     #[arg(long, global = true, conflicts_with_all = ["discovery", "balanced"])]
     impact: bool,
@@ -324,6 +330,9 @@ fn run() -> Result<Value> {
     let dir = args
         .dir
         .context("--dir <PATH> is required; no default data directory")?;
+    ensure!(!args.compact_atlas || matches!(args.action,Some(Action::Atlas{command:sift::atlas16::Command::Refresh})),
+            "--compact-atlas requires atlas refresh");
+    sift::live::configure(args.snapshot_workers,args.ram_mb,args.compact_atlas);
     if let Some(Action::SnapshotWorker {bucket,stage,allowance}) = &args.action {
         return sift::live::worker(&dir,*bucket,stage,*allowance);
     }

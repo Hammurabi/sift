@@ -17,6 +17,7 @@ use std::time::Instant;
 #[path = "atlas_rank.rs"]
 mod rank;
 pub use rank::{Segment,search_segments};
+pub(crate) use rank::{Run,search_runs,routing_keys};
 
 type Rows = Vec<(u32,u32)>;
 type Columns = BTreeMap<String,Rows>;
@@ -57,7 +58,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug,PartialEq)]
+#[derive(Debug,PartialEq,Default)]
 struct Doc {
     url:String, title:String, lang:String, tier:String,
     digest:[u8;32], timestamp:i64, len:u32,

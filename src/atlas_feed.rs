@@ -1,10 +1,8 @@
 //! Balanced source records for rebuilding immutable Atlas shards. The stored
 //! document display may be a short passage, so capture the accepted fields
 //! before discarding the input. All feed writes use the document transaction.
-use crate::store::Document;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -130,6 +128,33 @@ const QUEUE:&str="
     END;
 ";
 
+// New IDs grow monotonically. A watermark covers every append, so the
+// exceptional set only needs records for edits and withdrawals. The latest
+// publication number per bucket is sufficient to replay any missed updates.
+const DELTAS:&str="
+    CREATE TABLE atlas_touches(id INTEGER PRIMARY KEY);
+    CREATE TRIGGER atlas_touch_update AFTER UPDATE OF payload ON atlas_feed
+       WHEN old.payload<>new.payload BEGIN
+        INSERT INTO atlas_touches VALUES(new.id) ON CONFLICT DO NOTHING;
+    END;
+    CREATE TRIGGER atlas_touch_remove AFTER DELETE ON atlas_feed BEGIN
+        INSERT INTO atlas_touches VALUES(old.id) ON CONFLICT DO NOTHING;
+    END;
+    CREATE TABLE atlas_totals(id INTEGER PRIMARY KEY,documents INTEGER,tokens INTEGER,files INTEGER);
+    INSERT INTO atlas_totals VALUES(1,0,0,0);
+    CREATE TABLE atlas_editions(bucket INTEGER PRIMARY KEY,edition INTEGER NOT NULL,
+                                deferred INTEGER NOT NULL);
+    CREATE INDEX atlas_by_edition ON atlas_editions(edition);
+    CREATE INDEX atlas_deferred ON atlas_editions(bucket) WHERE deferred=1;
+    CREATE TRIGGER atlas_drop_totals AFTER DELETE ON atlas_publications BEGIN
+        DELETE FROM atlas_editions WHERE bucket=old.bucket;
+        UPDATE atlas_totals SET documents=documents-coalesce(json_extract(old.manifest,'$.docs'),0),
+                tokens=tokens-coalesce(json_extract(old.manifest,'$.tokens'),0),
+                files=files-coalesce(json_array_length(old.manifest,'$.parts'),0);
+    END;
+
+";
+
 pub(crate) fn status(db:&Connection)->Result<serde_json::Value> {
     if !db.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='atlas_pending'")?.exists([])? {
         return Ok(serde_json::Value::Null);
@@ -180,28 +205,14 @@ pub(crate) fn init(db: &Connection, requested: bool) -> Result<()> {
         if !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='atlas_pending'")?.exists([])? {
             db.execute_batch(QUEUE)?;
         }
+        if !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='atlas_editions'")?.exists([])? {
+            // Previous-format snapshots are rebuildable. Queue every prior
+            // range before installing the new incremental counters.
+            db.execute_batch("DELETE FROM atlas_publications;")?;
+            db.execute_batch(DELTAS)?;
+        }
     }
     Ok(())
-}
-
-#[derive(Serialize)]
-struct Record<'a> {
-    url: &'a str,
-    title: &'a str,
-    text: &'a str,
-    quality: f64,
-    lang: &'a str,
-    timestamp: i64,
-}
-
-pub(crate) fn encode(d: &Document) -> Result<Vec<u8>> {
-    let row = serde_json::to_string(&Record {
-        url: &d.url, title: &d.title, text: &d.text, quality: d.quality,
-        lang: &d.lang, timestamp: d.timestamp,
-    })?;
-    // Reuse the thread-local Zstandard context. Independent frames keep
-    // replacements and removals local to a single SQLite row.
-    crate::store::pack(&row)
 }
 
 pub(crate) fn save(db: &Connection, id: i64, data: &[u8]) -> Result<()> {
@@ -239,6 +250,7 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Document;
     use crate::store::{Outcome, Store};
     use serde_json::{json, Value};
 
@@ -304,9 +316,9 @@ mod tests {
     }
 
     fn record(db: &Connection, id: i64) -> Result<Value> {
-        let bytes: Vec<u8> = db.query_row(
-            "SELECT payload FROM atlas_feed WHERE id=?", [id], |r| r.get(0))?;
-        Ok(serde_json::from_slice(&zstd::bulk::decompress(&bytes,13 << 20)?)?)
+        let d = crate::atlas_source::load(db,id)?;
+        Ok(json!({"url":d.url,"title":d.title,"text":d.text,"quality":d.quality,
+                  "lang":d.lang,"timestamp":d.timestamp}))
     }
 
     #[test]
