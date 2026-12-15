@@ -126,7 +126,7 @@ fn phrases(words: &[String], postings: &[Rows], tape: &[u32], ends: &[usize])
             df += u32::from(events[i] >> 2 != events[i - 1] >> 2);
             i += 1;
         }
-        if df < support { continue; }
+        if df < support as u32 { continue; }
         let bytes = parts(events[first]).into_iter().filter(|&v| v != 0)
             .map(|v| word(v).len() as u32 + 1).sum::<u32>();
         // DF per estimated dictionary + posting byte. Fixed point and

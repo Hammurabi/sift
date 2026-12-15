@@ -427,10 +427,10 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
                 probe=Instant::now();
                 let pending=Store::reader(dir).ok().and_then(|s|s.db.query_row(
                     "SELECT count(*),EXISTS(SELECT 1 FROM atlas_editions WHERE deferred=1) FROM atlas_pending",
-                    [],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,bool>(1)?))).ok());
+                    [],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,bool>(1)?))).ok());
                 if let Some((n,deferred))=pending {
                     let seconds_left=next.saturating_duration_since(Instant::now()).as_secs_f64();
-                    if (n>0 && (n as f64*seconds*1.25>=seconds_left || n>=32*workers() as u64))
+                    if (n>0 && (n as f64*seconds*1.25>=seconds_left || n>=32*workers() as i64))
                         || (n==0 && deferred) {
                         next=Instant::now();
                     }
@@ -525,10 +525,12 @@ impl Reader {
         let mut force_disk=false;
         loop {
             let tx=s.db.unchecked_transaction()?;
-            let (generation,invalidated,bytes,docs,tokens,count,check_hits):(i64,i64,u64,u64,u64,usize,bool)=tx.query_row(
+            let (generation,invalidated,bytes,docs,tokens,count,check_hits):(i64,i64,i64,i64,i64,i64,bool)=tx.query_row(
                 "SELECT published, invalidated, bytes, documents, tokens, files, EXISTS(SELECT 1 FROM atlas_touches)
                  FROM atlas_clock,atlas_totals",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
             if old.generation==generation {return Ok(());}
+            let (bytes,docs,tokens,count)=(u64::try_from(bytes)?,u64::try_from(docs)?,
+                                          u64::try_from(tokens)?,usize::try_from(count)?);
             let disk=force_disk || docs.saturating_mul(1900)>limit as u64 ||
                 bytes.saturating_mul(5)>limit as u64 || (old.disk && old.docs<=docs);
             let reuse=old.disk==disk && old.generation<=generation;

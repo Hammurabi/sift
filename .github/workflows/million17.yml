@@ -26,6 +26,8 @@ jobs:
         id: cache
         with:
           key: scale-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            balanced-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-058cf3e8c15e9265f636b3a640de77ed3dadf244-
           path: |
             ~/.cargo/registry
             target/release
