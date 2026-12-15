@@ -13,6 +13,8 @@ The last column gives the maximum average cost that the page target would allow.
 
 The [0.9 replay](live.md#larger-collections) used 84,914,176 live bytes for 20,955 web pages, about **4,052 bytes per page** with default settings. Of those, 57,581,568 bytes belonged to index tables. The 120,000 generated pages needed 99,594,240 live bytes, about 830 each. Use the web figure for planning a similar crawl. A small generated vocabulary is much easier to compress.
 
+The [retention test](live.md#space-versus-supporting-text) measured 3,439 bytes per page with shared URL prefixes and a 256-byte display target. Even with zero display data, the measured index tables alone consume **2,748 bytes per page**, over three times the 877-byte target. Those tables also contain fixed overhead. Retest as vocabulary and host coverage change.
+
 ## Measured on SIFT 0.8
 
 Both the [paired comparison](https://github.com/Hammurabi/sift/actions/runs/49434714172) and [larger replay](https://github.com/Hammurabi/sift/actions/runs/49433595378) used fresh stores. The latter used the first 0.8 build with the same disk format. Sizes are SQLite live page counts after packing. The web prefix and complete object share input, so these two observations are correlated.

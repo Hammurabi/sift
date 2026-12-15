@@ -208,6 +208,8 @@ Source — [PISA, SIGIR 2025, Search Benchmark, the Game](https://pisa-engine.gi
 
 On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. SIFT has yet to reach that density on web data.
 
+In a [three-way storage test](docs/live.md#space-versus-supporting-text), sharing URL prefixes alone increased size slightly. Combining it with a 256-byte display target reduced the average to **3,439 bytes per page**. The top ten URLs stayed in order on all ten queries, but only 63 of 100 hits had supporting body text, down from 78. For citation-heavy searches, keep the default retention policy.
+
 [Capacity worksheet](docs/sizing.md) · [Test methodology and raw logs](docs/performance.md)
 
 ## How ranking works

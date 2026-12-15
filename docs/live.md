@@ -19,7 +19,7 @@ The [paired run](https://github.com/Hammurabi/sift/actions/runs/49443133278) bui
 
 The ten queries span a phrase, broad disjunctions, exclusion, a domain restriction and a title field. In each state SIFT checked the document set, candidate counts, pagination and ordered top ten IDs, URLs, titles and excerpts. A removal leaves 19,999 searchable documents. The collection was fixed during each measurement. A writer committing continuously can force more frequent cache misses.
 
-At 4,096 pending pages the measured throughput ratio was **4.08×**. Fully packed throughput was within 2% and p95 increased slightly. Both experiments used a small repeated query set. They do not predict latency for arbitrary public queries.
+At 4,096 pending pages the measured throughput ratio was **4.08×**. An [independent repeat](https://github.com/Hammurabi/sift/actions/runs/49444285628) on the same workload also rounded to 4.08×. Fully packed throughput was within 2% and p95 increased slightly. Both experiments used a small repeated query set. They do not predict latency for arbitrary public queries.
 
 ## Host writes
 
@@ -43,6 +43,20 @@ The [scale run](https://github.com/Hammurabi/sift/actions/runs/49443133266) meas
 | Web, 20,955 pages | 8,552 | 166 | 1,416 | 4,052 |
 
 The web sample is a useful counterexample. Large pending batches of long pages can exceed the [bounded overlay](index.md#one-score-across-old-and-new-pages). Consolidation still matters. The full web sample used 84,914,176 live bytes with default options, up from 84,832,256 in the [earlier 0.8 run](sizing.md#measured-on-sift-08). Budget for the frontier, graph and spare space separately.
+
+## Space versus supporting text
+
+In a [three-way replay](https://github.com/Hammurabi/sift/actions/runs/49444633254), a single download fed three independent stores. All 20,955 documents were indexed in each. The same ten lexical searches returned the same top ten URLs in order. We also requested evidence for every hit and counted how often the retained body spans covered the positive query. A URL may occur in several searches. This measures textual support for query terms, not factual correctness.
+
+| Configuration | Live bytes | Bytes/page | Hits with body support, out of 100 |
+| --- | ---: | ---: | ---: |
+| Default | 84,914,176 | 4,052 | 78 |
+| Shared URL prefixes | 85,344,256 | 4,073 | 78 |
+| Shared prefixes and a 256-byte display target | 72,065,024 | 3,439 | 63 |
+
+The dictionary for shared prefixes cost more than it saved here. Leave it off unless your own collection benefits. The combined settings saved **15.1%** versus the default at the cost of 15 fewer hits with body support. All three indexes used 57,581,568 bytes for posting and FTS tables. Shrinking snippets alone cannot reach the [storage target](sizing.md).
+
+An [earlier trial](https://github.com/Hammurabi/sift/actions/runs/49443926080) with the same 256-byte target dropped directly to compact summaries when a long passage exceeded its allowance. It retained verifiable body matches for just 3 of 100 hits. The revised policy first tries shorter passages ending at word boundaries. The additional 60 supported hits cost about 16 extra live bytes per indexed page across this sample. The default retention policy is unchanged.
 
 ## Reproduce
 

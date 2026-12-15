@@ -524,5 +524,212 @@
       "shared_chunks": 782,
       "stale_documents": 0
     }
-  ]
+  ],
+  "retention": {
+    "commit": "fa27332b54cbd3590db939b92da17fb5b008e16e",
+    "run": 49444633254,
+    "rows": [
+      {
+        "phase": "packed",
+        "bounds": {
+          "bound_hits": 43540,
+          "cache_bytes": 22352,
+          "candidates": 89710,
+          "invalidations": 0,
+          "metadata_lookups": 1080,
+          "pruned": 88630,
+          "queries": 100
+        },
+        "first_ids": [],
+        "iterations": 100,
+        "mode": "warm lexical, one client, top 10",
+        "p50_us": 733.4019999999999,
+        "p95_us": 1389.347,
+        "p99_us": 1452.172,
+        "queries": [
+          "news",
+          "information",
+          "travel",
+          "computer",
+          "contact",
+          "design",
+          "\"new york\"",
+          "science OR research",
+          "intitle:home",
+          "data -policy"
+        ],
+        "queries_per_second": 1317.3956910463648,
+        "results_returned": 1000,
+        "warmup": 10,
+        "index_bytes": 57581568,
+        "documents": 20955,
+        "used_bytes": 84914176,
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "blocks": 4547,
+        "format": "positional-v3",
+        "legacy_segments": 0,
+        "packed_documents": 20955,
+        "packed_payload_bytes": 54286944,
+        "pending_documents": 0,
+        "placements": 3586,
+        "reused_tokens": 234472,
+        "routing_bytes": 0,
+        "segments": 6,
+        "shared_bytes": 12079,
+        "shared_chunks": 782,
+        "stale_documents": 0,
+        "body_supported": 78
+      },
+      {
+        "phase": "prefixes",
+        "bounds": {
+          "bound_hits": 43540,
+          "cache_bytes": 22352,
+          "candidates": 89710,
+          "invalidations": 0,
+          "metadata_lookups": 1080,
+          "pruned": 88630,
+          "queries": 100
+        },
+        "first_ids": [],
+        "iterations": 100,
+        "mode": "warm lexical, one client, top 10",
+        "p50_us": 743.898,
+        "p95_us": 1400.033,
+        "p99_us": 1451.21,
+        "queries": [
+          "news",
+          "information",
+          "travel",
+          "computer",
+          "contact",
+          "design",
+          "\"new york\"",
+          "science OR research",
+          "intitle:home",
+          "data -policy"
+        ],
+        "queries_per_second": 1282.816663100864,
+        "results_returned": 1000,
+        "warmup": 10,
+        "index_bytes": 57581568,
+        "documents": 20955,
+        "used_bytes": 85344256,
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "blocks": 4547,
+        "format": "positional-v3",
+        "legacy_segments": 0,
+        "packed_documents": 20955,
+        "packed_payload_bytes": 54286944,
+        "pending_documents": 0,
+        "placements": 3586,
+        "reused_tokens": 234472,
+        "routing_bytes": 0,
+        "segments": 6,
+        "shared_bytes": 12079,
+        "shared_chunks": 782,
+        "stale_documents": 0,
+        "body_supported": 78
+      },
+      {
+        "phase": "prefixes-256",
+        "bounds": {
+          "bound_hits": 43540,
+          "cache_bytes": 22352,
+          "candidates": 89710,
+          "invalidations": 0,
+          "metadata_lookups": 1080,
+          "pruned": 88630,
+          "queries": 100
+        },
+        "first_ids": [],
+        "iterations": 100,
+        "mode": "warm lexical, one client, top 10",
+        "p50_us": 633.612,
+        "p95_us": 1359.942,
+        "p99_us": 1385.871,
+        "queries": [
+          "news",
+          "information",
+          "travel",
+          "computer",
+          "contact",
+          "design",
+          "\"new york\"",
+          "science OR research",
+          "intitle:home",
+          "data -policy"
+        ],
+        "queries_per_second": 1404.2028127193364,
+        "results_returned": 1000,
+        "warmup": 10,
+        "index_bytes": 57581568,
+        "documents": 20955,
+        "used_bytes": 72065024,
+        "tiers": {
+          "compact": 17,
+          "full": 848,
+          "passage": 20090
+        },
+        "blocks": 4547,
+        "format": "positional-v3",
+        "legacy_segments": 0,
+        "packed_documents": 20955,
+        "packed_payload_bytes": 54286944,
+        "pending_documents": 0,
+        "placements": 3586,
+        "reused_tokens": 234472,
+        "routing_bytes": 0,
+        "segments": 6,
+        "shared_bytes": 12079,
+        "shared_chunks": 782,
+        "stale_documents": 0,
+        "body_supported": 63
+      }
+    ]
+  },
+  "repeat_live": {
+    "commit": "327017dd5667ef5a26ad9593e8af5d033cd89f7b",
+    "run": 49444285628,
+    "ratios": [
+      {
+        "factor": 1.0105166419167793,
+        "pending": 0,
+        "retired": 0
+      },
+      {
+        "factor": 1.5342135695178154,
+        "pending": 0,
+        "retired": 1
+      },
+      {
+        "factor": 1.4586836357098854,
+        "pending": 1,
+        "retired": 0
+      },
+      {
+        "factor": 1.5437483312793472,
+        "pending": 128,
+        "retired": 0
+      },
+      {
+        "factor": 4.075542657496903,
+        "pending": 4096,
+        "retired": 0
+      },
+      {
+        "factor": 4.0774717454966325,
+        "pending": 4096,
+        "retired": 1
+      }
+    ]
+  }
 }
