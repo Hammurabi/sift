@@ -13,7 +13,7 @@ The last column gives the maximum average cost that the page target would allow.
 
 On [20,955 whole pages](release12.md#whole-pages), the full positional index tables alone used **2,748 bytes per page**. Keeping the positions while shortening the display text brought the complete live database to **3,246 bytes per page**. At the same average, 1.5 billion pages would need approximately 4.87 TB before additional operating space.
 
-Impact at a 512-byte target used about 716 live bytes per page and retained 41 of the 100 reference top-ten URLs. [Adding packed E5 vectors](release12.md#packed-vectors) brought the live footprint to about 785 bytes per page, leaving roughly 92 bytes per page below the 2 TB replacement threshold. This arithmetic assumes the same data mix. It excludes a large live frontier and any growth in link data, vocabulary or fragmentation. Short normalized passages use different URLs and represent much less text per record.
+Impact at a 512-byte target used about 716 live bytes per page and retained 41 of the 100 reference top-ten URLs. [Adding packed E5 vectors](release12.md#packed-vectors) brought the live footprint to about 784 bytes per page, leaving roughly 93 bytes per page below the 2 TB replacement threshold. This arithmetic assumes the same data mix. It excludes a large live frontier and any growth in link data, vocabulary or fragmentation. Short normalized passages use different URLs and represent much less text per record.
 
 ## Measured on SIFT 0.10
 

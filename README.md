@@ -4,14 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.11.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.12.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
-  <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2064%20bytes-146b61">
+  <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
-  <a href="docs/release11.md">What changed in 0.11</a> ·
+  <a href="docs/release12.md">What changed in 0.12</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -23,7 +23,7 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
-[**0.11 benchmarks**](#search-performance) · 3,709 warm top-ten queries/s on one logical CPU · 53.5% fewer host writes with direct packing on a separate whole-page test · [All eleven changes](docs/release11.md)
+[**0.12 benchmarks**](#search-performance) · 5,520 warm top-ten searches/s on one logical CPU · 41.6% smaller passage stores with full postings and shorter excerpts · [All eleven changes](docs/release12.md)
 
 Try it as an offline Arabic and English research library, a documentation search box or a source finder for a language model. The same executable runs on Windows and Linux. Docker, Chromium and model servers are optional.
 
@@ -69,7 +69,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.11 write. This upgrades the database to schema 8. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before opening it with a 0.12 writer. Commands including `serve`, `pack` and `check` can upgrade the database to schema 9. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 
@@ -77,6 +77,8 @@ The remaining examples assume `sift` is on your `PATH`.
 | --- | --- | --- |
 | Documentation and archives | Default | All indexed words and positions |
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
+| Full lexical search with shorter excerpts | `--impact` with `SIFT_IMPACT_POSTINGS_BYTES=0` | All indexed positions. Some matching words can fall outside the saved quote. |
+| Select terms by estimated ranking value | `--impact` | A phrase window plus selected occurrences. Some words and phrases may disappear. |
 | Mixed collections | `--balanced` | Full term frequencies on fitting bodies. Longer pages keep a passage and selected groups of occurrences. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
 
@@ -87,7 +89,17 @@ sift --dir D:\Discovery --discovery --target-page-bytes 640 --premium-percent 3 
 
 The second command starts live collection on a separate store. The 640-byte setting is a target. Discovery gives 3% of the estimated byte budget to eligible full pages by default. It can miss phrases, URL paths and words that fall outside selected passages. Reimport the original source to recover missing words. For answers that need a quote, use `--evidence-only`.
 
-**Balanced** starts with an 896-byte target. On one whole Common Crawl object it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
+**For research with citations**, start with default storage or try this full-posting configuration in a fresh directory. On the [held-out passage test](docs/release12.md#retained-evidence), it preserved all ordered results and returned the source with evidence on 417 of 500 queries, compared with 418 for the default.
+
+```sh
+SIFT_IMPACT_POSTINGS_BYTES=0 sift --dir ./papers --impact --display-budget-bytes 768 import pages.jsonl
+sift --dir ./papers pack
+sift --dir ./papers search storage --lexical --evidence-only
+```
+
+On PowerShell, set `$env:SIFT_IMPACT_POSTINGS_BYTES = '0'` before the import and use `Remove-Item Env:SIFT_IMPACT_POSTINGS_BYTES` afterward. The zero setting keeps every posting. Leaving the variable unset lets [Impact](docs/impact12.md) drop occurrences to save space.
+
+**Balanced** starts with an 896-byte target. On one whole Common Crawl object in 0.11 it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
 
 Pass the flags to each writer. Readers recognize all formats automatically. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
@@ -198,6 +210,51 @@ Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to 
 
 ### Nine engines on 100,000 web passages
 
+[48 trials](docs/comparison12.md) · [Raw results and hashes](docs/measurements-0.12.json) · [Reproduce locally](benchmarks/suite/protocol.md) · [Run in Actions](https://github.com/Hammurabi/sift/actions/workflows/suite.yml)
+
+**SIFT 0.12 served 5,520 warm searches/s with 0.548 ms p95 latency.** The same run measured 5,434 for 0.11 and 2,139 for 0.10. The gain over 0.11 was 1.6%. A separate generated workload with filters and exclusions slowed by 1.7%. [Workloads and limits](docs/release12.md#speed)
+
+![Median top-ten throughput and p95 latency over eleven rotated readers](docs/suite12-steady.svg)
+
+One serial client and one reader shared a logical CPU. Each reader returned up to ten ranked IDs per query after 10,080 warm-ups, then took each timing slot once across 11 rounds. The 13,200 measured requests per reader reuse 240 query patterns. Fetching text, producing snippets, network calls and model inference cost extra.
+
+| Reader | Median queries/s | Range across rounds | p95 |
+| --- | ---: | ---: | ---: |
+| SIFT 0.10 | 2,139 | 2,112–2,167 | 0.940 ms |
+| SIFT 0.11 | 5,434 | 5,409–5,450 | 0.561 ms |
+| **SIFT 0.12** | **5,520** | **5,471–5,533** | **0.548 ms** |
+| 0.12 exact + excerpt | 5,491 | 5,474–5,506 | 0.552 ms |
+| 0.12 Impact, sparse | 6,772 | 6,718–6,809 | 0.398 ms |
+| Tantivy | 6,463 | 6,419–6,517 | 0.337 ms |
+| PISA with fields, static | 16,758 | 16,532–16,902 | 0.190 ms |
+
+Tantivy led the readers that kept full positional coverage. PISA used a static index without positions. Sparse modes index fewer occurrences and can miss results.
+
+#### Disk use and relevance
+
+![Disk bytes per passage and indexing speed on identical input passages](docs/suite12-storage.svg)
+
+The default 0.12 store used **1,484 bytes per passage**. Full postings with shorter excerpts used **868**. Both scored 0.6093 on SciFact and 0.8270 on Arabic XQuAD by nDCG@10. Impact used 712 bytes and scored 0.5741 and 0.8306 respectively. Each web passage has a synthetic URL, a fixed title and at most 1,536 normalized body bytes. The two adapted relevance tests use separate, labeled datasets.
+
+![SciFact and Arabic XQuAD ranking comparisons](docs/suite12-quality.svg)
+
+The [sequential comparison](docs/comparison12.md#web-retrieval) includes SQLite and four loopback HTTP services. It measures a shorter warm-up on another host. [First pass, display lookup and concurrent writes](docs/comparison12.md#first-pass-and-display-lookup)
+
+### Whole pages and supporting text
+
+**Full postings with shorter excerpts saved 19.4% on 20,955 whole pages** and kept all ten ordered top-ten URL lists from 0.11. They used 3,246 live bytes per page. Sparse Impact at a 512-byte target reached 716 bytes and kept 41 of the 100 reference hits. These are agreements with an existing ranking. The queries have no relevance labels.
+
+**Packed hybrid search used 784 live bytes per page**, including a 64-byte sign code for every page and the lookup data. In the [paired test](docs/release12.md#whole-page-hybrid-trial), lexical search on that compact store shared 42 of 100 reference hits. Adaptive hybrid search on the same store shared 40. The separate [Arabic–English test](docs/release12.md#multilingual-search) measures whether a known translated paragraph appears in the results.
+
+![Whole-page storage and URL overlap, then evidence recovery on separate held-out passages](docs/coverage12.svg)
+
+On the separate passage test, a 64-byte display budget preserved all 10,240 ordinary rankings through rank 100. Only 68 of 500 queries returned the original source in the top ten when matching text was required. A 768-byte budget recovered 417. [Full budget sweep](docs/release12.md#retained-evidence) · [Packed vectors and multilingual retrieval](docs/release12.md#packed-vectors) · [Raw measurements](docs/evidence-0.12.json)
+
+<details>
+<summary><strong>Archived 0.11 comparison with nine engines</strong></summary>
+
+### Nine engines on 100,000 web passages
+
 [All 51 trials](docs/comparison11.md) · [Raw results and hashes](docs/measurements-0.11.json) · [Reproduce locally](benchmarks/suite/protocol.md) · [Run in Actions](https://github.com/Hammurabi/sift/actions/workflows/suite.yml)
 
 **Default SIFT 0.11 served 2.60× as many warm searches per second as 0.10.** This test returns up to ten ranked external IDs per request. One client and the reader share one logical CPU. Thirteen local readers take turns over the same 240 query patterns, with 10,080 warm-ups and 15,600 measured calls per reader. The workload favors repeated terms.
@@ -251,6 +308,8 @@ The [0.11 measurements](docs/release11.md) include one complete November 2026 Co
 The full staged index served **21.3% more searches per second** than 0.10 on this object. All ten ordered result lists matched. In a separate 10,000-document generated test that included filters and exclusions, throughput fell 1.8% from 496 to 487 searches/s. [Per-round numbers and input hashes](docs/measurements-0.11-replay.json)
 
 Use the full index when you need quotations. The two smaller modes can trade away relevant results. URL overlap measures how the result set changes. Judging relevance requires labeled queries.
+
+</details>
 
 <details>
 <summary><strong>Archived 0.10 comparison with nine engines</strong></summary>
@@ -378,7 +437,7 @@ Source — [PISA, SIGIR 2025, Search Benchmark, the Game](https://pisa-engine.gi
 
 ### Storage at web scale
 
-On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. The 0.10 and 0.11 Discovery experiments came in below that threshold on one WET object. A 0.11 Balanced run targeting 512 bytes used 819 live bytes per page with direct packing, but shared just 37 of the full index’s 100 top-ten URLs. **Billion-page capacity remains unproven.**
+On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. The 0.10 and 0.11 Discovery experiments came in below that threshold on one WET object. A [0.12 hybrid index](docs/release12.md#packed-vectors) using a 512-byte Impact target and packed 64-byte codes used about 784 live bytes per page on the same object. A 0.11 Balanced run targeting 512 bytes used 819 live bytes per page with direct packing, but shared just 37 of the full index’s 100 top-ten URLs. **Billion-page capacity remains unproven.**
 
 In a [three-way storage test](docs/live.md#space-versus-supporting-text), sharing URL prefixes alone increased size slightly. Combining it with a 256-byte display target reduced the average to **3,439 bytes per page**. The top ten URLs stayed in order on all ten queries, but only 63 of 100 hits had supporting body text, down from 78. For citation-heavy searches, keep the default retention policy.
 
@@ -409,7 +468,7 @@ sift --dir ./demo search storage --explore
 
 [Ranking and snippets](docs/ranking.md) · [Query operators](docs/api.md#query-language) · [Optional embeddings and reranking](docs/api.md#optional-hybrid-retrieval)
 
-Optional semantic retrieval supports 16, 32 and 64-byte vector codes, adaptive widths and reranking only the lexical candidates. A learned rotation improved 16-byte neighbor overlap on a synthetic test but lost to the default transform at 32 bytes. [Fit and evaluate a projection](docs/projections11.md)
+Optional semantic retrieval supports 16, 32 and 64-byte sign codes and a [48-byte learned residual code](docs/geometry12.md). A 64-byte code stores 512 sign bits. It discards coordinate magnitudes. [Packed vector routing](docs/vectorindex12.md) reduced the database cost of a 64-byte vector from 149 to 79 bytes including lookup structures on 10,000 synthetic vectors. [Adaptive fusion and Arabic–English retrieval](docs/hybrid12.md) use the same search API.
 
 ## Give an LLM a search tool
 
@@ -463,7 +522,12 @@ python -I tests/sites.py ./target/release/sift
 python -I tests/discovery.py ./target/release/sift
 python -I tests/api10.py ./target/release/sift
 python -I tests/ops10.py ./target/release/sift
+python -I tests/release11.py ./target/release/sift
+python -I tests/distill12.py ./target/release/sift
+python -I tests/hybrid12.py ./target/release/sift
 python -I benchmarks/suite/test_suite.py
+python -I benchmarks/test_quality12.py
+python -I benchmarks/test_evidence12.py
 ```
 
 Each index runs on one machine. SIFT ships without model weights or PDF extraction. The crawler has yet to demonstrate 2,500 useful pages per second on the public web. See the [comparison protocol](benchmarks/suite/protocol.md) and [earlier performance tests](docs/performance.md) before planning a deployment.

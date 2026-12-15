@@ -15,6 +15,21 @@ def require(condition, label):
 
 
 def validate(bundle):
+    controls = {"0.11-full", "0.12-full"}
+    expect = {
+        "wet": controls | {"0.12-direct", "0.12-tokens", "0.11-balanced", "0.12-balanced",
+                           "0.11-discovery", "0.12-discovery", "0.12-exact", "0.12-impact",
+                           "0.12-impact512"},
+        "sweep": controls | {f"0.12-postings-{n}" for n in (0,384,512,768,1024)}
+                          | {f"0.12-{w}256" for w in ("discovery","impact","balanced")},
+        "quality": controls | {"balanced", "discovery", "impact-exact", "impact", "distilled"},
+        "budgets": controls | {f"excerpt-{n}" for n in (64,256,512,768)}
+                            | {f"postings-{n}" for n in (384,512,768,1024)},
+    }
+    for name, keys in expect.items():
+        require(set(bundle[name]["runs"]) == keys, f"missing or extra {name} rows")
+    require(set(bundle["vectors"]) == {"0.11", "0.12", "packed128", "packed256", "packed512",
+                                      "residual"}, "vector controls")
     wet = bundle["wet"]
     sha = wet["runs"]["0.11-full"]["docs_sha256"]
     for experiment in (wet, bundle["sweep"]):
@@ -32,6 +47,8 @@ def validate(bundle):
             if key.endswith(("-full", "-exact", "-direct", "-tokens", "-postings-0")):
                 require(score["identical_lists"] == 10 and score["common_hits"] == 100, key)
     ref = bundle["quality"]
+    for version, digest in wet["meta"]["binary_sha256"].items():
+        require(ref["meta"]["binaries"][version+".0"] == digest, "page and passage binaries")
     for experiment in (ref, bundle["budgets"]):
         meta = experiment["meta"]
         for field in ("input_hashes", "test_inputs_sha256", "test_queries_sha256", "binaries"):
@@ -60,9 +77,13 @@ def validate(bundle):
                 0 <= row["recall10"] <= row["float_top10_in_100"] <= 1, key)
     cross = bundle["cross"]
     require(set(cross["runs"]) == {"ar-ar", "ar-en", "en-ar", "en-en"} and
-            len(cross["ranks"]) == 4, "XQuAD directions")
+            len(cross["ranks"]) == 4 and {row[0] for row in cross["ranks"]} == set(cross["runs"]),
+            "XQuAD directions")
     for direction, rows, columns in cross["ranks"]:
         require(len(rows) == len({row[0] for row in rows}) == 100, direction)
+        require(set(columns) == {"id", "cosine", "lexical", "lexical_or", "vector", "hybrid",
+                                 "adaptive", "packed", "residual"} and
+                set(cross["runs"][direction]["metrics"]) == set(columns) - {"id"}, direction)
         for key, metrics in cross["runs"][direction]["metrics"].items():
             ranks = [r[columns.index(key)] for r in rows]
             require(all(0 <= r <= 100 for r in ranks), key)
@@ -74,11 +95,20 @@ def validate(bundle):
     require(hybrid["documents"] == hybrid["vectors"] == 20955 and hybrid["docs_sha256"] == sha and
             hybrid["payload_bytes"] == 64 * hybrid["vectors"] and
             hybrid["hits"] == [10]*10 and all(hybrid["semantic"]), "hybrid coverage")
-    if "hybrid_vs_full" in hybrid:
-        require(hybrid["queries"] == wet["meta"]["queries"] and
-                hybrid["hybrid_vs_full"]["baseline_hits"] == 100 and
-                hybrid["lexical_vs_full"]["baseline_hits"] == 100 and
-                hybrid["full_bytes"] == wet["runs"]["0.12-full"]["used_bytes"], "hybrid controls")
+    require(hybrid["vector_index"]["layout"] == "packed" and
+            hybrid["vector_index"]["pending"] == 0 and
+            hybrid["encoder"]["model_sha256"] == cross["meta"]["encoder"]["model_sha256"] and
+            len(hybrid["semantic"]) == 10 and
+            isclose(hybrid["bytes_per_document"] * 20955, hybrid["used_bytes"]), "hybrid layout")
+    require(hybrid["queries"] == wet["meta"]["queries"] and
+            hybrid["hybrid_vs_full"]["baseline_hits"] == 100 and
+            hybrid["lexical_vs_full"]["baseline_hits"] == 100 and
+            hybrid["full_bytes"] == wet["runs"]["0.12-full"]["used_bytes"], "hybrid controls")
+    for name in ("hybrid_vs_full", "lexical_vs_full", "strict_vs_full"):
+        counts = hybrid[name]
+        require(counts["queries"] == 10 and
+                0 <= counts["common_hits"] <= min(counts["baseline_hits"], counts["hits"]) and
+                isclose(counts["fraction"], counts["common_hits"] / counts["baseline_hits"]), name)
 
 
 def chart(bundle):
