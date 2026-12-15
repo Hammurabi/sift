@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="510" viewBox="0 0 1160 510" role="img" aria-labelledby="title details">
+<title id="title">SIFT 0.21a storage and agreement with positional search</title>
+<desc id="details">Published bytes and peak bytes per page, then exact ordinary, strict, term and phrase lists. Original 20,955, 734.67, 872.46, 106/106, 106/106, 32/32, 16/16. 5 × 20,000, 741.82, 880.63, 307/320, 307/320, 160/160, 66/80. Global 100k, 745.25, 806.15, 55/64, 56/64, 27/32, 10/16. Global 1M, 748.84, 805.48, 58/64, 58/64, 24/32, 2/16.</desc>
+<rect x="0" y="0" width="1160.00" height="510" rx="12" fill="#f5f8fc"/>
+<text x="32" y="44" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="25" fill="#142e45">SIFT 0.21a</text>
+<text x="1128" y="42" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="15" fill="#475e74">COMMON CRAWL   /   2119122f</text>
+<rect x="30" y="62" width="1100.00" height="1" rx="3" fill="#cbd7e3"/>
+<text x="32" y="101" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="21" fill="#142e45">Total storage per page</text>
+<text x="651" y="101" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="21" fill="#142e45">Exact top-ten lists</text>
+<rect x="32" y="120" width="14.00" height="14" rx="3" fill="#265494"/>
+<text x="53" y="133" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="500" font-size="15" fill="#475e74">Published</text>
+<rect x="175" y="120" width="14.00" height="14" rx="3" fill="#00746a"/>
+<text x="196" y="133" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="500" font-size="15" fill="#475e74">Measured peak</text>
+<text x="595" y="133" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="500" font-size="15" fill="#475e74">B/page</text>
+<text x="704" y="133" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="15" fill="#475e74">Ordinary</text>
+<text x="840" y="133" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="15" fill="#475e74">Strict</text>
+<text x="949" y="133" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="15" fill="#475e74">Terms</text>
+<text x="1071" y="133" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="15" fill="#475e74">Phrases</text>
+<text x="32" y="183" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">Original 20,955</text>
+<rect x="209" y="154" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="154" width="218.20" height="19" rx="3" fill="#265494"/>
+<text x="595" y="170" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#265494">734.67</text>
+<rect x="402.04999999999995" y="153" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<rect x="209" y="178" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="178" width="259.12" height="19" rx="3" fill="#00746a"/>
+<text x="595" y="194" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#00746a">872.46</text>
+<rect x="431.75" y="177" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<text x="704" y="173" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">106/106</text>
+<rect x="659" y="184" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="659" y="184" width="90.00" height="8" rx="3" fill="#00746a"/>
+<text x="840" y="173" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">106/106</text>
+<rect x="795" y="184" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="795" y="184" width="90.00" height="8" rx="3" fill="#00746a"/>
+<text x="949" y="173" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">32/32</text>
+<rect x="904" y="184" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="904" y="184" width="90.00" height="8" rx="3" fill="#00746a"/>
+<text x="1071" y="173" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">16/16</text>
+<rect x="1026" y="184" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="1026" y="184" width="90.00" height="8" rx="3" fill="#00746a"/>
+<rect x="32" y="210" width="1096.00" height="1" rx="3" fill="#cbd7e3"/>
+<text x="32" y="254" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">5 × 20,000</text>
+<rect x="209" y="225" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="225" width="220.32" height="19" rx="3" fill="#265494"/>
+<text x="595" y="241" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#265494">741.82</text>
+<rect x="402.04999999999995" y="224" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<rect x="209" y="249" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="249" width="261.55" height="19" rx="3" fill="#00746a"/>
+<text x="595" y="265" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#00746a">880.63</text>
+<rect x="431.75" y="248" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<text x="704" y="244" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">307/320</text>
+<rect x="659" y="255" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="659" y="255" width="86.34" height="8" rx="3" fill="#265494"/>
+<text x="840" y="244" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">307/320</text>
+<rect x="795" y="255" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="795" y="255" width="86.34" height="8" rx="3" fill="#265494"/>
+<text x="949" y="244" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">160/160</text>
+<rect x="904" y="255" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="904" y="255" width="90.00" height="8" rx="3" fill="#00746a"/>
+<text x="1071" y="244" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">66/80</text>
+<rect x="1026" y="255" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="1026" y="255" width="74.25" height="8" rx="3" fill="#265494"/>
+<rect x="32" y="281" width="1096.00" height="1" rx="3" fill="#cbd7e3"/>
+<text x="32" y="325" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">Global 100k</text>
+<rect x="209" y="296" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="296" width="221.34" height="19" rx="3" fill="#265494"/>
+<text x="595" y="312" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#265494">745.25</text>
+<rect x="402.04999999999995" y="295" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<rect x="209" y="320" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="320" width="239.43" height="19" rx="3" fill="#00746a"/>
+<text x="595" y="336" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#00746a">806.15</text>
+<rect x="431.75" y="319" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<text x="704" y="315" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">55/64</text>
+<rect x="659" y="326" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="659" y="326" width="77.34" height="8" rx="3" fill="#265494"/>
+<text x="840" y="315" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">56/64</text>
+<rect x="795" y="326" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="795" y="326" width="78.75" height="8" rx="3" fill="#265494"/>
+<text x="949" y="315" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">27/32</text>
+<rect x="904" y="326" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="904" y="326" width="75.94" height="8" rx="3" fill="#265494"/>
+<text x="1071" y="315" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">10/16</text>
+<rect x="1026" y="326" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="1026" y="326" width="56.25" height="8" rx="3" fill="#265494"/>
+<rect x="32" y="352" width="1096.00" height="1" rx="3" fill="#cbd7e3"/>
+<text x="32" y="396" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">Global 1M</text>
+<rect x="209" y="367" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="367" width="222.41" height="19" rx="3" fill="#265494"/>
+<text x="595" y="383" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#265494">748.84</text>
+<rect x="402.04999999999995" y="366" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<rect x="209" y="391" width="297.00" height="19" rx="3" fill="#dfe8f1"/>
+<rect x="209" y="391" width="239.23" height="19" rx="3" fill="#00746a"/>
+<text x="595" y="407" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#00746a">805.48</text>
+<rect x="431.75" y="390" width="2.40" height="21" rx="0" fill="#a44b17"/>
+<text x="704" y="386" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">58/64</text>
+<rect x="659" y="397" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="659" y="397" width="81.56" height="8" rx="3" fill="#265494"/>
+<text x="840" y="386" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">58/64</text>
+<rect x="795" y="397" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="795" y="397" width="81.56" height="8" rx="3" fill="#265494"/>
+<text x="949" y="386" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">24/32</text>
+<rect x="904" y="397" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="904" y="397" width="67.50" height="8" rx="3" fill="#265494"/>
+<text x="1071" y="386" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-weight="700" font-size="16" fill="#142e45">2/16</text>
+<rect x="1026" y="397" width="90.00" height="8" rx="3" fill="#e1e9f1"/>
+<rect x="1026" y="397" width="11.25" height="8" rx="3" fill="#265494"/>
+<rect x="622" y="88" width="1.00" height="326" rx="3" fill="#cbd7e3"/>
+<rect x="32" y="436" width="1096.00" height="1" rx="3" fill="#cbd7e3"/>
+<text x="32" y="463" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="500" font-size="15" fill="#475e74">Orange marks show the targets of 650 B/page published and 750 B/page peak. Each bar starts at zero.</text>
+<text x="32" y="489" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-weight="500" font-size="15" fill="#475e74">The five collections use local rankings. The global runs share a 100,000-page prefix and use separate probes.</text>
+</svg>

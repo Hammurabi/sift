@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.20a-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.21a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -22,6 +22,23 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+## 0.21a reliability and scale experiment
+
+**Release checks failed.** SIFT kept the original positional rankings and reduced total published storage from 755.88 to 734.67 B/page. Storage, memory, publication time and generalization still miss the release goals. The new reader can run independently while the collector pauses or restarts.
+
+| Collection | Published B/page | Peak B/page | Ordinary | Strict | Terms | Phrases |
+|---|---:|---:|---:|---:|---:|---:|
+| Original 20,955 | 734.67 | 872.46 | 106/106 | 106/106 | 32/32 | 16/16 |
+| 5 × 20,000 | 741.82 | 880.63 | 307/320 | 307/320 | 160/160 | 66/80 |
+| Global 100k | 745.25 | 806.15 | 55/64 | 56/64 | 27/32 | 10/16 |
+| Global 1M | 748.84 | 805.48 | 58/64 | 58/64 | 24/32 | 2/16 |
+
+The last four columns count exact ordered URL lists against full positional search. The original term and phrase lists contain **224/224** and **28/28** shared hits. The five 20,000-page collections reuse the 0.20a holdout. The separate global test grows a fresh store from 100,000 to one million pages. The two global rows overlap.
+
+![Storage and agreement with full positional search](docs/snapshot21.svg)
+
+[Measurements and release decision](docs/snapshot21.md) · [Storage and recovery](docs/recovery21.md) · [Ubuntu service pair](deploy/ubuntu/split21.md) · [Release checks](docs/gates-0.21a.json)
 
 ## 0.20a snapshot experiment
 
