@@ -62,13 +62,32 @@ pub(crate) fn stats(db: &Connection) -> Result<Value> {
         out["forward_references"]=json!(references);
         out["packed_payload_bytes"]=json!(out["packed_payload_bytes"].as_i64().unwrap_or(0)+tape_bytes);
     }
+    out["segment_cache"]=crate::segments::stats();
     Ok(out)
 }
 
-// Cache only immutable data, keyed by the hash of the actual stored bytes.
-// Deletions belong to the read snapshot. Readers share a configured RAM budget.
+// A pinned read-only transaction can use the store/layout key. On legacy
+// stores or writable connections keep checking the actual bytes on every
+// read. Both paths share one budget and never cache a masked document map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapKey {
+    Sealed(crate::segments::Identity, i64),
+    Content(blake3::Hash, u64),
+}
+
 thread_local! {
-    static MAPS: RefCell<Vec<(blake3::Hash, Rc<Map>, u64)>> = const { RefCell::new(Vec::new()) };
+    static MAPS: RefCell<Vec<(MapKey, Rc<Map>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cached_map(key: MapKey) -> Option<Rc<Map>> {
+    MAPS.with(|cell| {
+        let mut maps=cell.borrow_mut();
+        let i=maps.iter().rposition(|(k,_)| *k==key)?;
+        let entry=maps.remove(i);
+        let map=Rc::clone(&entry.1);
+        maps.push(entry);
+        Some(map)
+    })
 }
 
 #[derive(Default, Clone)]
@@ -170,6 +189,12 @@ impl Map {
     }
 
     fn immutable(db:&Connection, seg:i64, cache:bool) -> Result<Rc<Self>> {
+        let pinned=if cache {crate::segments::current(db).map(|e| MapKey::Sealed(e,seg))} else {None};
+        if let Some(key)=pinned {
+            let hit=cached_map(key);
+            crate::segments::count_map(hit.is_some());
+            if let Some(map)=hit { return Ok(map); }
+        }
         let mut stmt = db.prepare_cached(
             "SELECT slots,lo,hi,tokens,data FROM packed_segments JOIN packed_maps USING(seg) WHERE seg=?")?;
         let mut rows = stmt.query([seg])?;
@@ -177,35 +202,30 @@ impl Map {
         let data=row.get_ref(4)?.as_blob()?;
         let n=row.get::<_,u32>(0)? as usize;
         let tokens=row.get::<_,i64>(3)? as u64;
-        let hash=cache.then(||blake3::hash(data));
-        let hit=hash.and_then(|key| MAPS.with(|cell| {
-            let mut maps=cell.borrow_mut();
-            let i=maps.iter().rposition(|(h,_,t)| *h==key && *t==tokens)?;
-            let entry=maps.remove(i);
-            let map=Rc::clone(&entry.1);
-            maps.push(entry);
-            Some(map)
-        }));
+        let hash=(cache && pinned.is_none()).then(||MapKey::Content(blake3::hash(data),tokens));
+        let hit=hash.and_then(cached_map);
+        let fresh=hit.is_none();
         let map=if let Some(m)=hit { m } else {
             let m=Rc::new(Self::unpack(data,n)?);
             ensure!(m.total()==tokens,"invalid segment token count");
-            if let Some(key)=hash {
-                MAPS.with(|cell| {
-                    let mut maps=cell.borrow_mut();
-                    let mut size=n+maps.iter().map(|(_,m,_)|m.ids.len()).sum::<usize>();
-                    let cap=crate::memory::map_bytes()/24;
-                    if n>cap { return; }
-                    while size>cap || maps.len()>=256 {
-                        size-=maps.remove(0).1.ids.len();
-                    }
-                    maps.push((key,Rc::clone(&m),tokens));
-                });
-            }
             m
         };
         ensure!(map.ids.len()==n && map.ids[0]==row.get::<_,i64>(1)? &&
             map.ids.last()==Some(&row.get(2)?) && tokens<=MAX_TOKENS,
             "invalid segment bounds");
+        if let Some(key)=pinned.or(hash).filter(|_|fresh) {
+            MAPS.with(|cell| {
+                let mut maps=cell.borrow_mut();
+                let charge=|m:&Map| 192 + 12*m.ids.len();
+                let cap=crate::memory::map_bytes()/2;
+                if charge(&map)>cap { return; }
+                let mut size=charge(&map)+maps.iter().map(|(_,m)|charge(m)).sum::<usize>();
+                while size>cap || maps.len()>=256 {
+                    size-=charge(&maps.remove(0).1);
+                }
+                maps.push((key,Rc::clone(&map)));
+            });
+        }
         Ok(map)
     }
 
@@ -481,7 +501,7 @@ fn rewrite(db:&Connection, inputs:&[i64]) -> Result<()> {
 // A slot containing a long obsolete article can outweigh many short pages.
 // The token-weighted estimate uses the real compressed run size including
 // placement and filter overhead. The shortlist limits map reads per pass.
-fn reclaim_candidate(db:&Connection, force:bool)->Result<Option<i64>> {
+fn reclaim_candidate(db:&Connection, force:bool, max_input:u64)->Result<Option<i64>> {
     if force {
         return Ok(db.query_row("SELECT seg FROM packed_dead LIMIT 1",[],|r|r.get(0)).optional()?);
     }
@@ -496,6 +516,7 @@ fn reclaim_candidate(db:&Connection, force:bool)->Result<Option<i64>> {
     while let Some(row)=rows.next()? {
         let (seg,slots,tokens,bytes,dead):(i64,i64,i64,i64,i64)=
             (row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?);
+        if u64::try_from(bytes)? > max_input {continue;}
         if dead==slots {return Ok(Some(seg));}
         ensure!(slots>dead && tokens>0 && bytes>=0,"invalid compaction statistics");
         let retained=Map::read(db,seg)?.total();
@@ -514,20 +535,31 @@ fn reclaim_candidate(db:&Connection, force:bool)->Result<Option<i64>> {
 }
 
 fn compact_one(db:&Connection, force:bool) -> Result<bool> {
+    let budget=if force {u64::MAX} else {crate::wear::merge_budget()};
+    compact_with_budget(db,force,budget)
+}
+
+// The old and replacement pages can both dirty the pager, plus metadata
+// and indexes. Charge two input bytes plus 32 KiB per selected operation.
+// This is an admission estimate, separate from measured WAL accounting.
+const MERGE_FIXED:u64=32*1024;
+fn compact_with_budget(db:&Connection, force:bool, budget:u64) -> Result<bool> {
+    if budget<=MERGE_FIXED {return Ok(false);}
+    let max_input=(budget-MERGE_FIXED)/2;
     let tx=db.unchecked_transaction()?;
     // Reserve the writer before selecting inputs. All live readers keep the
     // previous complete version until the segment swap commits.
     tx.execute("UPDATE packed_state SET stale=stale WHERE id=1",[])?;
-    let dirty=reclaim_candidate(&tx,force)?;
+    let dirty=reclaim_candidate(&tx,force,max_input)?;
     let mut selected=Vec::new();
     if let Some(seg)=dirty { selected.push(seg); }
     else {
         // Adjacent only. A geometric size ratio avoids repeatedly rewriting
         // a large run whenever a much smaller tail is sealed.
-        let mut q=tx.prepare("SELECT seg,slots,tokens,bytes,
+        let mut q=tx.prepare("SELECT s.seg,slots,tokens,bytes+CASE WHEN ?1 THEN 0 ELSE coalesce(c.shared+c.filters,0) END,
             EXISTS(SELECT 1 FROM packed_dead d WHERE d.seg=s.seg)
-            FROM packed_segments s ORDER BY hi")?;
-        let mut rows=q.query([])?;
+            FROM packed_segments s LEFT JOIN packed_cost c USING(seg) ORDER BY hi")?;
+        let mut rows=q.query([force])?;
         let mut prev:Option<(i64,usize,u64,i64)>=None;
         let mut best=u64::MAX;
         while let Some(row)=rows.next()? {
@@ -540,7 +572,7 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
                 let cost=bytes.saturating_add(size);
                 let weight=if force {t+u} else {cost as u64};
                 if m+n<=MAX_DOCS && t+u<=MAX_TOKENS && cost<=2*AUTO_ESTIMATE
-                    && (force || m.max(n)<=m.min(n)*3) && weight<best {
+                    && (force || m.max(n)<=m.min(n)*3 && u64::try_from(cost)?<=max_input) && weight<best {
                     // Merge the lightest adjacent pair first, avoiding repeated
                     // rewrites of an already large prefix during manual packing.
                     selected.clear();
@@ -560,14 +592,35 @@ fn compact_one(db:&Connection, force:bool) -> Result<bool> {
         }
     }
     if selected.is_empty() { return Ok(false); }
+    let mut input=0u64;
+    if !force && budget!=u64::MAX {
+        let forward=tx.prepare_cached(
+            "SELECT 1 FROM sqlite_schema WHERE name='packed_parts' AND type='table'")?.exists([])?;
+        for &id in &selected {
+            let bytes:i64=tx.query_row("SELECT bytes+coalesce(c.shared+c.filters,0)
+                FROM packed_segments LEFT JOIN packed_cost c USING(seg) WHERE seg=?",
+                [id],|r|r.get(0))?;
+            input=input.saturating_add(u64::try_from(bytes)?);
+            if forward {
+                // Charge every reference, including currently shared frames.
+                let tape:i64=tx.query_row("SELECT coalesce(sum(length(frame)),0)
+                    FROM packed_parts JOIN packed_forward USING(hash) WHERE seg=?",
+                    [id],|r|r.get(0))?;
+                input=input.saturating_add(u64::try_from(tape)?);
+            }
+        }
+        if input>max_input { return Ok(false); }
+    }
     rewrite(&tx,&selected)?;
     tx.commit()?;
+    if !force && budget!=u64::MAX {crate::wear::merged(MERGE_FIXED+2*input);}
     Ok(true)
 }
 
 pub(crate) fn maintain(db:&Connection) -> Result<()> {
     let info=state(db)?;
     if info.0>=4096 || info.1>=AUTO_ESTIMATE { rollover(db,i64::MAX,false)?; }
+    crate::wear::collect(db);
     compact_one(db,false)?;
     Ok(())
 }
@@ -893,6 +946,7 @@ impl<'a> Filter<'a> {
 pub(crate) fn search_bounded(db:&Connection, atoms:&[Atom], expr:&Expr, filters:&str,
                      args:&[Sql], limit:usize, k:usize)->Result<Vec<(i64,f64)>> {
     if limit==0 {return Ok(vec![]);}
+    let _immutable=crate::segments::open(db)?;
     let routes=routing::Routes::new(db,atoms)?;
     let mut heap:BinaryHeap<Ranked>=BinaryHeap::with_capacity(limit);
     let mut filter=if filters.is_empty() {None} else {
@@ -1164,6 +1218,57 @@ mod tests {
     }
 
     #[test]
+    fn pinned_maps_and_impacts_keep_live_deletions_and_detect_direct_repairs() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let mut writer=Store::open(dir.path(),None)?;
+        writer.put_batch((1..=128).map(page).collect())?;
+        writer.pack()?;
+        let reader=Store::reader(dir.path())?;
+        let seg:i64=writer.db.query_row("SELECT seg FROM packed_segments",[],|r|r.get(0))?;
+        let terms=[Atom{terms:vec!["daily".into()],field:None,prefix:false}];
+        let run=||search(&reader.db,&terms,&Expr::Atom(0),"",&[],200);
+        assert!(crate::segments::open(&reader.db)?.is_none());
+        let tx=reader.db.unchecked_transaction()?;
+        let before=run()?;
+        assert_eq!(before.len(),128);
+        let first={
+            let _guard=crate::segments::open(&tx)?.context("no cache scope")?;
+            let m=Map::immutable(&tx,seg,true)?;
+            assert!(Rc::ptr_eq(&m,&Map::immutable(&tx,seg,true)?));
+            assert!(crate::segments::lookup(&tx,seg,"daily").is_some());
+            m
+        };
+        writer.block(&page(7).url)?;
+        assert_eq!(before,run()?);
+        tx.commit()?;
+        let tx=reader.db.unchecked_transaction()?;
+        let after=run()?;
+        assert_eq!(after.len(),127);
+        assert!(after.iter().all(|r|r.0!=7));
+        {
+            let _guard=crate::segments::open(&tx)?.context("no cache scope")?;
+            assert!(Rc::ptr_eq(&first,&Map::immutable(&tx,seg,true)?));
+        }
+        tx.commit()?;
+        let broken=writer.db.unchecked_transaction()?;
+        assert!(crate::segments::open(&broken)?.is_none());
+        broken.execute("UPDATE packed_maps SET data=zeroblob(length(data))",[])?;
+        broken.rollback()?;
+        let tx=reader.db.unchecked_transaction()?;
+        {
+            let _guard=crate::segments::open(&tx)?.context("no cache scope")?;
+            assert!(Rc::ptr_eq(&first,&Map::immutable(&tx,seg,true)?));
+        }
+        tx.commit()?;
+        writer.db.execute("UPDATE packed_maps SET data=zeroblob(length(data))",[])?;
+        let tx=reader.db.unchecked_transaction()?;
+        let _guard=crate::segments::open(&tx)?.context("no cache scope")?;
+        assert!(crate::segments::lookup(&tx,seg,"daily").is_none());
+        assert!(Map::immutable(&tx,seg,true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn signed_deltas_validate_unique_ids_and_preserve_range() -> Result<()> {
         let m=Map { ids:vec![4,7,10,19,i64::MAX], lengths:vec![20,31,42,53,64] };
         let (data,lens)=m.permuted(&[0,3,1,2,4])?;
@@ -1387,7 +1492,9 @@ mod tests {
         let second:i64=s.db.query_row("SELECT seg FROM packed_segments WHERE hi=200",[],|r|r.get(0))?;
         for id in 1..=14 {s.block(&page(id).url)?;}
         s.block(&page(101).url)?;
-        assert_eq!(reclaim_candidate(&s.db,false)?,Some(second));
+        assert_eq!(reclaim_candidate(&s.db,false,u64::MAX)?,Some(second));
+        assert!(!compact_with_budget(&s.db,false,MERGE_FIXED+2)?);
+        assert_eq!(stats(&s.db)?["segments"],2);
         assert!(compact_one(&s.db,false)?);
         check(&s.db)
     }

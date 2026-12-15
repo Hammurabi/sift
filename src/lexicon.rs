@@ -497,8 +497,30 @@ pub(crate) fn lookup(db: &Connection, seg: i64, term: &str, prefix: bool,
 }
 
 pub(crate) fn lookup_impacts(db: &Connection, seg: i64, term: &str, prefix: bool,
-                             visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
-    read::<false>(db, seg, term, prefix, visit)
+                             mut visit: impl FnMut(&str, u32, &[u8]) -> Result<bool>) -> Result<()> {
+    if prefix { return read::<false>(db, seg, term, true, visit); }
+    if let Some(hit) = crate::segments::lookup(db, seg, term) {
+        visit(term, hit.df, &hit.data)?;
+        return Ok(());
+    }
+    read::<false>(db, seg, term, false, |key, df, list| {
+        let more = visit(key, df, list)?;
+        crate::segments::admit(db, seg, key, df, list)?;
+        Ok(more)
+    })
+}
+
+/// Stream verified primary lists to the optional scoring index. External
+/// position pages remain exclusively in the primary store.
+pub(crate) fn visit_scoring(data: &[u8], last: &str,
+        mut emit: impl FnMut(&str, u32, &[u8]) -> Result<()>) -> Result<()> {
+    verify(data)?;
+    let page = decode(data)?;
+    page.check_last(last)?;
+    for (i, e) in page.entries.iter().enumerate() {
+        emit(page.key(e), e.df, page.list(i))?;
+    }
+    Ok(())
 }
 
 fn read<const POSITIONS: bool>(db: &Connection, seg: i64, term: &str, prefix: bool,
@@ -536,7 +558,7 @@ fn read<const POSITIONS: bool>(db: &Connection, seg: i64, term: &str, prefix: bo
         let more = page.visit(term, prefix, &mut emit)?;
         if !prefix {
             READER.with(|cell| cell.borrow_mut().admit(hash, page, data[3]&1 != 0,
-                crate::memory::dictionary_bytes()));
+                crate::segments::dictionary_bytes()));
         }
         if !more || !last.starts_with(term) { break; }
         prev.clear();

@@ -22,6 +22,9 @@ LABEL = {
 KEYS = [key for group in GROUPS.values() for key in group]
 SETS = ("web", "scifact", "arabic")
 RAW = "measurements-suite.json"
+SCHEMA = 1
+SPARSE = ("discovery",)
+ROTATIONS = 8
 
 
 def read(path):
@@ -53,14 +56,14 @@ def load(source):
         steady = path.with_name("steady.txt")
         if steady.exists() and name == "web":
             runs = [json.loads(s[7:]) for s in steady.read_text().splitlines() if s.startswith("STEADY ")]
-            if len(runs) != 8:
-                raise ValueError("expected eight rotated readers")
+            if len(runs) != ROTATIONS:
+                raise ValueError("incomplete set of rotated readers")
             data[name]["steady"] = {r["engine"]: r for r in runs}
-    return {"schema": 1, "corpora": data}
+    return {"schema": SCHEMA, "corpora": data}
 
 
 def check_steady(rows, web):
-    expected = {*GROUPS["Local readers"], "pisa", "discovery"}
+    expected = set(KEYS) - set(GROUPS["Loopback HTTP"])
     if set(rows) != expected:
         raise ValueError("incomplete rotation")
     for key, r in rows.items():
@@ -70,7 +73,7 @@ def check_steady(rows, web):
                 or r["queries_sha256"] != ref["queries_sha256"]
                 or r["n"] != ref["n"] or r["queries"] != ref["queries"]
                 or r["cpu"] != rows["sift"]["cpu"] or r["warmup"] != 10080
-                or len(r["runs"]) != 8 or r["timings"]["n"] != 9600
+                or len(r["runs"]) != ROTATIONS or r["timings"]["n"] != ROTATIONS*1200
                 or r["qps"] != median(t["qps"] for t in r["runs"])
                 or any(t["n"] != 1200 or t["hits"] != ref["warm"]["hits"] * 5 for t in r["runs"])):
             raise ValueError(f"{key} invalid long warm-up or unmatched inputs")
@@ -97,7 +100,7 @@ def rotated(rows):
 
 def validate(bundle):
     data = bundle["corpora"]
-    if bundle["schema"] != 1 or set(data) != set(SETS):
+    if bundle["schema"] != SCHEMA or set(data) != set(SETS):
         raise ValueError("expected web, scifact and arabic")
     reference = data["web"]["results"]
     if set(reference) != set(KEYS):
@@ -113,7 +116,7 @@ def validate(bundle):
                 raise ValueError("recovery control mismatch")
         subset = dict(data["web"], results={**reference, **controls})
         del subset["recovery"]
-        validate({"schema": 1, "corpora": {**data, "web": subset}})
+        validate({"schema": SCHEMA, "corpora": {**data, "web": subset}})
     for name, trial in data.items():
         meta, rows = trial["meta"], trial["results"]
         if meta["dataset"] != name or set(rows) != set(KEYS):
@@ -135,7 +138,7 @@ def validate(bundle):
                     or not isclose(raw["input_bytes"]/s["total_bytes"], s["input_to_store"])):
                 raise ValueError(f"{tag} invalid totals")
             if (not 0 <= check["exact"] <= check["tested"] or check["tested"] < min(n, 64)
-                    or (key != "discovery" and check["tested"] != check["exact"])):
+                    or (key not in SPARSE and check["tested"] != check["exact"])):
                 raise ValueError(f"{tag} field checks failed")
             if (warm["n"] != 3*q or len(warm["runs"]) != 3 or warm["qps"] != median(warm["runs"])
                     or r["first"]["n"] != q or r["display"]["n"] != q):
@@ -183,7 +186,8 @@ def chart(title, sub, footer, left, right, replay=False):
         y += 44
         for key in engines:
             color = {"sift": "#56dcc4", "tokens": "#56dcc4", "sift09": "#9fb0c8",
-                     "discovery": "#ffc478", "pisa": "#c1b3ff"}.get(key, "#87b3f6")
+                     "discovery": "#ffc478", "balanced": "#ffd999", "sift10": "#9fb0c8",
+                     "direct": "#51dec1", "mapped": "#51dec1", "pisa": "#c1b3ff"}.get(key, "#87b3f6")
             original = {"sift2": "sift", "elastic2": "elastic"}.get(key, key)
             if key == "sift2":
                 color = "#56dcc4"

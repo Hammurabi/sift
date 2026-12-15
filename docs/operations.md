@@ -33,7 +33,7 @@ To restore, keep the original store untouched. Stop writers, copy the complete b
 
 ### Upgrade and consolidate
 
-Stop all processes and back up the directory before the first write with this release. This write upgrades the schema to version 7. Upgrade every reader before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
+Stop all processes and back up the directory before the first write with this release. This write upgrades the schema to version 8. Upgrade every reader before resuming writes. Existing segments stay readable in place. To downgrade, restore the backup.
 
 ```sh
 sift --dir ./sift-data pack
@@ -55,7 +55,7 @@ At high occupancy, an incoming record can displace up to eight less useful pages
 
 The writer samples small windows of newly indexed bodies into a 64 KiB session-local frequency sketch. Once it has enough observations, familiar wording can reduce admission value by up to 20%. The ranking delivered to search clients keeps the original quality score. When space is tight, the writer sorts up to 32 eviction candidates again using their current PageRank and SEO. The base utility is `(adjusted quality + 0.05) / sqrt(estimated bytes)`. The protection multiplier is `1 + 0.35 × PageRank + 0.10 × SEO` for these candidates. It affects replacement only.
 
-Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. The model starts fresh on restart. Neither model needs a training service or a search log.
+Continuous discovery uses up to 4,096 tagged buckets, grouped by origin, first path directory and presence of a query string. It learns the fraction of successful new captures and changed revisits, along with decoded response size. A smoothed estimate favors productive URL families. Only eligible new discoveries receive the adjustment. Existing retry deadlines, sitemap hints, robots decisions and host limits still apply. Skim saves family counters in batches and restores them on restart. Optional `--learn-misses` feedback uses temporary hashes of words from unsuccessful searches in the same process. [Scheduling, privacy and storage](crawler11.md)
 
 ### Choosing what to store
 
@@ -69,7 +69,7 @@ These three options are independent.
 
 * **URL prefixes.** Set `init --compact-urls` when creating a directory. The document table and its unique index reuse an exact prefix for eligible URLs, usually the scheme, host and first directory. Search, links, queue and removal requests use original canonical URLs. This can cost more space on collections with many unrelated hosts. Check `stats.compact_urls`. An existing plain store cannot be switched in place.
 * **Display text.** `--display-budget-bytes N` accepts 64–2,097,152. Set it on each writer that should use it. For an automatic tier, SIFT prices the encoded title and body against `N × (0.5 + quality) × novelty`. It tries full text and a passage of up to 1,536 bytes. When these exceed the allowance, SIFT estimates a shorter passage from the measured byte cost and ends it at a complete word where possible. It can fall back to a compact summary. The target is soft and excludes postings, URL, metadata, SQLite and later grouping. Explicit tiers win. Reprocessing unchanged pages with a changed policy can change the stored excerpt. The ordinary writer retains positions from the entire indexed text. [Discovery](density.md) can omit positions. Shorter copies can leave fewer hits eligible for `--evidence-only`.
-* **Direct packing.** Set `--direct-pack` after `import` or `seed`, or on automatic mode for WET ingestion. A temporary in-memory FTS table supplies token positions before publication. This can save disk writes at the cost of extra temporary memory and more small segments. Measure the entire import and final consolidation on your data.
+* **Direct packing.** Large files and WET batches can now take this path automatically. Force `--direct-pack` after `import` or `seed`, or on automatic mode for WET ingestion. Set `--staged` to opt out of automatic selection. See [the thresholds and measurements](release11.md#bulk-ingestion). A temporary in-memory FTS table supplies token positions before publication. This can save disk writes at the cost of extra temporary memory and more small segments. Measure the entire import and final consolidation on your data.
 
 ## Memory budget
 
@@ -331,9 +331,9 @@ Open **Index statistics** to compare outstanding jobs with the worker limit. Wat
 
 Use `--news-refresh-minutes 30` in automatic mode or after `crawl` to cap the normal successful revisit interval for RSS, Atom, sitemap XML and pages published in the past 48 hours. The default of zero disables this override. Values from 5 to 1,440 minutes preserve retry schedules and site limits. See [discovery and revisits](crawl10.md).
 
-New URLs can receive a head start of up to 30 minutes. Skim samples at most four low-priority links per parent to limit pagination and calendar traps. A small rank-four model combines origin, directory and URL shape to adjust future discovery priority. Sampled word sequences give a hint that a story repeats earlier reporting. A similarity hint alone cannot remove a page. After three unproductive browser renders in a family, the worker still probes one in four eligible shells. Identical feed bodies can skip parsing at most three times in succession when the earlier discoveries fit.
+New URLs can receive a head start of up to 30 minutes. Skim samples at most four low-priority links per parent to limit pagination and calendar traps. A small rank-four model combines origin, directory and URL shape to adjust future discovery priority. Sampled word sequences and SimHash give a hint that a story repeats earlier reporting. A similarity hint alone cannot remove a page. After three, six or nine browser renders without a gain in a family, Skim probes one in four, eight or sixteen eligible candidates respectively. A useful render restores the normal rate. Identical feed bodies can skip parsing at most three times in succession when the earlier discoveries fit.
 
-The default revisit interval starts at seven days. Each unchanged body or HTTP 304 doubles the per-page interval. A change halves it. After four observations, automatic mode blends this history with a change-rate estimate for related pages. Intervals stay between one quarter and eight times the base, or 42 hours to 56 days by default. Learned hints reset on restart. Queue deadlines, conditional request metadata and feed stamps persist. The scheduler honors retries and site gates. When the queue fills, Skim can retire an unproductive schedule. Manual `crawl` handles a bounded set of jobs. Use `serve` for search alone.
+The default revisit interval starts at seven days. Each unchanged body or HTTP 304 doubles the per-page interval. A change halves it. After four observations, automatic mode blends this history with a change-rate estimate for related pages. Intervals stay between one quarter and eight times the base, or 42 hours to 56 days by default. Change-rate estimates reset on restart. Queue deadlines, conditional request metadata and feed stamps persist. The scheduler honors retries and site gates. When the queue fills, Skim can retire an unproductive schedule. Manual `crawl` handles a bounded set of jobs. Use `serve` for search alone.
 
 ### PageRank updates
 

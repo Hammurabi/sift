@@ -1,0 +1,2662 @@
+{
+  "release_build": "6457c1762fc2893f1642695c74b18c90e3c68bf9",
+  "wet": {
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49467483694/job/152279345969",
+    "archive": "crawl-data/CC-MAIN-2026-47/segments/1793958855894.80/wet/CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz",
+    "binary_sha256": {
+      "0.10": "d75936110c3dfa70e1b6bf6e7f0cba9c407d8d5783d0cbaa9ccc289c318d2246",
+      "0.11": "a44262a68f731039632814a901e5b71d0159d795e422d681495596cb41f0c683"
+    },
+    "cpu": 0,
+    "fanout_seconds": 89.210265117,
+    "full_object": true,
+    "iterations": 200,
+    "queries": [
+      "news",
+      "information",
+      "travel",
+      "computer",
+      "contact",
+      "design",
+      "\"new york\"",
+      "science OR research",
+      "intitle:home",
+      "data -policy"
+    ],
+    "rounds": 4,
+    "workload": "wet",
+    "runs": {
+      "0.10-discovery": {
+        "bytes_per_document": 757.4325936530661,
+        "density": {
+          "active_premium_percent": 3,
+          "active_target_bytes": 640,
+          "database_bytes_per_document": 757.4325936530661,
+          "discovery_documents": 20955,
+          "estimated_discovery_bytes": 12580269,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 15904768,
+        "directory_bytes_per_document": 758.9963254593176,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 15872000,
+        "gross_tokens": 1032890,
+        "host_output_bytes": 169246720,
+        "host_output_per_document": 8076.674779288953,
+        "index": {
+          "blocks": 258,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 3043602,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 3137536,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 24576,
+          "packed_offsets": 73728,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 3284992,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 59300,
+          "oublock_bytes": 159305728,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 40278,
+          "p50_us": 96.2645,
+          "p95_us": 118.768,
+          "p99_us": 125.33649999999999,
+          "queries_per_second": 10734.04740048857,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 31,
+              "fraction": 0.31,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 18,
+              "fraction": 0.2222222222222222,
+              "hits": 71,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 31,
+              "fraction": 0.31,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 18,
+              "fraction": 0.2222222222222222,
+              "hits": 71,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 41860,
+          "oublock_bytes": 9940992,
+          "wchar": null,
+          "write_bytes": 9940992,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 40304,
+            "p50_us": 96.58800000000001,
+            "p95_us": 119.49,
+            "p99_us": 127.033,
+            "queries_per_second": 10718.779371130287,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40208,
+            "p50_us": 95.94099999999999,
+            "p95_us": 118.303,
+            "p99_us": 125.59299999999999,
+            "queries_per_second": 10769.291988513689,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40268,
+            "p50_us": 95.621,
+            "p95_us": 114.542,
+            "p99_us": 123.75,
+            "queries_per_second": 10749.31542984685,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40288,
+            "p50_us": 97.108,
+            "p95_us": 119.233,
+            "p99_us": 125.07999999999998,
+            "queries_per_second": 10681.245569953398,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 639,
+          "passage": 20316
+        },
+        "used_bytes": 15872000
+      },
+      "0.10-full": {
+        "bytes_per_document": 4053.974707706991,
+        "density": {
+          "active_premium_percent": null,
+          "active_target_bytes": null,
+          "database_bytes_per_document": 4053.974707706991,
+          "discovery_documents": 0,
+          "estimated_discovery_bytes": 0,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 84983808,
+        "directory_bytes_per_document": 4055.538439513243,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 84951040,
+        "gross_tokens": 21423504,
+        "host_output_bytes": 839782400,
+        "host_output_per_document": 40075.514197089,
+        "index": {
+          "blocks": 4547,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 54286944,
+          "pending_documents": 0,
+          "placements": 3586,
+          "reused_tokens": 234472,
+          "routing_bytes": 0,
+          "segments": 6,
+          "shared_bytes": 12079,
+          "shared_chunks": 782,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 56868864,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 593920,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 20480,
+          "packed_state": 4096
+        },
+        "index_bytes": 57581568,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 173260,
+          "oublock_bytes": 761876480,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 68512,
+          "p50_us": 552.6595,
+          "p95_us": 1128.8665,
+          "p99_us": 1150.7675,
+          "queries_per_second": 1705.8562382441128,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 170168,
+          "oublock_bytes": 77905920,
+          "wchar": null,
+          "write_bytes": 77905920,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 68420,
+            "p50_us": 553.185,
+            "p95_us": 1128.707,
+            "p99_us": 1147.8899999999999,
+            "queries_per_second": 1706.9055132723768,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68664,
+            "p50_us": 544.6659999999999,
+            "p95_us": 1135.838,
+            "p99_us": 1149.59,
+            "queries_per_second": 1703.7313420121407,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68604,
+            "p50_us": 552.134,
+            "p95_us": 1129.026,
+            "p99_us": 1151.945,
+            "queries_per_second": 1711.2107370396834,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68336,
+            "p50_us": 556.516,
+            "p95_us": 1115.205,
+            "p99_us": 1153.5049999999999,
+            "queries_per_second": 1704.8069632158488,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "used_bytes": 84951040
+      },
+      "0.11-balanced": {
+        "bytes_per_document": 1081.5160104986876,
+        "density": {
+          "active_balanced": true,
+          "active_premium_percent": 3,
+          "active_target_bytes": 896,
+          "database_bytes_per_document": 1081.5160104986876,
+          "discovery_documents": 20943,
+          "estimated_discovery_bytes": 19097399,
+          "estimated_premium_bytes": 12488,
+          "premium_documents": 12
+        },
+        "directory_bytes": 22695936,
+        "directory_bytes_per_document": 1083.0797423049391,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 22663168,
+        "gross_tokens": 3883678,
+        "host_output_bytes": 240676864,
+        "host_output_per_document": 11485.414650441422,
+        "index": {
+          "blocks": 742,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 9281419,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 9269248,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 32768,
+          "packed_offsets": 471040,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 9822208,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 103540,
+          "oublock_bytes": 213127168,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 44838,
+          "p50_us": 157.71750000000003,
+          "p95_us": 221.716,
+          "p99_us": 235.15750000000003,
+          "queries_per_second": 6690.450516501049,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 46,
+              "fraction": 0.46,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 26,
+              "fraction": 0.32098765432098764,
+              "hits": 71,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 46,
+              "fraction": 0.46,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 26,
+              "fraction": 0.32098765432098764,
+              "hits": 71,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 85084,
+          "oublock_bytes": 27549696,
+          "wchar": null,
+          "write_bytes": 27549696,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 44856,
+            "p50_us": 159.305,
+            "p95_us": 219.255,
+            "p99_us": 235.61,
+            "queries_per_second": 6700.282879242878,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 44620,
+            "p50_us": 161.60100000000003,
+            "p95_us": 225.653,
+            "p99_us": 247.21600000000004,
+            "queries_per_second": 6613.836880890717,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 44820,
+            "p50_us": 154.922,
+            "p95_us": 221.35899999999998,
+            "p99_us": 234.705,
+            "queries_per_second": 6689.026968986159,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 44936,
+            "p50_us": 156.13000000000002,
+            "p95_us": 222.073,
+            "p99_us": 233.336,
+            "queries_per_second": 6691.874064015939,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 778,
+          "passage": 20177
+        },
+        "used_bytes": 22663168
+      },
+      "0.11-direct": {
+        "bytes_per_document": 4077.4306848007636,
+        "density": {
+          "active_balanced": null,
+          "active_premium_percent": null,
+          "active_target_bytes": null,
+          "database_bytes_per_document": 4077.4306848007636,
+          "discovery_documents": 0,
+          "estimated_discovery_bytes": 0,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 85475328,
+        "directory_bytes_per_document": 4078.994416607015,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 85442560,
+        "gross_tokens": 21423504,
+        "host_output_bytes": 380747776,
+        "host_output_per_document": 18169.781722739204,
+        "index": {
+          "blocks": 4644,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 55305315,
+          "pending_documents": 0,
+          "placements": 3224,
+          "reused_tokens": 219697,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 8,
+          "shared_bytes": 10541,
+          "shared_chunks": 706,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 57942016,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 536576,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 16384,
+          "packed_state": 4096
+        },
+        "index_bytes": 58593280,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 130840,
+          "oublock_bytes": 199282688,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 63720,
+          "p50_us": 413.93949999999995,
+          "p95_us": 1159.2095,
+          "p99_us": 1186.571,
+          "queries_per_second": 2149.0576047869563,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 211844,
+          "oublock_bytes": 181465088,
+          "wchar": null,
+          "write_bytes": 181465088,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 63700,
+            "p50_us": 413.206,
+            "p95_us": 1158.5790000000002,
+            "p99_us": 1188.695,
+            "queries_per_second": 2153.59089368735,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 63712,
+            "p50_us": 413.95,
+            "p95_us": 1159.125,
+            "p99_us": 1180.86,
+            "queries_per_second": 2151.159689650901,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 63728,
+            "p50_us": 413.929,
+            "p95_us": 1159.2939999999999,
+            "p99_us": 1187.808,
+            "queries_per_second": 2146.955519923012,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 63764,
+            "p50_us": 414.50100000000003,
+            "p95_us": 1168.4779999999998,
+            "p99_us": 1185.3339999999998,
+            "queries_per_second": 2141.4963978049705,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "used_bytes": 85442560
+      },
+      "0.11-discovery": {
+        "bytes_per_document": 735.9312813171081,
+        "density": {
+          "active_balanced": false,
+          "active_premium_percent": 3,
+          "active_target_bytes": 640,
+          "database_bytes_per_document": 735.9312813171081,
+          "discovery_documents": 20946,
+          "estimated_discovery_bytes": 12669461,
+          "estimated_premium_bytes": 8624,
+          "premium_documents": 9
+        },
+        "directory_bytes": 15454208,
+        "directory_bytes_per_document": 737.4950131233596,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 15421440,
+        "gross_tokens": 1050838,
+        "host_output_bytes": 152412160,
+        "host_output_per_document": 7273.3075638272485,
+        "index": {
+          "blocks": 260,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 3082730,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 3174400,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 24576,
+          "packed_offsets": 73728,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 3321856,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 64420,
+          "oublock_bytes": 141819904,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 40426,
+          "p50_us": 89.607,
+          "p95_us": 134.39049999999997,
+          "p99_us": 144.977,
+          "queries_per_second": 11107.36031232147,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 31,
+              "fraction": 0.31,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 20,
+              "fraction": 0.24691358024691357,
+              "hits": 72,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 31,
+              "fraction": 0.31,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 20,
+              "fraction": 0.24691358024691357,
+              "hits": 72,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 42952,
+          "oublock_bytes": 10592256,
+          "wchar": null,
+          "write_bytes": 10592256,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 40492,
+            "p50_us": 89.467,
+            "p95_us": 134.773,
+            "p99_us": 145.716,
+            "queries_per_second": 11060.081737322063,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40396,
+            "p50_us": 89.747,
+            "p95_us": 134.00799999999998,
+            "p99_us": 148.135,
+            "queries_per_second": 11135.983949929052,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40456,
+            "p50_us": 90.032,
+            "p95_us": 132.49,
+            "p99_us": 141.556,
+            "queries_per_second": 11091.086155058154,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40380,
+            "p50_us": 89.237,
+            "p95_us": 134.869,
+            "p99_us": 144.238,
+            "queries_per_second": 11123.634469584786,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 657,
+          "passage": 20298
+        },
+        "used_bytes": 15421440
+      },
+      "0.11-full": {
+        "bytes_per_document": 4028.368599379623,
+        "density": {
+          "active_balanced": null,
+          "active_premium_percent": null,
+          "active_target_bytes": null,
+          "database_bytes_per_document": 4028.368599379623,
+          "discovery_documents": 0,
+          "estimated_discovery_bytes": 0,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 84447232,
+        "directory_bytes_per_document": 4029.9323311858743,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 84414464,
+        "gross_tokens": 21423504,
+        "host_output_bytes": 817950720,
+        "host_output_per_document": 39033.67788117394,
+        "index": {
+          "blocks": 4547,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 54286944,
+          "pending_documents": 0,
+          "placements": 3586,
+          "reused_tokens": 234472,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 6,
+          "shared_bytes": 12079,
+          "shared_chunks": 782,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 56868864,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 593920,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 20480,
+          "packed_state": 4096
+        },
+        "index_bytes": 57581568,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 172920,
+          "oublock_bytes": 738582528,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 69678,
+          "p50_us": 436.0245,
+          "p95_us": 1113.528,
+          "p99_us": 1129.712,
+          "queries_per_second": 2069.9749037992974,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 170136,
+          "oublock_bytes": 79368192,
+          "wchar": null,
+          "write_bytes": 79368192,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 69664,
+            "p50_us": 435.3,
+            "p95_us": 1116.1000000000001,
+            "p99_us": 1132.676,
+            "queries_per_second": 2065.9369818565488,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69664,
+            "p50_us": 436.708,
+            "p95_us": 1112.864,
+            "p99_us": 1128.3890000000001,
+            "queries_per_second": 2071.341603192302,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69692,
+            "p50_us": 435.341,
+            "p95_us": 1111.159,
+            "p99_us": 1129.171,
+            "queries_per_second": 2077.3122437946945,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69804,
+            "p50_us": 437.681,
+            "p95_us": 1114.192,
+            "p99_us": 1130.253,
+            "queries_per_second": 2068.6082044062928,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "used_bytes": 84414464
+      }
+    }
+  },
+  "sweep": {
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49468065097/job/152281281290",
+    "archive": "crawl-data/CC-MAIN-2026-47/segments/1793958855894.80/wet/CC-MAIN-20261117034338-20261117064338-00739.warc.wet.gz",
+    "binary_sha256": {
+      "0.10": "d75936110c3dfa70e1b6bf6e7f0cba9c407d8d5783d0cbaa9ccc289c318d2246",
+      "0.11": "a44262a68f731039632814a901e5b71d0159d795e422d681495596cb41f0c683"
+    },
+    "cpu": 0,
+    "fanout_seconds": 99.71358175999998,
+    "full_object": true,
+    "iterations": 200,
+    "queries": [
+      "news",
+      "information",
+      "travel",
+      "computer",
+      "contact",
+      "design",
+      "\"new york\"",
+      "science OR research",
+      "intitle:home",
+      "data -policy"
+    ],
+    "rounds": 4,
+    "workload": "wet",
+    "runs": {
+      "0.10-full": {
+        "bytes_per_document": 4053.974707706991,
+        "density": {
+          "active_premium_percent": null,
+          "active_target_bytes": null,
+          "database_bytes_per_document": 4053.974707706991,
+          "discovery_documents": 0,
+          "estimated_discovery_bytes": 0,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 84983808,
+        "directory_bytes_per_document": 4055.538439513243,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 84951040,
+        "gross_tokens": 21423504,
+        "host_output_bytes": 839782400,
+        "host_output_per_document": 40075.514197089,
+        "index": {
+          "blocks": 4547,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 54286944,
+          "pending_documents": 0,
+          "placements": 3586,
+          "reused_tokens": 234472,
+          "routing_bytes": 0,
+          "segments": 6,
+          "shared_bytes": 12079,
+          "shared_chunks": 782,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 56868864,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 593920,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 20480,
+          "packed_state": 4096
+        },
+        "index_bytes": 57581568,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 173284,
+          "oublock_bytes": 761876480,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 68548,
+          "p50_us": 556.8779999999999,
+          "p95_us": 1142.6945,
+          "p99_us": 1170.3429999999998,
+          "queries_per_second": 1688.8017197785707,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 170364,
+          "oublock_bytes": 77905920,
+          "wchar": null,
+          "write_bytes": 77905920,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 68548,
+            "p50_us": 555.479,
+            "p95_us": 1129.7259999999999,
+            "p99_us": 1187.704,
+            "queries_per_second": 1691.43509785506,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68656,
+            "p50_us": 558.207,
+            "p95_us": 1143.223,
+            "p99_us": 1176.051,
+            "queries_per_second": 1686.1683417020818,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68548,
+            "p50_us": 555.973,
+            "p95_us": 1142.2520000000002,
+            "p99_us": 1161.748,
+            "queries_per_second": 1692.6184140820503,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 68492,
+            "p50_us": 557.7829999999999,
+            "p95_us": 1143.137,
+            "p99_us": 1164.635,
+            "queries_per_second": 1684.8151727849986,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "used_bytes": 84951040
+      },
+      "0.11-discovery-direct": {
+        "bytes_per_document": 753.1323311858745,
+        "density": {
+          "active_balanced": false,
+          "active_premium_percent": 3,
+          "active_target_bytes": 640,
+          "database_bytes_per_document": 753.1323311858745,
+          "discovery_documents": 20946,
+          "estimated_discovery_bytes": 12971233,
+          "estimated_premium_bytes": 8624,
+          "premium_documents": 9
+        },
+        "directory_bytes": 15814656,
+        "directory_bytes_per_document": 754.696062992126,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 15781888,
+        "gross_tokens": 1103358,
+        "host_output_bytes": 79167488,
+        "host_output_per_document": 3777.976043903603,
+        "index": {
+          "blocks": 268,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 3214612,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 3284992,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 24576,
+          "packed_offsets": 77824,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 3436544,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 55172,
+          "oublock_bytes": 53231616,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 40266,
+          "p50_us": 96.779,
+          "p95_us": 132.2285,
+          "p99_us": 147.19400000000002,
+          "queries_per_second": 10736.140881276597,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 30,
+              "fraction": 0.3,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 20,
+              "fraction": 0.24691358024691357,
+              "hits": 70,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 30,
+              "fraction": 0.3,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 20,
+              "fraction": 0.24691358024691357,
+              "hits": 70,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 47332,
+          "oublock_bytes": 25935872,
+          "wchar": null,
+          "write_bytes": 25935872,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 40124,
+            "p50_us": 96.815,
+            "p95_us": 131.858,
+            "p99_us": 142.45499999999998,
+            "queries_per_second": 10727.93605506435,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40268,
+            "p50_us": 96.74300000000001,
+            "p95_us": 132.40699999999998,
+            "p99_us": 144,
+            "queries_per_second": 10661.489447391014,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40344,
+            "p50_us": 97.19,
+            "p95_us": 132.05,
+            "p99_us": 150.388,
+            "queries_per_second": 10744.345707488843,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40264,
+            "p50_us": 96.063,
+            "p95_us": 134.172,
+            "p99_us": 151.515,
+            "queries_per_second": 10755.057175766082,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 700,
+          "passage": 20255
+        },
+        "used_bytes": 15781888
+      },
+      "0.11-full": {
+        "bytes_per_document": 4028.368599379623,
+        "density": {
+          "active_balanced": null,
+          "active_premium_percent": null,
+          "active_target_bytes": null,
+          "database_bytes_per_document": 4028.368599379623,
+          "discovery_documents": 0,
+          "estimated_discovery_bytes": 0,
+          "estimated_premium_bytes": 0,
+          "premium_documents": 0
+        },
+        "directory_bytes": 84447232,
+        "directory_bytes_per_document": 4029.9323311858743,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 84414464,
+        "gross_tokens": 21423504,
+        "host_output_bytes": 817950720,
+        "host_output_per_document": 39033.67788117394,
+        "index": {
+          "blocks": 4547,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 54286944,
+          "pending_documents": 0,
+          "placements": 3586,
+          "reused_tokens": 234472,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 6,
+          "shared_bytes": 12079,
+          "shared_chunks": 782,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 56868864,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 53248,
+          "packed_offsets": 593920,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 20480,
+          "packed_state": 4096
+        },
+        "index_bytes": 57581568,
+        "ingest": {
+          "direct_pack": false,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 173024,
+          "oublock_bytes": 738582528,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 69806,
+          "p50_us": 437.3495,
+          "p95_us": 1118.3585,
+          "p99_us": 1146.858,
+          "queries_per_second": 2061.8269785011726,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.5,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 100,
+              "fraction": 1,
+              "hits": 100,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 81,
+              "fraction": 1,
+              "hits": 81,
+              "identical_lists": 10,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 170096,
+          "oublock_bytes": 79368192,
+          "wchar": null,
+          "write_bytes": 79368192,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 0,
+        "rounds": [
+          {
+            "max_rss_kib": 69760,
+            "p50_us": 436.05199999999996,
+            "p95_us": 1113.5030000000002,
+            "p99_us": 1148.936,
+            "queries_per_second": 2073.697767052613,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69856,
+            "p50_us": 438.094,
+            "p95_us": 1123.214,
+            "p99_us": 1144.78,
+            "queries_per_second": 2057.274162960204,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69756,
+            "p50_us": 436.784,
+            "p95_us": 1112.1429999999998,
+            "p99_us": 1143.3210000000001,
+            "queries_per_second": 2064.908584225577,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 69852,
+            "p50_us": 437.91499999999996,
+            "p95_us": 1127.521,
+            "p99_us": 1152.568,
+            "queries_per_second": 2058.7453727767675,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 2321,
+          "passage": 18634
+        },
+        "used_bytes": 84414464
+      },
+      "balanced-512-direct": {
+        "bytes_per_document": 819.0045335242186,
+        "density": {
+          "active_balanced": true,
+          "active_premium_percent": 3,
+          "active_target_bytes": 512,
+          "database_bytes_per_document": 819.0045335242186,
+          "discovery_documents": 20948,
+          "estimated_discovery_bytes": 14003811,
+          "estimated_premium_bytes": 7251,
+          "premium_documents": 7
+        },
+        "directory_bytes": 17195008,
+        "directory_bytes_per_document": 820.56826533047,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 17162240,
+        "gross_tokens": 2406028,
+        "host_output_bytes": 100872192,
+        "host_output_per_document": 4813.7528990694345,
+        "index": {
+          "blocks": 449,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 5562005,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 5574656,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 28672,
+          "packed_offsets": 299008,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 5951488,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 57960,
+          "oublock_bytes": 57114624,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 40214,
+          "p50_us": 108.14949999999999,
+          "p95_us": 171.575,
+          "p99_us": 181.3365,
+          "queries_per_second": 8613.745591486973,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 37,
+              "fraction": 0.37,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 13,
+              "fraction": 0.16049382716049382,
+              "hits": 70,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 7
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 37,
+              "fraction": 0.37,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 13,
+              "fraction": 0.16049382716049382,
+              "hits": 70,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 7
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 72208,
+          "oublock_bytes": 43757568,
+          "wchar": null,
+          "write_bytes": 43757568,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 40176,
+            "p50_us": 106.60199999999999,
+            "p95_us": 170.863,
+            "p99_us": 181.15699999999998,
+            "queries_per_second": 8690.222296320851,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40252,
+            "p50_us": 109.697,
+            "p95_us": 171.776,
+            "p99_us": 179.473,
+            "queries_per_second": 8608.512320804131,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40036,
+            "p50_us": 110.882,
+            "p95_us": 171.38299999999998,
+            "p99_us": 189.94899999999998,
+            "queries_per_second": 8578.992791930257,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40260,
+            "p50_us": 106.473,
+            "p95_us": 171.767,
+            "p99_us": 181.516,
+            "queries_per_second": 8618.978862169815,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 417,
+          "passage": 20538
+        },
+        "used_bytes": 17162240
+      },
+      "balanced-640-direct": {
+        "bytes_per_document": 919.6697685516583,
+        "density": {
+          "active_balanced": true,
+          "active_premium_percent": 3,
+          "active_target_bytes": 640,
+          "database_bytes_per_document": 919.6697685516583,
+          "discovery_documents": 20946,
+          "estimated_discovery_bytes": 15934419,
+          "estimated_premium_bytes": 8624,
+          "premium_documents": 9
+        },
+        "directory_bytes": 19304448,
+        "directory_bytes_per_document": 921.2335003579099,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 19271680,
+        "gross_tokens": 2990788,
+        "host_output_bytes": 116588544,
+        "host_output_per_document": 5563.757766642806,
+        "index": {
+          "blocks": 564,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 7007722,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 6991872,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 28672,
+          "packed_offsets": 368640,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 7438336,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 61016,
+          "oublock_bytes": 62255104,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 41014,
+          "p50_us": 123.5125,
+          "p95_us": 187.0185,
+          "p99_us": 197.61950000000002,
+          "queries_per_second": 7872.916673444339,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 39,
+              "fraction": 0.39,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 24,
+              "fraction": 0.2962962962962963,
+              "hits": 71,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 39,
+              "fraction": 0.39,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 24,
+              "fraction": 0.2962962962962963,
+              "hits": 71,
+              "identical_lists": 1,
+              "queries": 10,
+              "queries_with_hits": 8
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 86352,
+          "oublock_bytes": 54333440,
+          "wchar": null,
+          "write_bytes": 54333440,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 41020,
+            "p50_us": 125.322,
+            "p95_us": 180.113,
+            "p99_us": 207.952,
+            "queries_per_second": 7968.8577040924065,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 41008,
+            "p50_us": 128.037,
+            "p95_us": 190.93300000000002,
+            "p99_us": 199.18,
+            "queries_per_second": 7780.33923835147,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 41080,
+            "p50_us": 121.703,
+            "p95_us": 186.486,
+            "p99_us": 192.341,
+            "queries_per_second": 7907.708188803492,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 40968,
+            "p50_us": 119.113,
+            "p95_us": 187.551,
+            "p99_us": 196.059,
+            "queries_per_second": 7838.125158085187,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 601,
+          "passage": 20354
+        },
+        "used_bytes": 19271680
+      },
+      "balanced-768-direct": {
+        "bytes_per_document": 1024.2443330947267,
+        "density": {
+          "active_balanced": true,
+          "active_premium_percent": 3,
+          "active_target_bytes": 768,
+          "database_bytes_per_document": 1024.2443330947267,
+          "discovery_documents": 20944,
+          "estimated_discovery_bytes": 17966090,
+          "estimated_premium_bytes": 10836,
+          "premium_documents": 11
+        },
+        "directory_bytes": 21495808,
+        "directory_bytes_per_document": 1025.8080649009783,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 21463040,
+        "gross_tokens": 3564180,
+        "host_output_bytes": 132861952,
+        "host_output_per_document": 6340.346074922453,
+        "index": {
+          "blocks": 682,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 8477399,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 8478720,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 28672,
+          "packed_offsets": 434176,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 8990720,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 64340,
+          "oublock_bytes": 67620864,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 42256,
+          "p50_us": 149.2765,
+          "p95_us": 202.552,
+          "p99_us": 215.812,
+          "queries_per_second": 7142.770008658457,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 43,
+              "fraction": 0.43,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 28,
+              "fraction": 0.345679012345679,
+              "hits": 72,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 43,
+              "fraction": 0.43,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 28,
+              "fraction": 0.345679012345679,
+              "hits": 72,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 98716,
+          "oublock_bytes": 65241088,
+          "wchar": null,
+          "write_bytes": 65241088,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 42236,
+            "p50_us": 142.09300000000002,
+            "p95_us": 204.806,
+            "p99_us": 229.61800000000002,
+            "queries_per_second": 7129.917107227216,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42332,
+            "p50_us": 147,
+            "p95_us": 200.38,
+            "p99_us": 210.11700000000002,
+            "queries_per_second": 7205.696996982542,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42276,
+            "p50_us": 151.553,
+            "p95_us": 202.779,
+            "p99_us": 213.627,
+            "queries_per_second": 7136.030255626519,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42168,
+            "p50_us": 152.032,
+            "p95_us": 202.325,
+            "p99_us": 217.99699999999999,
+            "queries_per_second": 7149.509761690396,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 733,
+          "passage": 20222
+        },
+        "used_bytes": 21463040
+      },
+      "balanced-896-direct": {
+        "bytes_per_document": 1132.5327606776425,
+        "density": {
+          "active_balanced": true,
+          "active_premium_percent": 3,
+          "active_target_bytes": 896,
+          "database_bytes_per_document": 1132.5327606776425,
+          "discovery_documents": 20935,
+          "estimated_discovery_bytes": 19966603,
+          "estimated_premium_bytes": 34709,
+          "premium_documents": 20
+        },
+        "directory_bytes": 23764992,
+        "directory_bytes_per_document": 1134.096492483894,
+        "docs_sha256": "96120b169c1ce8a4a53d248b7069bf3992c0563f95050bfe6e98e8b1f2127b8d",
+        "documents": 20955,
+        "file_bytes": 23732224,
+        "gross_tokens": 4114385,
+        "host_output_bytes": 146116608,
+        "host_output_per_document": 6972.875590551181,
+        "index": {
+          "blocks": 793,
+          "format": "positional-v3",
+          "legacy_segments": 0,
+          "packed_documents": 20955,
+          "packed_payload_bytes": 9905983,
+          "pending_documents": 0,
+          "placements": 0,
+          "reused_tokens": 0,
+          "routing_bytes": 0,
+          "segment_cache": {
+            "enabled": true,
+            "file_hits": 0,
+            "file_rejects": 0,
+            "impact_budget_per_reader": 26843546,
+            "impact_hits": 0,
+            "impact_misses": 0,
+            "map_hits": 0,
+            "map_misses": 0,
+            "mmap_requested": false,
+            "scope": "process"
+          },
+          "segments": 1,
+          "shared_bytes": 0,
+          "shared_chunks": 0,
+          "stale_documents": 0
+        },
+        "index_breakdown": {
+          "fts_config": 4096,
+          "fts_data": 4096,
+          "fts_docsize": 4096,
+          "fts_idx": 4096,
+          "packed_blocks": 9854976,
+          "packed_cost": 4096,
+          "packed_dead": 4096,
+          "packed_maps": 32768,
+          "packed_offsets": 524288,
+          "packed_routes": 8192,
+          "packed_segments": 8192,
+          "packed_shared": 4096,
+          "packed_state": 4096
+        },
+        "index_bytes": 10461184,
+        "ingest": {
+          "direct_pack": true,
+          "duplicate": 306,
+          "indexed": 20955,
+          "max_rss_kib": 67396,
+          "oublock_bytes": 73039872,
+          "stop": "complete",
+          "submitted": 21261,
+          "updated": 0
+        },
+        "lexical": {
+          "max_rss_kib": 42668,
+          "p50_us": 166.848,
+          "p95_us": 221.804,
+          "p99_us": 236.32350000000002,
+          "queries_per_second": 6469.181844677432,
+          "results_returned": 2000
+        },
+        "mean_quality": 0.829160672974049,
+        "overlap": {
+          "0.10-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 48,
+              "fraction": 0.48,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 31,
+              "fraction": 0.38271604938271603,
+              "hits": 73,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          },
+          "0.11-full": {
+            "lexical": {
+              "baseline_hits": 100,
+              "common_hits": 48,
+              "fraction": 0.48,
+              "hits": 100,
+              "identical_lists": 0,
+              "queries": 10,
+              "queries_with_hits": 10
+            },
+            "strict": {
+              "baseline_hits": 81,
+              "common_hits": 31,
+              "fraction": 0.38271604938271603,
+              "hits": 73,
+              "identical_lists": 2,
+              "queries": 10,
+              "queries_with_hits": 9
+            }
+          }
+        },
+        "pack": {
+          "accounting": "wait4",
+          "cancelled_write_bytes": null,
+          "max_rss_kib": 102352,
+          "oublock_bytes": 73076736,
+          "wchar": null,
+          "write_bytes": 73076736,
+          "write_syscalls": null
+        },
+        "quality_at_least_08": 16886,
+        "rounds": [
+          {
+            "max_rss_kib": 42608,
+            "p50_us": 162.485,
+            "p95_us": 219.609,
+            "p99_us": 233.99099999999999,
+            "queries_per_second": 6469.177555020274,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42624,
+            "p50_us": 172.39499999999998,
+            "p95_us": 221.463,
+            "p99_us": 236.01500000000001,
+            "queries_per_second": 6489.860582543514,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42860,
+            "p50_us": 161.90200000000002,
+            "p95_us": 222.145,
+            "p99_us": 239.91799999999998,
+            "queries_per_second": 6469.186134334591,
+            "results_returned": 2000
+          },
+          {
+            "max_rss_kib": 42712,
+            "p50_us": 171.21099999999998,
+            "p95_us": 222.957,
+            "p99_us": 236.632,
+            "queries_per_second": 6466.543317352888,
+            "results_returned": 2000
+          }
+        ],
+        "tiers": {
+          "compact": 0,
+          "full": 871,
+          "passage": 20084
+        },
+        "used_bytes": 23732224
+      }
+    }
+  },
+  "graph": {
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49467483694/job/152279346046",
+    "fixture_sha256": "2368884937df4e6ec5fb63afd4279a326c3a3b3311c534a505d559deb6b12153",
+    "runs": {
+      "auto": {
+        "direct": true,
+        "directory": 11374592,
+        "docs": 10000,
+        "edges": 119988,
+        "host_writes": 33136640,
+        "import_and_pack_s": 2.852704763000002,
+        "link_payload": 172447,
+        "live": 11341824,
+        "score_sha256": "d33aaa1b3428135a7a3c97fc7f86c80b72fe8f30b12e36f2315a96d6c4ed1d6c"
+      },
+      "old": {
+        "direct": false,
+        "directory": 13500416,
+        "docs": 10000,
+        "edges": 119988,
+        "host_writes": 68620288,
+        "import_and_pack_s": 3.038307377999999,
+        "link_payload": 2039796,
+        "live": 13467648,
+        "score_sha256": "d33aaa1b3428135a7a3c97fc7f86c80b72fe8f30b12e36f2315a96d6c4ed1d6c"
+      },
+      "staged": {
+        "direct": false,
+        "directory": 11354112,
+        "docs": 10000,
+        "edges": 119988,
+        "host_writes": 61157376,
+        "import_and_pack_s": 2.732901939999998,
+        "link_payload": 172447,
+        "live": 11321344,
+        "score_sha256": "d33aaa1b3428135a7a3c97fc7f86c80b72fe8f30b12e36f2315a96d6c4ed1d6c"
+      }
+    }
+  },
+  "synthetic": {
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49467483694/job/152279346122",
+    "configuration": {
+      "cpu": 0,
+      "documents": 50000,
+      "lucene": "9.12.3",
+      "lucene_jar_sha256": "b64a3f8098a7572034fb30085cdee01b34ec81fb0e5a31b471536af58dc6c01b",
+      "queries": [
+        "sentinel",
+        "w199",
+        "w18",
+        "w77",
+        "w3999",
+        "w2281",
+        "topic0",
+        "topic3",
+        "topic11",
+        "featured",
+        "topic0 AND w333",
+        "topic3 AND w404",
+        "topic9 AND w1",
+        "featured AND w48",
+        "featured AND topic7",
+        "w999 OR w177",
+        "w771 OR w6",
+        "w82 OR topic2",
+        "w3890 OR w70",
+        "topic6 OR topic12"
+      ],
+      "sha256": "554edc71b66367e594612c99e794c724ac7a431594b004b26685b09d3960ba6e",
+      "sift": "sift 0.11.0",
+      "sqlite": "3.45.1",
+      "timed": 5000,
+      "tokens_per_body": 98,
+      "warmup": 10000
+    },
+    "files": {
+      "lucene_index_with_source_ids_bytes": 10533880,
+      "sift_segments": 2,
+      "sift_whole_store_bytes": 33284096,
+      "sqlite_contentless_bytes": 21934080
+    },
+    "trials": [
+      {
+        "engine": "sift",
+        "p50_us": 60.246,
+        "p95_us": 131.857,
+        "p99_us": 140.49900000000002,
+        "queries_per_second": 15624.624862522442,
+        "slot": 1,
+        "trial": 1
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 33.733,
+        "p95_us": 62.41,
+        "p99_us": 2884.091,
+        "queries_per_second": 14958.0477,
+        "slot": 2,
+        "trial": 1
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 898.906,
+        "p95_us": 5200.731,
+        "p99_us": 7089.961,
+        "queries_per_second": 676.0500368304827,
+        "slot": 3,
+        "trial": 1
+      },
+      {
+        "engine": "sift",
+        "p50_us": 59.992,
+        "p95_us": 131.266,
+        "p99_us": 139.006,
+        "queries_per_second": 15703.016857003302,
+        "slot": 1,
+        "trial": 2
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 848.7,
+        "p95_us": 3915.9,
+        "p99_us": 7094.221,
+        "queries_per_second": 683.1588533689321,
+        "slot": 2,
+        "trial": 2
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 32.924,
+        "p95_us": 61.383,
+        "p99_us": 2920.972,
+        "queries_per_second": 13860.9648,
+        "slot": 3,
+        "trial": 2
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 33.958,
+        "p95_us": 61.549,
+        "p99_us": 3034.681,
+        "queries_per_second": 14825.99,
+        "slot": 1,
+        "trial": 3
+      },
+      {
+        "engine": "sift",
+        "p50_us": 59.97,
+        "p95_us": 131.43,
+        "p99_us": 138.791,
+        "queries_per_second": 15700.51994250055,
+        "slot": 2,
+        "trial": 3
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 885.475,
+        "p95_us": 4152.81,
+        "p99_us": 7259.595,
+        "queries_per_second": 675.3301295995243,
+        "slot": 3,
+        "trial": 3
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 34.755,
+        "p95_us": 66.902,
+        "p99_us": 3041.019,
+        "queries_per_second": 14139.0149,
+        "slot": 1,
+        "trial": 4
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 729.335,
+        "p95_us": 3976.747,
+        "p99_us": 7096.028,
+        "queries_per_second": 684.0667981569377,
+        "slot": 2,
+        "trial": 4
+      },
+      {
+        "engine": "sift",
+        "p50_us": 59.939,
+        "p95_us": 131.60999999999999,
+        "p99_us": 140.163,
+        "queries_per_second": 15714.874397970627,
+        "slot": 3,
+        "trial": 4
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 797.651,
+        "p95_us": 4186.658,
+        "p99_us": 7470.575,
+        "queries_per_second": 659.2896420881461,
+        "slot": 1,
+        "trial": 5
+      },
+      {
+        "engine": "sift",
+        "p50_us": 62.334,
+        "p95_us": 137.58100000000002,
+        "p99_us": 146.312,
+        "queries_per_second": 14991.098091069247,
+        "slot": 2,
+        "trial": 5
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 34.872,
+        "p95_us": 68.285,
+        "p99_us": 2962.684,
+        "queries_per_second": 13642.4501,
+        "slot": 3,
+        "trial": 5
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 884.377,
+        "p95_us": 4194.329,
+        "p99_us": 7479.293,
+        "queries_per_second": 663.537454025376,
+        "slot": 1,
+        "trial": 6
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 33.483,
+        "p95_us": 64.459,
+        "p99_us": 2398.77,
+        "queries_per_second": 14730.9455,
+        "slot": 2,
+        "trial": 6
+      },
+      {
+        "engine": "sift",
+        "p50_us": 60.44,
+        "p95_us": 132.927,
+        "p99_us": 141.225,
+        "queries_per_second": 15527.172698177234,
+        "slot": 3,
+        "trial": 6
+      }
+    ],
+    "medians": [
+      {
+        "engine": "sift",
+        "p50_us": 60.119,
+        "p95_us": 131.7335,
+        "p99_us": 140.33100000000002,
+        "qps_max": 15714.874397970627,
+        "qps_min": 14991.098091069247,
+        "queries_per_second": 15662.572402511496,
+        "rounds": 6
+      },
+      {
+        "engine": "lucene",
+        "p50_us": 33.8455,
+        "p95_us": 63.4345,
+        "p99_us": 2941.8280000000004,
+        "qps_max": 14958.0477,
+        "qps_min": 13642.4501,
+        "queries_per_second": 14434.9802,
+        "rounds": 6
+      },
+      {
+        "engine": "sqlite_fts5",
+        "p50_us": 866.5385,
+        "p95_us": 4169.734,
+        "p99_us": 7177.8115,
+        "qps_max": 684.0667981569377,
+        "qps_min": 659.2896420881461,
+        "queries_per_second": 675.6900832150035,
+        "rounds": 6
+      }
+    ]
+  },
+  "versions": {
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49467483694/job/152279346085",
+    "runs": [
+      {
+        "version": "sift 0.10.0",
+        "cpu": 0,
+        "rounds": 4,
+        "iterations": 1000,
+        "docs_s": 5076.955969751317,
+        "qps": 496.24994388910585,
+        "p95_us": 3614.574,
+        "bytes": 10461184,
+        "used": 10289152
+      },
+      {
+        "version": "sift 0.11.0",
+        "cpu": 0,
+        "rounds": 4,
+        "iterations": 1000,
+        "docs_s": 4987.345073862036,
+        "qps": 487.18210036977314,
+        "p95_us": 3625.9404999999997,
+        "bytes": 10190848,
+        "used": 10022912
+      }
+    ],
+    "queries": 8,
+    "changed": [],
+    "returned": [
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      3,
+      10
+    ]
+  },
+  "differential": {
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "source": "https://github.com/Hammurabi/sift/actions/runs/49468365192/job/152282274601",
+    "documents": 20480,
+    "queries": 2048,
+    "readers": {
+      "sift10": {
+        "sha256": "9769b695b9cead49b8575ff48e32ceb2e5533022a7ae33641e345a6c5c7ad8da",
+        "differences": 0,
+        "returned": 43520
+      },
+      "sift": {
+        "sha256": "9769b695b9cead49b8575ff48e32ceb2e5533022a7ae33641e345a6c5c7ad8da",
+        "differences": 0,
+        "returned": 43520
+      },
+      "direct": {
+        "sha256": "9769b695b9cead49b8575ff48e32ceb2e5533022a7ae33641e345a6c5c7ad8da",
+        "differences": 0,
+        "returned": 43520
+      },
+      "uncached": {
+        "sha256": "9769b695b9cead49b8575ff48e32ceb2e5533022a7ae33641e345a6c5c7ad8da",
+        "differences": 0,
+        "returned": 43520
+      },
+      "mapped": {
+        "sha256": "9769b695b9cead49b8575ff48e32ceb2e5533022a7ae33641e345a6c5c7ad8da",
+        "differences": 0,
+        "returned": 43520
+      }
+    },
+    "cache": {
+      "enabled": true,
+      "file_hits": 3,
+      "file_rejects": 0,
+      "impact_budget_per_reader": 26843546,
+      "impact_hits": 16497,
+      "impact_misses": 3,
+      "map_hits": 10999,
+      "map_misses": 1,
+      "mmap_requested": true,
+      "scope": "process"
+    }
+  }
+}

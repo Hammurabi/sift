@@ -4,6 +4,7 @@ import importlib
 import os
 import sys
 import tempfile
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -20,10 +21,18 @@ def main(name):
                           encoding="utf8")
         data = home/"storage"
         data.mkdir()
-        engine = importlib.import_module(name).Engine(data, cpu)
+        manifest = Path(__file__).resolve().parents[2] / "Cargo.toml"
+        releases = {"sift09": "0.9.0", "sift10": "0.10.0",
+                    "sift": tomllib.loads(manifest.read_text(encoding="utf8"))["package"]["version"]}
+        if name in releases:
+            engine = importlib.import_module("sift").Engine(data, cpu, name)
+        else:
+            engine = importlib.import_module(name).Engine(data, cpu)
         try:
             engine.build(source)
             print(name, engine.version, engine.count(), engine.storage(), flush=True)
+            if name in releases:
+                assert engine.version == releases[name], (name, engine.version, releases[name])
             assert engine.count() == len(docs)
             for k in (10,100):
                 ids = engine.query(["solar","ocean"], k)

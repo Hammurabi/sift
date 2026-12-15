@@ -6,6 +6,12 @@ use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+// A separate allowance for indivisible maintenance rewrites. Accumulate
+// enough for a large run even at rates below one run per minute. The
+// existing WAL debt meter still charges *all* actual writes afterwards.
+const MERGE_CAP: f64 = (256 * 1024 * 1024) as f64;
+const MERGE_SHARE: f64 = 0.125;
+
 struct Gate {
     rate: u32,
     device: Option<Device>,
@@ -17,13 +23,14 @@ struct Gate {
     reserve_hit: bool,
     integrity_failed: bool,
     outstanding: f64,
+    merge_credit: f64,
     last: Instant,
     unavailable_since: Option<Instant>,
 }
 impl Gate {
     fn new(rate: u32) -> Self {
         Self { rate, device:None, daily:None, total: 0, prior:0, input:0, prior_input:0,
-            reserve_hit:false, integrity_failed:false, outstanding: 0.0,
+            reserve_hit:false, integrity_failed:false, outstanding: 0.0, merge_credit: 0.0,
             last: Instant::now(), unavailable_since: None }
     }
     // Save the bucket in the existing lease, with no extra transactions.
@@ -39,6 +46,10 @@ impl Gate {
             (debt-elapsed*v[rate].as_f64().unwrap_or(0.).max(0.)).max(0.)
         };
         if self.rate>0 { self.outstanding=remaining(old,"wal_bytes_per_second"); }
+        // Resume accumulated credit without granting a fresh burst after
+        // every restart. Offline time does not earn maintenance credit.
+        self.merge_credit=old["merge_credit_bytes"].as_u64().map(|n|n as f64)
+            .unwrap_or_else(||self.per_second()*60.0*MERGE_SHARE).min(MERGE_CAP);
         if let Some(device)=&mut self.device {
             let d=&old["device"];
             if d["block"].as_str()==Some(device.name.as_str()) {
@@ -53,6 +64,8 @@ impl Gate {
         if let Some(d)=&mut self.device { d.sample(now); }
         self.total = self.total.saturating_add(bytes);
         if self.rate != 0 {
+            self.merge_credit=(self.merge_credit + elapsed*self.per_second()*MERGE_SHARE)
+                .min(MERGE_CAP);
             self.outstanding = (self.outstanding - elapsed * self.per_second()).max(0.0)
                 + bytes as f64;
         }
@@ -78,6 +91,11 @@ impl Gate {
             self.last.saturating_duration_since(t).as_secs() < 3);
         self.reserve_hit || self.integrity_failed || self.rate > 0 && (retry || self.outstanding > self.per_second() * 60.0 ||
             self.device.as_ref().is_some_and(|d|d.bytes_sec>0.0 && d.debt>d.bytes_sec*60.0))
+    }
+    fn merge_budget(&self) -> u64 {
+        if self.pause() { 0 }
+        else if self.rate == 0 { u64::MAX }
+        else { self.merge_credit as u64 }
     }
 }
 
@@ -242,12 +260,28 @@ pub(crate) fn paused() -> bool {
     })
 }
 
+pub(crate) fn merge_budget() -> u64 {
+    let Some(tracker) = TRACKER.get() else { return u64::MAX };
+    let mut gate = tracker.lock().unwrap();
+    gate.charge(Instant::now(), 0);
+    gate.merge_budget()
+}
+
+pub(crate) fn merged(estimate: u64) {
+    if let Some(tracker) = TRACKER.get() {
+        let mut gate = tracker.lock().unwrap();
+        gate.merge_credit = (gate.merge_credit - estimate as f64).max(0.0);
+    }
+}
+
 pub(crate) fn report() -> Value {
     let Some(tracker)=TRACKER.get() else {return Value::Null};
     let mut gate=tracker.lock().unwrap();
     gate.charge(Instant::now(),0);
     let ratio=|n:u64,d:u64| (d!=0).then(||n as f64/d as f64);
     json!({"wal_page_bytes":gate.total,"wal_mib_per_hour":gate.rate,
+        "merge_credit_bytes":gate.merge_credit as u64,
+        "merge_bytes_per_second":gate.per_second()*MERGE_SHARE,
         "lifetime_wal_page_bytes":gate.prior.saturating_add(gate.total),
         "input_bytes":gate.input,"lifetime_input_bytes":gate.prior_input.saturating_add(gate.input),
         "wal_bytes_per_input_byte":ratio(gate.total,gate.input),
@@ -264,6 +298,20 @@ pub(crate) fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maintenance_accumulates_credit_beyond_a_single_minute() {
+        let mut gate=Gate::new(8);
+        let start=gate.last;
+        gate.restore(&json!({}), 100);
+        assert!(gate.merge_budget()<32*1024);
+        gate.charge(start+std::time::Duration::from_secs(3600),0);
+        assert!(gate.merge_budget()>1024*1024);
+        gate.charge(gate.last,1024*1024);
+        assert_eq!(gate.merge_budget(),0);
+        gate.restore(&json!({"write_pacing":{"merge_credit_bytes":57}}), 100);
+        assert_eq!(gate.merge_budget(),57);
+        assert_eq!(Gate::new(0).merge_budget(),u64::MAX);
+    }
     #[test]
     fn restore_drains_only_old_rate_and_survives_clock_rollback() {
         let mut gate=Gate::new(1);

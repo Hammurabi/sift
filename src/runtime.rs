@@ -257,6 +257,7 @@ fn live(mut store:Store,mut session:crawl::Session,cfg:crawl::Crawl,
         };
         tick(&halt,delay);
     }
+    session.flush(&mut store);
     crate::wear::collect(&store.db);
 }
 
@@ -417,7 +418,7 @@ pub fn run(dir:&Path,budget:Option<u64>,cfg:Config)->Result<Value>{
     if !cfg.no_seed {
         let (state,stop,dir)=(boot.clone(),halt.clone(),root.clone());
         let (workers,cap)=(cfg.seed_workers,cfg.max_queue);
-        let direct=cfg.direct_pack;
+        let direct=cfg.direct_pack || crate::ingest::automatic(u64::MAX, true, u64::MAX, workers);
         tasks.push(thread::spawn(move || {
             if let Err(e)=bootstrap::run(dir,workers,cap,state.clone(),stop,direct) {
                 eprintln!("Archive coordinator stopped: {e:#}");

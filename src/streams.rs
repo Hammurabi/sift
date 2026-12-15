@@ -260,6 +260,7 @@ struct Block<'a> {
     start:usize,
     n:usize,
     upper:f64,
+    max_weight:u32,
     data:&'a [u8],
 }
 
@@ -273,10 +274,14 @@ fn next_block<'a>(src:&mut &'a [u8], docs:usize, avg:f64)->Result<Block<'a>> {
     ensure!(start<docs && (1..=WIDTH.min(docs-start)).contains(&n) &&
         (1..=n).contains(&points),"invalid posting block");
     let mut upper=0.0f64;
+    // The rightmost point always survives envelope construction. Its
+    // weight bounds every row even at a different document length.
+    let mut max_weight=0;
     for _ in 0..points {
         let w=read(src)?;
         let len=read(src)?;
         ensure!(w>0 && w<=25*MAX_HITS as u32 && len>0,"invalid convex hull");
+        max_weight=max_weight.max(w);
         let tf=f64::from(w)/5.0;
         let penalty=1.2*(0.25+0.75*f64::from(len)/avg);
         upper=upper.max((tf*2.2)/(tf+penalty));
@@ -284,7 +289,7 @@ fn next_block<'a>(src:&mut &'a [u8], docs:usize, avg:f64)->Result<Block<'a>> {
     ensure!(size<=src.len(),"invalid block payload");
     let (data,rest)=src.split_at(size);
     *src=rest;
-    Ok(Block{start,n,upper,data})
+    Ok(Block{start,n,upper,max_weight,data})
 }
 
 // Check padding separately for the impact stream of each restart, and
@@ -298,6 +303,35 @@ fn visit<const POSITIONS:bool>(
     b:&Block<'_>, end:usize, shape:Layout, weights:[u32;3], pos:&mut Reader<'_>,
     left:&mut usize, mut emit:impl FnMut(u32,Vec<u32>,u32)->Result<()>,
 )->Result<()> {
+    if !POSITIONS && shape.singles && shape.common!=0 && !shape.dense && b.n>=32 {
+        if let Code::Fixed(k)=shape.ids {
+            // The impact payload contains only gaps. Check the same frame
+            // and occurrence invariants as the general reader before use.
+            let bits=b.n*k as usize;
+            ensure!(b.data.len()==bits.div_ceil(8) &&
+                (bits%8==0 || b.data[bits/8]>>(bits%8)==0),"invalid fixed impact frame");
+            let occurrences=b.n*shape.common.count_ones() as usize;
+            ensure!(occurrences<=*left,"stream frequency limit");
+            *left-=occurrences;
+            let tf:u32=(0..3).filter(|&i|shape.common&(1<<i)!=0).map(|i|weights[i]).sum();
+            let mut docs=[0;WIDTH];
+            let mut first=b.start as u32;
+            for offset in (0..b.n).step_by(WIDTH) {
+                let n=WIDTH.min(b.n-offset);
+                let p=offset/8*k as usize;
+                let frame=&b.data[p..p+(n*k as usize).div_ceil(8)];
+                lanes::gaps(frame,k,first,&mut docs[..n]);
+                // Strictly increasing within a chunk. Even adversarial
+                // 16-bit gaps cannot overflow u32 in at most WIDTH rows.
+                ensure!((docs[n-1] as usize)<end,"ID outside posting block");
+                first=docs[n-1]+1;
+                if tf!=0 {
+                    for &doc in &docs[..n] {emit(doc,Vec::new(),tf)?;}
+                }
+            }
+            return Ok(());
+        }
+    }
     let mut ids=bits(b.data);
     let mut base=b.start as u32;
     let mut covered=base;
@@ -370,7 +404,7 @@ pub(super) fn unpack<const POSITIONS:bool,T>(
     let mut push=|doc,p,tf| { out.push(emit(doc,p,tf)); Ok(()) };
     let mut left=MAX_HITS;
     if data[3]&BLOCKED==0 {
-        let b=Block{start:0,n,upper:0.,data:&data[HEADER..end]};
+        let b=Block{start:0,n,upper:0.,max_weight:0,data:&data[HEADER..end]};
         visit::<POSITIONS>(&b,docs,shape,weights,&mut pos,&mut left,&mut push)?;
     } else {
         let mut cursor=Blocks::new(data,docs,n,1.0)?;
@@ -406,6 +440,8 @@ pub(crate) struct Impact<'a> {
 impl Impact<'_> {
     pub(crate) fn start(&self)->usize { self.block.start }
     pub(crate) fn upper(&self)->f64 { self.block.upper }
+    pub(crate) fn max_weight(&self)->u32 { self.block.max_weight }
+    pub(crate) fn count(&self)->usize { self.block.n }
     pub(crate) fn score(&self, mut emit:impl FnMut(u32,u32)->Result<()>)->Result<()> {
         let mut left=MAX_HITS;
         visit::<false>(&self.block,self.end,self.shape,WEIGHT,&mut bits(&[]),&mut left,
@@ -444,6 +480,33 @@ impl<'a> Blocks<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_impact_chunks_keep_field_weights_and_validate_padding()->Result<()> {
+        let layout=Layout{common:5,singles:true,ids:Code::Fixed(3),dense:false,
+            positions:[Code::Fixed(0);2],factor:None};
+        let posts:Vec<_>=(0..1051).map(|i|Posting{doc:i*6,positions:vec![0,2<<SHIFT]}).collect();
+        for blocked in [false,true] {
+            let data=encode_split(&posts,&vec![13;6400],layout,blocked);
+            for (field,tf) in [(None,7),(Some(0),5),(Some(1),0),(Some(2),2)] {
+                let got=frequencies(&data,6400,field)?;
+                let expected:Vec<_>=posts.iter().filter(|_|tf>0).map(|p|(p.doc,tf)).collect();
+                assert_eq!(got,expected);
+            }
+            assert_eq!(decode(&data,6400)?,posts);
+        }
+        let mut data=encode_split(&posts,&[],layout,false);
+        // Three bits per row, with seven unused bits in the final byte.
+        let last=data.len()-1;
+        data[last]|=0x80;
+        assert!(frequencies(&data,6400,None).is_err());
+        data[last]&=0x7f;
+        assert!(frequencies(&data,6300,None).is_err());
+        data.truncate(last);
+        data[9..HEADER].copy_from_slice(&(last as u32).to_le_bytes());
+        assert!(frequencies(&data,6400,None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn common_position_factor_retains_sparse_exceptions() -> Result<()> {

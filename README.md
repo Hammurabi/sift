@@ -4,13 +4,14 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.10.0-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.11.0-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
-  <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-32%20%2F%2064%20bytes-146b61">
+  <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2064%20bytes-146b61">
 </p>
 
 <p align="center">
   <a href="#first-search">First search</a> ·
+  <a href="docs/release11.md">What changed in 0.11</a> ·
   <a href="#choose-a-storage-policy">Storage</a> ·
   <a href="#collect-the-web">Crawling</a> ·
   <a href="#find-the-right-sources">Filters</a> ·
@@ -66,7 +67,7 @@ $Data = Join-Path $HOME "SIFT Data"
 
 The remaining examples assume `sift` is on your `PATH`.
 
-> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.10 write. This upgrades the database to schema 7. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
+> **Upgrading an existing collection?** Stop all processes and back up the directory before the first 0.11 write. This upgrades the database to schema 8. Upgrade all readers together. [Upgrade and recovery](docs/index.md#packing-an-existing-directory)
 
 ## Choose a storage policy
 
@@ -74,6 +75,7 @@ The remaining examples assume `sift` is on your `PATH`.
 | --- | --- | --- |
 | Documentation and archives | Default | All indexed words and positions |
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
+| Mixed collections | `--balanced` | Full term frequencies on fitting bodies. Longer pages keep a passage and selected groups of occurrences. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |
 
 ```powershell
@@ -81,7 +83,9 @@ sift --dir D:\Research --token-compression import pages.jsonl
 sift --dir D:\Discovery --discovery --target-page-bytes 640 --premium-percent 3 --ram-mb 8192
 ```
 
-The second command starts live collection on a separate store. **640 bytes is a target.** Discovery gives 3% of the estimated byte budget to eligible full pages by default. It can miss phrases, URL paths and words that fall outside selected passages. Reimport the original source to recover missing words. For answers that need a quote, use `--evidence-only`.
+The second command starts live collection on a separate store. The 640-byte setting is a target. Discovery gives 3% of the estimated byte budget to eligible full pages by default. It can miss phrases, URL paths and words that fall outside selected passages. Reimport the original source to recover missing words. For answers that need a quote, use `--evidence-only`.
+
+**Balanced** starts with an 896-byte target. On one whole Common Crawl object it used 1,082 live bytes per page after staged ingestion. The writer may drop words on long pages. Discovery and Balanced estimate the quality of live and WET captures automatically. JSONL writers honor explicit quality scores. [Compare four Balanced targets](docs/release11.md#choosing-a-balanced-target)
 
 Pass the flags to each writer. Readers recognize all formats automatically. Explicit JSON tiers keep their normal positional coverage. [How discovery chooses words](docs/density.md) · [Qwen4 vs GPT-OSS](docs/tokenizers.md) · [Frame layout](docs/entropy.md)
 
@@ -92,6 +96,8 @@ sift --dir D:\SIFT --max-storage 2TB --ram-mb 8192 --seed-workers 4 --crawl-work
 ```
 
 This command makes outbound requests. In an empty directory, **Skim** starts with [71 public URLs](seeds/starter.txt), including Arabic and English sources. Four workers sample the November 2026 Common Crawl URL index once. Skim honors robots rules, spaces requests by site and IP, discovers links and feeds, and refreshes pages while you search. It keeps running after the archive workers exit. Shard checkpoints record partial progress when the queue fills. Set `--news-refresh-minutes 30` for faster feed and recent article revisits. [How resumption works](docs/crawl10.md)
+
+Skim saves each URL family's recent yield and gives due refreshes a share of the crawl queue. It reduces browser probes on sites that rarely benefit. `--learn-misses` optionally uses repeated empty searches to prioritize already known URLs in the same process. These signals expire in RAM. [Crawler scheduling and privacy](docs/crawler11.md)
 
 ### Choose where to start
 
@@ -170,7 +176,13 @@ sift --dir ./web --ram-mb 4096 --query-cache-mib 64 --wal-mib-per-hour 512
 
 The RAM target applies to managed allocations. Leave room for transient buffers, the OS and any separate browser. Write pacing allows in-flight work to finish, so a large archive object can exceed the hourly target. [Memory plan](docs/operations.md#memory-budget) · [Write pacing](docs/operations.md#write-pacing)
 
-For a large offline import, try `sift --dir ./archive import pages.jsonl --direct-pack`. On 20,000 generated pages, direct packing cut process writes for import plus final consolidation from **138.92 MB to 56.93 MB**. New stores with repetitive paths can also try `init --compact-urls`. [Storage options](docs/operations.md#choosing-what-to-store) · [Drive endurance settings](docs/operations.md#planning-for-drive-endurance)
+Large local imports and WET batches can now bypass disk staging automatically. Use `--staged` to force staging or `import pages.jsonl --direct-pack` to force direct packing. When write pacing is on, SIFT reserves a separate allowance for automatic segment merges. Manual packing can exceed that allowance.
+
+![Host writes and final directory sizes on 20,955 pages](docs/suite11-writes.svg)
+
+On 20,955 Common Crawl pages, direct packing reduced process writes from **817.95 to 380.75 MB** compared with staged 0.11. This includes final consolidation. It cost 1.2% more live space. These counters measure host output. Drive wear also depends on the device and the rest of the workload. [Import thresholds and write accounting](docs/release11.md#bulk-ingestion)
+
+On the earlier 20,000-document generated test, direct packing cut writes from 138.92 to 56.93 MB. New stores with repetitive paths can also try `init --compact-urls`. [Storage options](docs/operations.md#choosing-what-to-store) · [Drive endurance settings](docs/operations.md#planning-for-drive-endurance)
 
 ### Earlier write comparison
 
@@ -181,6 +193,27 @@ The [paired write test](docs/performance.md#write-volume) recorded **45.8% less 
 Write pacing carries debt across restarts. Use `--emergency-free-bytes 2GiB` to pause automatic work near the configured budget. For recovery, `--emergency-read-only` opens only the search listener. [Online backups and integrity checks](docs/operations.md#snapshot-and-restore)
 
 ## Search performance
+
+### Whole pages in SIFT 0.11
+
+The [0.11 measurements](docs/release11.md) include one complete November 2026 Common Crawl object. All six configurations indexed the same 20,955 pages and used the same ten queries on one logical CPU. These are warm, in-process lexical searches returning results. No HTTP or model calls are included.
+
+![Storage and retained top-ten URLs on one November 2026 WET object](docs/suite11-retention.svg)
+
+| Writer | Live bytes/page | Searches/s | p95 ms | Top-ten URLs shared with 0.11 full |
+| --- | ---: | ---: | ---: | ---: |
+| 0.10 full, staged | 4,054 | 1,706 | 1.129 | 100/100 |
+| 0.11 full, staged | 4,028 | 2,070 | 1.114 | 100/100 |
+| 0.11 full, direct | 4,077 | 2,149 | 1.159 | 100/100 |
+| 0.11 Balanced, staged | 1,082 | 6,690 | 0.222 | 46/100 |
+| 0.11 Discovery, staged | 736 | 11,107 | 0.134 | 31/100 |
+
+The full staged index served **21.3% more searches per second** than 0.10 on this object. All ten ordered result lists matched. In a separate 10,000-document generated test that included filters and exclusions, throughput fell 1.8% from 496 to 487 searches/s. [Per-round numbers and input hashes](docs/measurements-0.11-replay.json)
+
+Use the full index when you need quotations. The two smaller modes can trade away relevant results. URL overlap measures how the result set changes. Judging relevance requires labeled queries.
+
+<details>
+<summary><strong>Archived 0.10 comparison with nine engines</strong></summary>
 
 ### Nine engines on the same passages
 
@@ -233,6 +266,8 @@ On 300 scientific claims and 240 Arabic questions, **default and lossless SIFT h
 
 The score rewards putting relevant results near the top. These tests shorten both queries and passages. SciFact uses the BEIR test judgments. Arabic uses the annotated parent paragraph from XQuAD. Meilisearch and Typesense rank a union of individual term searches. Small differences between the BM25 readers may reflect ties. [MRR and recall](docs/comparison.md#ranking) · [Inputs and limitations](benchmarks/suite/protocol.md#inputs-and-judgments)
 
+</details>
+
 The following historical tests use their own corpora and timing rules. Compare versions within each test.
 
 ### Storage and search in 0.10
@@ -276,6 +311,8 @@ These are separate [service measurements](docs/performance.md#process-startup-an
 
 ![Earlier SIFT 0.8, Lucene and SQLite test returning ten ranked internal IDs](docs/engines.svg)
 
+On the [0.11 replay](docs/measurements-0.11-replay.json), SIFT served **15,663** internal-ID searches/s, Lucene **14,435** and SQLite **676**. Lucene had the lower p95 at 0.063 ms versus SIFT's 0.132 ms. This generated workload has twenty repeated queries. Results on real passages and stored external IDs differ. [Reproduction log](https://github.com/Hammurabi/sift/actions/runs/49467483694/job/152279346122)
+
 The chart shows the original 0.8 run. We repeated the [same harness](benchmarks/engines.py) with 0.10. The generated bodies have the same SHA-256 hash, and the 20 queries and Lucene JAR match. Each run covers all six engine orders with 10,000 warm-up and 5,000 timed searches per trial.
 
 | Engine | Earlier queries/s | Replay queries/s | Replay p50 | Replay p95 | Replay p99 |
@@ -284,7 +321,7 @@ The chart shows the original 0.8 run. We repeated the [same harness](benchmarks/
 | SIFT 0.8 → 0.10 | 8,540 | 9,733 | 0.105 ms | 0.189 ms | 0.201 ms |
 | SQLite FTS5 | 399 | 495 | 1.182 ms | 6.129 ms | 9.881 ms |
 
-**Lucene had the highest median throughput. SIFT had the lowest p99.** The two runs used different machines and SQLite versions (3.46.1 and 3.45.1). Compare engines within each column. The change across columns cannot isolate a release effect.
+In the two earlier tests, Lucene had the highest median throughput and SIFT had the lowest p99. The two runs used different machines and SQLite versions (3.46.1 and 3.45.1). Compare engines within each column. The change across columns cannot isolate a release effect.
 
 This test times internal IDs on repetitive synthetic text. It excludes field retrieval and HTTP. For the 100,000-passage test above, every adapter has to return external IDs and retain a display copy. That extra work matters, especially for readers that load IDs from stored documents.
 
@@ -301,7 +338,7 @@ Source — [PISA, SIGIR 2025, Search Benchmark, the Game](https://pisa-engine.gi
 
 ### Storage at web scale
 
-On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. The 0.10 discovery experiment came in below this threshold on one WET object. Billion-page capacity remains unproven.
+On one complete Common Crawl object, **20,955 pages occupied 84.91 MB** of live database space after packing in 0.9, about **4,052 bytes per page** with default retention. At the point where a 2 TB store starts comparing incoming pages for replacement, 1.5 billion pages would require about **877 bytes each**. The 0.10 and 0.11 Discovery experiments came in below that threshold on one WET object. A 0.11 Balanced run targeting 512 bytes used 819 live bytes per page with direct packing, but shared just 37 of the full index’s 100 top-ten URLs. **Billion-page capacity remains unproven.**
 
 In a [three-way storage test](docs/live.md#space-versus-supporting-text), sharing URL prefixes alone increased size slightly. Combining it with a 256-byte display target reduced the average to **3,439 bytes per page**. The top ten URLs stayed in order on all ten queries, but only 63 of 100 hits had supporting body text, down from 78. For citation-heavy searches, keep the default retention policy.
 
@@ -309,9 +346,13 @@ In a [three-way storage test](docs/live.md#space-versus-supporting-text), sharin
 
 ## How ranking works
 
-A page enters the writable index immediately after its batch commits. As the collection grows, SIFT seals batches into compressed segments. **Exact phrases still work outside the saved snippet.** The index keeps the original token positions.
+A page enters the writable index immediately after its batch commits. As the collection grows, SIFT seals batches into compressed segments. With full postings, **exact phrases still work outside the saved snippet**. Sparse writers keep only some of the original positions.
 
 The first pass scores lexical matches with BM25. SIFT can skip an entire block if the best possible score falls below the current cutoff. In the next pass, one cached byte per known candidate bounds its quality, freshness, SEO and PageRank multiplier. The engine reads exact values for any page that could still win, including ties.
+
+In 0.11 an OR query can sometimes prove that every competitive page must contain one term. SIFT reads that list first and uses actual document lengths to rule out the rest of the block. On x86-64, suitable batches use AVX2 for integer unpacking and BM25 scoring. [The bound and scalar fallback](docs/pruning11.md)
+
+The verified cache works automatically on pinned read snapshots. For a stable collection you can run `sift --dir ./web map-segments` offline and serve with `--mmap-segments`. The snapshot takes extra disk space. [When to use it](docs/segments11.md)
 
 ![Illustration of the exact top-two score cutoff](docs/bounds.svg)
 
@@ -328,6 +369,8 @@ sift --dir ./demo search storage --explore
 
 [Ranking and snippets](docs/ranking.md) · [Query operators](docs/api.md#query-language) · [Optional embeddings and reranking](docs/api.md#optional-hybrid-retrieval)
 
+Optional semantic retrieval supports 16, 32 and 64-byte vector codes, adaptive widths and reranking only the lexical candidates. A learned rotation improved 16-byte neighbor overlap on a synthetic test but lost to the default transform at 32 bytes. [Fit and evaluate a projection](docs/projections11.md)
+
 ## Give an LLM a search tool
 
 ```sh
@@ -343,10 +386,10 @@ To build a citation list with a fixed Qwen4 token budget, try
 ```sh
 curl -fsS http://127.0.0.1:8787/api/research \
   -H 'Content-Type: application/json' \
-  -d '{"queries":["solar storage","rooftop"],"max_sources":4,"max_tokens":768,"lexical":true}'
+  -d '{"queries":["solar storage","rooftop"],"max_sources":4,"max_tokens":768,"lexical":true,"optimize":true}'
 ```
 
-The budget includes URLs and citation numbers. The API keeps quotations whole. Use `/api/verify` to locate supporting text and `/api/explain` to inspect ranking signals. A matching passage still needs fact-checking.
+`optimize` favors evidence for unanswered parts of the request and reduces near-duplicate passages. [Evidence selection, source groups and timelines](docs/research11.md) describes the optional fields. The budget includes URLs and citation numbers. The API keeps quotations whole. Use `/api/verify` to locate supporting text and `/api/explain` to inspect ranking signals. A matching passage still needs fact-checking.
 
 [Research endpoints](docs/api.md#context-for-language-models) · [Filtered retrieval and ranking](docs/search10.md) · [Optional CPU or CUDA models and relevance tests](docs/models.md) · [Search across independent nodes](tools/federate.py)
 

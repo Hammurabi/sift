@@ -36,6 +36,8 @@ curl -fsS -H "Authorization: Bearer $SIFT_API_KEY" http://127.0.0.1:8787/api/met
 
 ## Context for language models
 
+See [Evidence selection and comparison](research11.md) for `optimize`, `decompose` and `suggest_refresh`. These options default to off.
+
 ```sh
 curl -fsS http://127.0.0.1:8787/api/research \
   -H 'Content-Type: application/json' \
@@ -138,7 +140,7 @@ curl --fail-with-body -sS http://127.0.0.1:8787/api/search \
 | `offset` | 0 through 1,000. Pages are independent snapshots. |
 | `lexical` | Set true to skip embedding and reranking services. Defaults to false. |
 | `explore` | Choose a less repetitive ordering among the first 30 hits while fixing the strongest match. Defaults to false. |
-| `vector` | POST only. A 256- or 512-element array of finite floats from the collection's embedding space. Omit in lexical mode. |
+| `vector` | POST only. A 128-, 256- or 512-element array of finite floats from the collection's embedding space. Omit in lexical mode. |
 
 Each item in `results` has `id`, `url`, `title`, `lang`, `tier`, `timestamp`, `score`, `seo`, `pagerank` and `snippet`. Use the URL for citations. IDs can change when pages are replaced. Times are Unix seconds for capture or ingestion. The SEO and PageRank signals are normalized to the range 0 through 1. Zero authority can mean that the graph has no links for that page. In Explore mode, the display order can differ from relevance order. See [Ranking and exploration](ranking.md). A reranked prefix uses the reranker's score scale. Scores are not probabilities.
 
@@ -285,12 +287,14 @@ Keep authorization and the destination outside the model's control. Use a separa
 
 ## Optional hybrid retrieval
 
+[Vector storage and projection training](projections11.md) covers adaptive bit widths, the local fitting tool, and reranking lexical candidates.
+
 No model download is required for lexical search. To use precomputed vectors, add an `embedding` array to each JSONL document and submit a compatible `vector` with each POST. Use the same encoder, normalization and dimension throughout. The first vector binds the directory to the configured model name or `manual`, dimension and binary format. Rebuild in another directory to change spaces.
 
 | Configuration | Purpose |
 | --- | --- |
 | `SIFT_EMBED_URL`, `SIFT_EMBED_MODEL` | Full OpenAI-compatible embedding endpoint such as `http://127.0.0.1:8080/v1/embeddings` and its model ID |
-| `SIFT_EMBED_DIM`, `SIFT_EMBED_KEY` | Optional dimensions parameter of 256 or 512 and optional bearer credential |
+| `SIFT_EMBED_DIM`, `SIFT_EMBED_KEY` | Optional dimensions parameter of 128, 256 or 512 and optional bearer credential |
 | `SIFT_RERANK_URL`, `SIFT_RERANK_MODEL` | Full Cohere-compatible rerank endpoint and model ID |
 | `SIFT_RERANK_KEY` | Optional reranker bearer credential |
 

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 434" width="960" height="434" role="img" aria-labelledby="t d">
+<title id="t">How much data did the writer send to storage?</title><desc id="d">20,955 pages  ·  import and final pack  ·  decimal MB  ·  Linux process output counters Bars start at zero. File sizes include free pages. Host writes cannot predict flash wear or drive life.</desc>
+<rect width="960" height="434" rx="18" fill="#0d192e"/>
+<g font-family="system-ui,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="28" y="42" fill="#eff5ff" font-size="26" font-weight="700" text-anchor="start">How much data did the writer send to storage?</text>
+<text x="28" y="71" fill="#b9cae4" font-size="16" font-weight="510" text-anchor="start">20,955 pages  ·  import and final pack  ·  decimal MB  ·  Linux process output counters</text>
+<text x="226" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">Final directory in MB  ↓</text>
+<text x="595" y="111" fill="#c5d7f0" font-size="16" font-weight="640" text-anchor="start">Host writes in MB  ↓</text>
+<path d="M28 122H932" stroke="#2b405c"/>
+<text x="28" y="143" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">FULL POSTINGS</text>
+<text x="28" y="171" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">0.10 staged</text>
+<rect x="226" y="158" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="158" width="229.46" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="171" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">84.98</text>
+<rect x="595" y="158" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="158" width="226.74" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="171" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">839.8</text>
+<text x="28" y="204" fill="#56dcc4" font-size="16" font-weight="650" text-anchor="start">0.11 staged</text>
+<rect x="226" y="191" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="191" width="228.01" height="16" rx="3" fill="#56dcc4"/>
+<text x="561" y="204" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">84.45</text>
+<rect x="595" y="191" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="191" width="220.85" height="16" rx="3" fill="#56dcc4"/>
+<text x="930" y="204" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">818.0</text>
+<text x="28" y="237" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">0.11 direct</text>
+<rect x="226" y="224" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="224" width="230.78" height="16" rx="3" fill="#51dec1"/>
+<text x="561" y="237" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">85.48</text>
+<rect x="595" y="224" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="224" width="102.80" height="16" rx="3" fill="#51dec1"/>
+<text x="930" y="237" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">380.7</text>
+<path d="M28 255H932" stroke="#2b405c"/>
+<text x="28" y="276" fill="#9cb4d3" font-size="13" font-weight="700" text-anchor="start">REDUCED COVERAGE</text>
+<text x="28" y="304" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">0.10 discovery</text>
+<rect x="226" y="291" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="291" width="42.94" height="16" rx="3" fill="#87b3f6"/>
+<text x="561" y="304" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">15.90</text>
+<rect x="595" y="291" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="291" width="45.70" height="16" rx="3" fill="#87b3f6"/>
+<text x="930" y="304" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">169.2</text>
+<text x="28" y="337" fill="#eff5ff" font-size="16" font-weight="650" text-anchor="start">0.11 balanced</text>
+<rect x="226" y="324" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="324" width="61.28" height="16" rx="3" fill="#ffd999"/>
+<text x="561" y="337" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">22.70</text>
+<rect x="595" y="324" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="324" width="64.98" height="16" rx="3" fill="#ffd999"/>
+<text x="930" y="337" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">240.7</text>
+<text x="28" y="370" fill="#ffc478" font-size="16" font-weight="650" text-anchor="start">0.11 discovery</text>
+<rect x="226" y="357" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="226" y="357" width="41.73" height="16" rx="3" fill="#ffc478"/>
+<text x="561" y="370" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">15.45</text>
+<rect x="595" y="357" width="243.00" height="16" rx="3" fill="#1d314b"/>
+<rect x="595" y="357" width="41.15" height="16" rx="3" fill="#ffc478"/>
+<text x="930" y="370" fill="#eff5ff" font-size="16" font-weight="510" text-anchor="end">152.4</text>
+<text x="28" y="412" fill="#b9cae4" font-size="15" font-weight="510" text-anchor="start">Bars start at zero. File sizes include free pages. Host writes cannot predict flash wear or drive life.</text>
+</g></svg>

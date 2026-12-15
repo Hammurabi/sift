@@ -30,6 +30,36 @@ const MAX_PATHS: usize = 200_000;
 const BATCH_DOCS: usize = 128;
 const BATCH_BYTES: usize = 2 * MIB;
 
+static STAGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn configure_staging(force_staged: bool) {
+    STAGED.store(force_staged, std::sync::atomic::Ordering::Relaxed);
+}
+
+// The tape is shared by serialized writers. Producers also retain one partial
+// batch each, so use the staged writer when memory per producer is too small.
+fn worth_packing(bytes: u64, compressed: bool, limit: u64, workers: usize, tape: usize) -> bool {
+    let threshold = if compressed { 4 } else { 16 };
+    limit >= 4096 && bytes >= (threshold * MIB) as u64 && tape >= 16*MIB
+        && tape / workers.max(1) >= 2*MIB
+}
+
+pub(crate) fn automatic(bytes: u64, compressed: bool, limit: u64, workers: usize) -> bool {
+    !STAGED.load(std::sync::atomic::Ordering::Relaxed)
+        && worth_packing(bytes, compressed, limit, workers, crate::memory::tape_bytes())
+}
+
+#[test]
+fn bounded_bulk_policy() {
+    let n = (4*MIB) as u64;
+    assert!(worth_packing(n, true, 4096, 8, 16*MIB));
+    assert!(!worth_packing(n, false, 4096, 1, 16*MIB));
+    assert!(!worth_packing(n, true, 4095, 1, 16*MIB));
+    assert!(!worth_packing(n, true, 4096, 1, 8*MIB));
+    assert!(!worth_packing(n, true, 4096, 16, 16*MIB));
+    assert!(worth_packing(4*n, false, 4096, 16, 32*MIB));
+}
+
 #[derive(Args, Debug)]
 pub struct Import {
     /// Local JSON Lines or WET archive, optionally gzip-compressed. Use - for stdin.
@@ -179,7 +209,7 @@ impl<'a> Sink<'a> {
             || doc.title.len() + doc.description.len() > MAX_HEADER
             || !(0.0..=1.0).contains(&doc.quality)
             || doc.embedding.as_ref().is_some_and(|e| {
-                !matches!(e.len(), 256 | 512)
+                !matches!(e.len(), 128 | 256 | 512)
                     || !e.iter().all(|x| x.is_finite())
                     || !e.iter().any(|&x| x != 0.0)
             })
@@ -371,13 +401,16 @@ fn wet_stream<R: BufRead>(mut r: R, out: &mut Sink<'_>) -> Result<()> {
             out.stats.rejected += 1;
             continue;
         };
-        out.push(Document {
+        let mut d = Document {
             text,
             url: h.url,
             lang: h.language,
             timestamp: epoch(&h.time),
             ..Default::default()
-        })?;
+        };
+        if let Some(tier) = out.tier { d.tier = tier.into(); }
+        crate::store::density::auto_quality(&mut d);
+        out.push(d)?;
     }
     Ok(())
 }
@@ -500,6 +533,8 @@ pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
     }
     let file = File::open(&opts.path).with_context(|| format!("open {}", opts.path.display()))?;
     let before = file.metadata()?;
+    out.stats.direct_pack |= before.is_file()
+        && automatic(before.len(), name.ends_with(".gz"), opts.limit, 1);
     process(&file, name.ends_with(".gz"), wet, &mut out)
         .with_context(|| format!("import {}", opts.path.display()))?;
     // process() has flushed the final batch. A limit hit exactly on the last
@@ -728,7 +763,7 @@ pub fn seed(store: &mut Store, opts: &Seed) -> Result<Value> {
     ensure!((1..=32).contains(&opts.files), "expected 1..=32 files");
     let budget = opts.input_mib * MIB as u64;
     let mut out = Sink::new(store, Some(&opts.tier), opts.limit)?;
-    out.stats.direct_pack = opts.direct_pack;
+    out.stats.direct_pack = opts.direct_pack || automatic(budget, true, opts.limit, 1);
     let client = archive_client()?;
     let raw = fetch(&client, MANIFEST, budget, &mut out.stats)?
         .context("manifest exceeds input budget")?;

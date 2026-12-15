@@ -20,7 +20,7 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-SIFT = ("sift", "sift09", "tokens", "discovery")
+SIFT = ("sift", "sift09", "sift10", "balanced", "mapped", "direct", "uncached", "tokens", "discovery")
 SERVERS = ("elastic", "meili", "typesense", "vespa")
 NAMES = (*SIFT, *SERVERS, "lucene", "tantivy", "sqlite", "pisa")
 
@@ -317,7 +317,7 @@ def bench(name, folder, root, repeats=3, updates=True):
             raise RuntimeError("count mismatch after reopening")
         # Avoid warming any stored page with verification before search.
         scores = workload(engine,queries,n,repeats)
-        fields = verify_fields(engine,checks,name=="discovery")
+        fields = verify_fields(engine,checks,name in ("discovery","balanced"))
         sleep(.25)
         usage["idle_rss"] = Resources(engine).rss()
         sizes = engine.storage()

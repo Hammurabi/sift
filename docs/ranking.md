@@ -36,7 +36,7 @@ Live updates run for up to 20 iterations and publish in batches of 128 rows. Eac
 
 ## How authority works
 
-Skim extracts followed public links from pages it can index. Discovery hints such as sitemaps never become votes. Each source retains up to 16 outgoing targets selected deterministically, with preference for other hosts. Each edge costs 17 bytes before SQLite overhead, comprising a 128-bit target fingerprint and one byte of weight. These fingerprints let a target arrive later or change its internal document ID. Resolved cross-host links receive weight 4 and same-host links weight 1. We normalize weights within each source. A host boundary is a useful heuristic, and a weak defense against coordinated spam.
+Skim extracts followed public links from pages it can index. Discovery hints such as sitemaps never become votes. Each source retains up to 16 outgoing targets selected deterministically, with preference for other hosts. Each inline edge costs 17 bytes before SQLite overhead, comprising a 128-bit target fingerprint and one byte of weight. A repeated list of four or more targets can share the same weighted edges through a 17-byte reference. [Storage and lifetime](release11.md#link-sets-and-document-identity) explain when sharing pays off. These fingerprints let a target arrive later or change its internal document ID. Resolved cross-host links receive weight 4 and same-host links weight 1. We normalize weights within each source. A host boundary is a useful heuristic, and a weak defense against coordinated spam.
 
 The rebuild uses a damped random walk with damping 0.85 and uniform redistribution from dangling pages. Explicit rebuilds use RAM for up to 16 link sources per MiB of the configured target, capped at 12,500 sources. Larger graphs alternate between two SQLite scratch tables in the store. Both paths preserve the full graph. They stop at the requested iteration limit or when mean mass change falls below 1e-9. Unchanged stored scores need no update. For raw probability `p` and `N` documents, a connected document receives `N·p / (1 + N·p)`. A page at mean mass scores 0.5. Isolated pages get 0. No global web graph is implied.
 
@@ -101,7 +101,7 @@ No additional per-document embeddings are required. The reported scores describe
 
 SIFT computes document frequencies and average length across all live segments and the pending FTS5 tail. Title, body and URL frequencies use weights 5, 1 and 0.4. A packed posting records exact positions for every indexed field. The [packed index](index.md) can migrate those positions from an existing directory with `sift --dir ./sift-data pack`.
 
-The vector reader keeps the same asymmetric similarity score. Exhaustive scans visit each row once, and the selection step partitions candidates at the requested cutoff before sorting the winners. Equal scores still prefer the smaller document ID.
+The vector reader defaults to asymmetric similarity. Exhaustive scans visit each row once, and the selection step partitions candidates at the requested cutoff before sorting the winners. Equal scores prefer the smaller document ID. [Binary projections](projections11.md) describes the optional learned transform, variable-width codes and Hamming similarity. With `SIFT_VECTOR_MODE=rerank`, a text query scores only vectors in the lexical candidate window. The optional cross-encoder still runs after rank fusion.
 
 ### Earlier FTS5 layout
 

@@ -7,7 +7,7 @@
 //! New URLs receive a bounded priority head start of 0–30 minutes on the
 //! existing due-time index. Older work eventually outranks any new discovery.
 //! This never advances a retry, an existing recrawl deadline or an origin gate.
-//! In continuous mode, a bounded session model adjusts new priorities using
+//! In continuous mode, a bounded family model adjusts new priorities using
 //! observed useful pages and body changes per decoded response cost.
 //! A parent contributes at most four low-priority trap candidates per fetch.
 //! Revisit scheduling blends per-page exponential backoff with an online
@@ -28,6 +28,10 @@ mod structured;
 mod render;
 #[path = "predict.rs"]
 mod predict;
+#[path = "demand.rs"]
+mod demand;
+pub use demand::configure_demand;
+pub(crate) use demand::record_miss;
 
 use crate::store::{canonical_url, now, Document, Outcome, Store};
 use anyhow::{bail, ensure, Context, Result};
@@ -35,7 +39,7 @@ use reqwest::{blocking::{Client, Response}, header, redirect::Policy};
 use rusqlite::{params, Connection, OptionalExtension};
 use scraper::{ElementRef, Html, Selector};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
     net::{IpAddr, ToSocketAddrs},
     sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
@@ -378,6 +382,7 @@ struct Page {
     status: render::Status,
     predicted_skip: bool,
     similar: bool,
+    shared_template: bool,
     feed_stamp: Option<Vec<u8>>,
     feed_unchanged: bool,
     published: Option<i64>,
@@ -809,6 +814,7 @@ fn priority(u: &Url) -> i64 {
 }
 
 fn discoveries(links: impl Iterator<Item = String>, model: Option<&predict::Predictor>) -> Vec<(Url, i64)> {
+    let mut origins = HashMap::new();
     let mut ranked: Vec<_> = links.filter_map(|raw| {
         let u = checked(Url::parse(&raw).ok()?).ok()?;
         let base = priority(&u);
@@ -816,11 +822,18 @@ fn discoveries(links: impl Iterator<Item = String>, model: Option<&predict::Pred
         // Stable sampling prevents the first calendar links monopolizing the
         // exploration slots and is reproducible across restarts.
         let sample = if score < 20 { *blake3::hash(raw.as_bytes()).as_bytes() } else { [0; 32] };
-        Some((std::cmp::Reverse(score), sample, u))
+        // When frontier space is scarce, give each origin a first chance
+        // before admitting a second equally valuable link from one site.
+        let round = if model.is_some() && score >= 25 {
+            let count = origins.entry((u[..Position::BeforePath].to_owned(), score)).or_insert(0usize);
+            *count += 1;
+            *count
+        } else { 0 };
+        Some((std::cmp::Reverse(score), round, sample, u))
     }).collect();
-    ranked.sort_by_key(|v| (v.0, v.1));
+    ranked.sort_by_key(|v| (v.0, v.1, v.2));
     let mut probes = 0;
-    ranked.into_iter().filter_map(|(std::cmp::Reverse(score), _, u)| {
+    ranked.into_iter().filter_map(|(std::cmp::Reverse(score), _, _, u)| {
         if score < 20 {
             probes += 1;
             if probes > 4 { return None; }
@@ -925,11 +938,15 @@ const SCAN_ROWS: usize = 1024;
 type Cursor = (i64, i64, i64);
 
 fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
-              cursor: &mut Option<Cursor>, budget: usize) -> Result<Vec<Job>> {
+              cursor: &mut Option<Cursor>, budget: usize, phase: Option<&mut u8>) -> Result<Vec<Job>> {
+    // The queue scan can reach EOF before we fetch the chosen rows. Keep
+    // row IDs, due checks and validators on one read snapshot throughout.
+    let _snapshot = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+    let start = *cursor;
     let resuming = cursor.is_some();
     let (due, depth, rowid) = cursor.unwrap_or((i64::MIN, 0, 0));
     let mut query = db.prepare_cached(
-        "SELECT q.due,q.depth,q.rowid,q.origin,h.until_ms
+        "SELECT q.due,q.depth,q.rowid,q.origin,h.until_ms,q.last_good>0 OR q.feed_stamp IS NOT NULL
          FROM skim_queue q INDEXED BY skim_due LEFT JOIN skim_gate h ON h.k=q.origin
          WHERE (q.due,q.depth,q.rowid)>(?1,?2,?3) AND q.due<=?4
          ORDER BY q.due,q.depth,q.rowid LIMIT ?5"
@@ -944,13 +961,33 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
     let mut origins = HashSet::new();
     let mut out = Vec::new();
     let mut scanned = 0;
-    while let Some(row) = rows.next()? {
+    // Only the live coordinator balances first visits against refreshes.
+    // Look ahead by at most eight eligible origins or 32 extra rows. Never
+    // fetch validators or document digests for the unselected candidates.
+    let extra = if phase.is_some() { n.clamp(2, 8) } else { 0 };
+    let mut lookahead = 0;
+    let mut lanes = [VecDeque::new(), VecDeque::new()];
+    while lookahead < 32 {
+        let Some(row) = rows.next()? else { break };
+        if origins.len() >= n {
+            lookahead += 1;
+        }
         scanned += 1;
         let key: Cursor = (row.get(0)?, row.get(1)?, row.get(2)?);
         *cursor = Some(key);
         if row.get::<_, Option<i64>>(4)?.is_some_and(|until| until > t) { continue; }
         let origin = row.get_ref(3)?.as_str()?;
         if busy.contains(origin) || !origins.insert(origin.to_owned()) { continue; }
+        let lane = usize::from(phase.is_some() && row.get::<_, bool>(5)?);
+        lanes[lane].push_back((key, origin.to_owned()));
+        if origins.len() == n + extra { break; }
+    }
+    let mut turn = phase.as_deref().copied().unwrap_or(0);
+    while out.len() < n {
+        let preferred = usize::from(turn == 3);
+        let lane = if lanes[preferred].is_empty() { 1 - preferred } else { preferred };
+        let Some((key, origin)) = lanes[lane].pop_front() else { break };
+        turn = (turn + 1) % 4;
         let job = {
             let mut detail = details.query([key.2])?;
             let r = detail.next()?.context("missing queued URL")?;
@@ -963,7 +1000,7 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
             let exists = digest.is_some() || feed_stamp.as_deref()
                 .is_some_and(|stamp| stamp.len()==17 && stamp[16]<3);
             Job {
-                origin: origin.to_owned(), url, depth: row.get(1)?,
+                origin, url, depth: key.1.try_into()?,
                 hops: r.get(1)?, failures: r.get(2)?,
                 etag: if exists { r.get(3)? } else { None },
                 modified: if exists { r.get(4)? } else { None },
@@ -971,16 +1008,19 @@ fn ready_page(db: &Connection, n: usize, busy: &HashSet<String>,
             }
         };
         out.push(job);
-        if out.len() == n { break; }
     }
+    if let Some(phase) = phase { *phase = turn; }
     // Keep a bookmark beyond a dense prefix. Resetting as soon as one
     // origin is found would repeatedly scan the same thousands of rows.
-    if scanned < budget && (!resuming || out.len() < n) { *cursor = None; }
+    if lanes.iter().any(|lane| !lane.is_empty()) {
+        // Unselected jobs remain due. Include them in the next window.
+        *cursor = start;
+    } else if scanned < budget && (!resuming || out.len() < n) { *cursor = None; }
     Ok(out)
 }
 
 fn ready(db: &Connection, n: usize) -> Result<Vec<Job>> {
-    ready_page(db, n, &HashSet::new(), &mut None, i64::MAX as usize)
+    ready_page(db, n, &HashSet::new(), &mut None, i64::MAX as usize, None)
 }
 
 fn restore_gates(db: &Connection) -> Result<Network> {
@@ -1066,6 +1106,7 @@ pub(crate) struct StageCounts {
     predicted_skips: u64,
     feed_unchanged: u64,
     similar_pages: u64,
+    shared_templates: u64,
     learned_revisits: u64,
 }
 
@@ -1076,6 +1117,7 @@ impl StageCounts {
         self.predicted_skips += u64::from(page.predicted_skip);
         self.feed_unchanged += u64::from(page.feed_unchanged);
         self.similar_pages += u64::from(page.similar);
+        self.shared_templates += u64::from(page.shared_template);
         match page.status {
             render::Status::Rendered => self.rendered += 1,
             render::Status::NoGain => self.no_gain += 1,
@@ -1095,6 +1137,7 @@ impl StageCounts {
         self.predicted_skips += v.predicted_skips;
         self.feed_unchanged += v.feed_unchanged;
         self.similar_pages += v.similar_pages;
+        self.shared_templates += v.shared_templates;
         self.learned_revisits += v.learned_revisits;
     }
 }
@@ -1118,6 +1161,7 @@ struct Pool {
     pending: HashSet<String>,
     browser: render::Queue,
     cursor: Option<Cursor>,
+    phase: u8,
     advanced: usize,
     probe: Instant,
 }
@@ -1130,7 +1174,8 @@ impl Pool {
             settings: Arc::new(cfg.clone()), fetcher: Arc::new(fetch), workers: 0,
             model: predict::Predictor::default(),
             submit, inbox: Arc::new(Mutex::new(inbox)), report, results,
-            browser: render::Queue::default(), pending: HashSet::new(), cursor: None, advanced: 0, probe: Instant::now(),
+            browser: render::Queue::default(), pending: HashSet::new(), cursor: None, phase: 0,
+            advanced: 0, probe: Instant::now(),
         }
     }
 
@@ -1171,7 +1216,8 @@ impl Pool {
         // Pacing can suppress admission for a long time. Finish already
         // dispatched fetches and browser jobs, including withdrawals.
         if dispatch && slots > 0 && Instant::now() >= self.probe {
-            let jobs = ready_page(db, slots, &self.pending, &mut self.cursor, SCAN_ROWS)?;
+            let jobs = ready_page(db, slots, &self.pending, &mut self.cursor, SCAN_ROWS,
+                                  Some(&mut self.phase))?;
             // Periodically return to the head for newly inserted priorities
             // and gates that have since opened.
             self.advanced += jobs.len();
@@ -1229,7 +1275,10 @@ impl Pool {
             // A near duplicate is a discovery hint only. Its text, outgoing
             // votes, withdrawal rules and admission checks are unchanged.
             if job.digest.is_none() && !page.rules.exclude && !page.keep_previous(false) {
-                if let Some(doc) = &page.doc { page.similar = self.model.similar(&doc.text); }
+                if let Some(doc) = &page.doc {
+                    (page.similar, page.shared_template) =
+                        self.model.resemblance(&job.url, &doc.text);
+                }
             }
         }
         self.probe = Instant::now();
@@ -1258,6 +1307,10 @@ impl Session {
         !self.pool.pending.is_empty()
     }
 
+    pub(crate) fn flush(&mut self, store: &mut Store) {
+        if self.dir == store.dir { self.pool.model.checkpoint(store, true); }
+    }
+
     pub fn new(store: &mut Store, cfg: &Crawl) -> Result<Self> {
         validate(cfg)?;
         for seed in &cfg.urls {
@@ -1269,7 +1322,9 @@ impl Session {
         ensure!(queue_len(&tx)? <= cfg.max_queue, "existing frontier exceeds max-queue");
         seed_urls(&tx, &cfg.urls, cfg.max_queue)?;
         tx.commit()?;
-        Ok(Self { net: Arc::new(net), pool: Pool::new(cfg), dir: store.dir.clone() })
+        let mut pool = Pool::new(cfg);
+        pool.model.restore(store);
+        Ok(Self { net: Arc::new(net), pool, dir: store.dir.clone() })
     }
 
     /// Process ready work up to the current limit. The caller handles idle
@@ -1282,7 +1337,9 @@ impl Session {
                 && settings.render_socket == cfg.render_socket && settings.render_workers == cfg.render_workers,
             "crawler session changed network settings or data directory");
         self.net.live.store(true,Ordering::Relaxed);
-        process(&self.net, store, cfg, Some(&mut self.pool))
+        let step = process(&self.net, store, cfg, Some(&mut self.pool))?;
+        self.pool.model.checkpoint(store, false);
+        Ok(step)
     }
 }
 
@@ -1758,6 +1815,37 @@ mod tests {
     }
 
     #[test]
+    fn live_discovery_interleaves_equal_priority_origins() {
+        let input = ["https://a.example/docs/one", "https://a.example/docs/two",
+                     "https://b.example/docs/one", "https://b.example/docs/two"];
+        let links = discoveries(input.into_iter().map(str::to_owned), Some(&predict::Predictor::default()));
+        let urls: Vec<_> = links.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(urls, [input[0], input[2], input[1], input[3]]);
+    }
+
+    #[test]
+    fn live_dispatch_balances_classes_even_with_one_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Store::open(dir.path(), None)?;
+        let urls: Vec<_> = (0..6).map(|i| format!("https://s{i}.example/docs")).collect();
+        seed_urls(&s.db, &urls, 10)?;
+        s.db.execute("UPDATE skim_queue SET due=rowid,last_good=CASE WHEN rowid<=2 THEN 1 ELSE 0 END", [])?;
+        let future = now() + 3600;
+        s.db.execute("UPDATE skim_queue SET due=? WHERE url=?", params![future, urls[0]])?;
+        let mut phase = 0;
+        let mut cursor = None;
+        for i in [2, 3, 4, 1, 5] {
+            let jobs = ready_page(&s.db, 1, &HashSet::new(), &mut cursor, SCAN_ROWS, Some(&mut phase))?;
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].url, urls[i]);
+            s.db.execute("DELETE FROM skim_queue WHERE url=?", [&urls[i]])?;
+        }
+        assert!(ready(&s.db, 10)?.is_empty());
+        assert_eq!(queue_len(&s.db)?, 1);
+        Ok(())
+    }
+
+    #[test]
     fn adaptive_refresh_uses_both_bounds() {
         let base = 168 * 3600;
         assert_eq!(next_refresh(168, 3, None), (0, base));
@@ -2146,10 +2234,10 @@ mod tests {
         let busy = HashSet::from(["https://busy.example".to_owned()]);
         let mut cursor = None;
         for i in 1..=3 {
-            assert!(ready_page(&s.db, 2, &busy, &mut cursor, 2)?.is_empty());
+            assert!(ready_page(&s.db, 2, &busy, &mut cursor, 2, None)?.is_empty());
             assert_eq!(cursor, Some((1, 0, 2 * i)));
         }
-        let tail = ready_page(&s.db, 2, &busy, &mut cursor, 2)?;
+        let tail = ready_page(&s.db, 2, &busy, &mut cursor, 2, None)?;
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].origin, "https://ready.example");
         assert!(cursor.is_none());

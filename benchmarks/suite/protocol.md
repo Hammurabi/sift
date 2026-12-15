@@ -1,6 +1,6 @@
 # Reproducing the search comparison
 
-The [comparison](../../docs/comparison.md) measures local lexical retrieval over short passages. The [runner](run.py) gives each engine the same input files, query order and CPU affinity for a given corpus. It measures the client path through ranked IDs and, in a separate pass, access to the first stored document. Crawling, JavaScript rendering, model inference and snippet generation are outside the workload.
+The comparison measures local lexical retrieval over short passages. The [runner](run.py) gives each engine the same input files, query order and CPU affinity for a given corpus. It measures the client path through ranked IDs and, in a separate pass, access to the first stored document. Crawling, JavaScript rendering, model inference and snippet generation are outside the workload.
 
 ## Run the suite
 
@@ -32,7 +32,7 @@ Each empty destination receives `docs.tsv`, `queries.json` and `meta.json`. The 
 
 ### Build the adapters once
 
-Skip any engines you will omit from the run loop. SQLite needs no compilation. The current SIFT reader covers `sift`, `tokens` and `discovery`. The historical build modifies a disposable checkout to add the fixture reader and a stored-text accessor.
+Skip any engines you will omit from the run loop. SQLite needs no compilation. The current SIFT reader covers `sift`, `tokens`, `direct`, `uncached`, `mapped`, `discovery` and `balanced`. The historical build modifies a disposable checkout to add the fixture reader and a stored-text accessor.
 
 ```bash
 for name in sift lucene tantivy pisa; do
@@ -44,7 +44,14 @@ git init -q "$work/baseline"
 git -C "$work/baseline" fetch --depth=1 "$(git remote get-url origin)" \
   41fe4f1c7b49573e364aa1dc8c53fbf227a099de
 git -C "$work/baseline" checkout -q --detach FETCH_HEAD
+git init -q "$work/baseline10"
+git -C "$work/baseline10" fetch --depth=1 "$(git remote get-url origin)" \
+  0f16f31b8132fc962c765cfffb4df1162076e29e
+git -C "$work/baseline10" checkout -q --detach FETCH_HEAD
+GITHUB_WORKSPACE="$work" bash "$suite/sift10.sh"
 GITHUB_WORKSPACE="$work" bash "$suite/sift09.sh"
+python3 -I "$suite/smoke.py" sift09
+python3 -I "$suite/smoke.py" sift10
 ```
 
 The optional service scripts pull images pinned by digest. The adapters start and remove their own disposable containers on loopback. Reserve space for Docker images and volumes on the daemon's filesystem.
@@ -59,7 +66,7 @@ done
 ### Run one engine at a time
 
 ```bash
-engines=(sqlite sift09 sift tokens discovery lucene tantivy elastic meili typesense vespa pisa)
+engines=(sqlite sift09 sift10 lucene tantivy elastic meili typesense vespa pisa sift tokens discovery balanced direct uncached mapped)
 for dataset in web scifact arabic; do
   for name in "${engines[@]}"; do
     python3 -I "$suite/run.py" "$name" "$work/$dataset" "$work/results/$dataset"
@@ -67,10 +74,10 @@ for dataset in web scifact arabic; do
   cp "$work/$dataset/meta.json" "$work/results/$dataset/"
 done
 python3 -I "$suite/steady.py" "$work/web" | tee "$work/results/web/steady.txt"
-python3 -I "$suite/report.py" "$work/results" "$work/report"
+python3 -I "$suite/report11.py" "$work/results" "$work/report"
 ```
 
-The report requires all three inputs, twelve configurations, three warm passes and the standard append test. The optional [longer test](steady.py) keeps eight native readers open, warms each with 10,080 searches, and rotates them through all eight slots with 1,200 requests per slot. It uses more memory and disk than the sequential suite. Omit that command for sizes above 100,000. The report accepts either measurement directories or the published JSON bundle.
+The report requires all three inputs, seventeen configurations, three warm passes and the standard append test. The optional [longer test](steady.py) keeps thirteen native readers open, warms each with 10,080 searches, and rotates them through all thirteen slots with 1,200 requests per slot. It uses more memory and disk than the sequential suite. Omit that command for sizes above 100,000. The report accepts either measurement directories or the published JSON bundle.
 
 ```bash
 python3 -I "$suite/test_suite.py"
@@ -93,12 +100,12 @@ Questions retain up to eight distinct filtered terms. For labeled sets the runne
 
 1. **Build.** Hash checks and engine initialization precede the timed build. It includes ingestion and adapter-specific commit, packing or flush work. Initialization and reopening have separate timings. The runner checks document counts before and after reopening. Startup and durability policies vary by engine.
 2. **Search.** One serial client requests the top ten OR matches. It checks unique, in-range IDs. Python overhead, process pipes or loopback HTTP are included. The first pass follows reopening with OS caches intact. Three shuffled passes follow by default, using seeds starting at 423. Warm QPS is the median of pass rates. Nearest-rank latency percentiles pool individual warm requests. Use `--repeats` to change the warm pass count.
-3. **Display.** One additional top-ten pass fetches the first hit's stored fields when available. Separate checks compare the first, last and up to 64 seeded sample IDs against the fixture. Full-display engines must reproduce all sampled fields. Discovery may return a substring of the body.
+3. **Display.** One additional top-ten pass fetches the first hit's stored fields when available. Separate checks compare the first, last and up to 64 seeded sample IDs against the fixture. Full-display engines must reproduce all sampled fields. Discovery and Balanced may return a substring of the body.
 4. **Mixed.** After storage measurements, eligible web runs append 2,048 uniquely prefixed records derived from the first rows while a reader cycles through queries. The final count must increase by 2,048. Commit visibility and the number of overlapping searches vary. This tests a short burst. PISA is static. Use `--no-updates` to skip this phase.
 
 ## Reading the numbers
 
-**Scoring.** SIFT uses packed BM25 retrieval and also indexes title and URL information. Pending writes can switch it to full lexical search. `tokens` changes display compression. `discovery` is lossy with a 640-byte target and 3% premium allocation. SQLite uses FTS5 with external content. Lucene, Tantivy, PISA, Elasticsearch and Vespa use BM25 with their respective analyzers and parameters. Meilisearch and Typesense combine per-term searches using their own ranking. Token boundaries, tie handling and result counts can differ.
+**Scoring.** SIFT uses packed BM25 retrieval and also indexes title and URL information. Pending writes can switch it to full lexical search. `tokens` changes display compression. `discovery` and `balanced` are lossy with 640 and 896-byte targets. Both use automatic quality estimates, a 3% premium byte ceiling and the token codec. `direct` uses 4,096 documents per batch, compared with 512 for other variants. `uncached` disables only the sealed segment cache. `mapped` builds an extra immutable scoring snapshot and includes its size in total disk space. SQLite uses FTS5 with external content. Lucene, Tantivy, PISA, Elasticsearch and Vespa use BM25 with their respective analyzers and parameters. Meilisearch and Typesense combine per-term searches using their own ranking. Token boundaries, tie handling and result counts can differ.
 
 **Storage.** Compare `total_bytes` first. It sums logical data-file lengths before the append, including stored fields and applicable transaction files. It excludes builds, images, fixtures and temporary build space. PISA includes an unindexed SQLite copy of fields compressed with zlib level 3. Its lexical index has no positions. SQLite and SIFT use `dbstat` for index B-trees when available. Vespa counts its ready index. Lucene and Tantivy may expose a separate proxy after subtracting identifiable field files. Typesense rebuilds an in-memory index on restart. Missing subtotals are unknown. Bits per token and per distinct term-document pair use normalized body counts.
 
@@ -108,9 +115,15 @@ Questions retain up to eight distinct filtered terms. For labeled sets the runne
 
 ### How the published data was collected
 
+The [0.11 run](https://github.com/Hammurabi/sift/actions/runs/49466407595) compared 17 configurations on each of three corpora. Each corpus had its own machine. A fourth machine ran the rotated replay. The matched harness was `02d628c`. It used previously built [0.9, 0.10, Lucene and Tantivy readers](https://github.com/Hammurabi/sift/actions/runs/49459305940), the [PISA adapter](https://github.com/Hammurabi/sift/actions/runs/49459893552) and the [tested 0.11 binary](https://github.com/Hammurabi/sift/actions/runs/49467264431) at `6457c17`. The 0.10 reader came from the earlier benchmark build, before the README and measurements commit. Current reproduction scripts pin the release checkout. Server images use the repository digest pins.
+
+The sequential test ran the older readers and external engines first, then the 0.11 variants. The order can affect short timings. The rotated run addresses that limitation for local readers. JVM warm-up, background compaction and OS caching can still affect results. [The 0.11 storage tests](../../docs/release11.md) use complete WET pages in a separate workload.
+
+### Archived 0.10 measurements
+
 The [three corpus jobs](https://github.com/Hammurabi/sift/actions/runs/49459893552) ran on December 15, 2026. They used [SIFT, Tantivy and Lucene builds](https://github.com/Hammurabi/sift/actions/runs/49459305940) from revision `804d6de` and the PISA build and harness from `e8e16a3`. The [long warm-up and historical replay](https://github.com/Hammurabi/sift/actions/runs/49461095150) ran separately. The archived JSON records revisions, host CPU models and input hashes. The current workflow rebuilds the native readers from its own revision and runs the same acceptance checks.
 
-The first web job completed eleven configurations. Typesense failed the post-restart count. In a [separate web run](https://github.com/Hammurabi/sift/actions/runs/49462535809/job/152262892815), the service reported healthy at 28,000 of 100,000 documents. The driver waited for the count to reach 100,000, then repeated SIFT and Elasticsearch as controls. Both web machines reported Intel Xeon 6975P-C CPUs and the two pairs of input hashes matched. The original Typesense attempt contributes no timings. The [local rotation](https://github.com/Hammurabi/sift/actions/runs/49461095150/job/152258063845) used an AMD EPYC 7763. Its measurements stand alone.
+In the archived 0.10 comparison, the first web job completed eleven configurations. Typesense failed the post-restart count. In a [separate web run](https://github.com/Hammurabi/sift/actions/runs/49462535809/job/152262892815), the service reported healthy at 28,000 of 100,000 documents. The driver waited for the count to reach 100,000, then repeated SIFT and Elasticsearch as controls. Both web machines reported Intel Xeon 6975P-C CPUs and the two pairs of input hashes matched. The original Typesense attempt contributes no timings. The [local rotation](https://github.com/Hammurabi/sift/actions/runs/49461095150/job/152258063845) used an AMD EPYC 7763. Its measurements stand alone.
 
 One build per configuration per corpus ran in fixed order. Indexing rates are single observations. The three search passes reuse the same index. The longer rotation checks order sensitivity for local readers. These runs do not estimate machine-to-machine variability. The short pass particularly favors low startup costs and may precede full JVM optimization.
 

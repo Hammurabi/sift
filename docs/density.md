@@ -15,7 +15,7 @@ sift --dir ./trial search "ocean survey" --lexical --evidence-only
 ~~~
 
 Pass the writer flags each time you import, seed or crawl. Searches read
-mixed stores without flags. The first writer upgrades the schema to version 7.
+mixed stores without flags. The first writer upgrades the schema to version 8.
 Back up an existing store before upgrading. Existing postings stay in place.
 Changing the policy affects newly written pages and recaptures. Restoring
 omitted words requires the source document again.

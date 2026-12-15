@@ -171,18 +171,22 @@ impl Snapshot {
     pub(super) fn open(db: &Connection, atoms: &[Atom], budget: usize) -> Result<Option<Self>> {
         if budget < MIN_BYTES || db.is_autocommit() || !(1..=WORDS).contains(&atoms.len())
             || atoms.iter().any(|a| a.prefix || a.terms.len() != 1 || a.terms[0].len() > MAX_TERM)
-            || !db.prepare_cached(
-                "SELECT 1 FROM sqlite_schema WHERE name='sift_epoch' AND type='table'"
-            )?.exists([])?
         {
             return Ok(None);
         }
-        let Some((store, layout)) = db.prepare_cached(
-            "SELECT store,layout FROM sift_epoch WHERE id=1 AND length(store)=16"
-        )?.query_row([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))).optional()?
-        else { return Ok(None) };
-        let Ok(store) = store.try_into() else { return Ok(None) };
-        let epoch = Epoch { store, layout, budget };
+        let epoch = if let Some(token) = crate::segments::current(db) {
+            Epoch { store: token.store, layout: token.layout, budget }
+        } else {
+            if !db.prepare_cached(
+                "SELECT 1 FROM sqlite_schema WHERE name='sift_epoch' AND type='table'"
+            )?.exists([])? { return Ok(None); }
+            let Some((store, layout)) = db.prepare_cached(
+                "SELECT store,layout FROM sift_epoch WHERE id=1 AND length(store)=16"
+            )?.query_row([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))).optional()?
+            else { return Ok(None) };
+            let Ok(store) = store.try_into() else { return Ok(None) };
+            Epoch { store, layout, budget }
+        };
         CACHE.with(|cell| {
             let mut current = cell.borrow_mut();
             if current.as_ref().is_none_or(|c| c.epoch != epoch) {

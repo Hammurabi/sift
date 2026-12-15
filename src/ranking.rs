@@ -13,6 +13,11 @@ const DAMPING: f64 = 0.85;
 const FANOUT: usize = 16;
 const EDGE: usize = 17;
 
+#[path = "link_sets.rs"]
+mod link_sets;
+
+pub(crate) fn check(db: &Connection) -> Result<()> { link_sets::check(db) }
+
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS ranks(
@@ -28,6 +33,7 @@ pub fn init(db: &Connection) -> Result<()> {
             id INTEGER PRIMARY KEY CHECK(id=1), before_id INTEGER NOT NULL
         );",
     )?;
+    db.execute_batch(include_str!("link_sets.sql"))?;
     Ok(())
 }
 
@@ -111,6 +117,12 @@ fn outgoing(d: &Document, source: &Url) -> Option<Vec<u8>> {
 
 /// Called by the document writer before it commits.
 pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
+    if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        record(&tx, id, d)?;
+        tx.commit()?;
+        return Ok(());
+    }
     let source = Url::parse(&d.url)?;
     let (signals, seo) = on_page(d, &source);
     let key = fingerprint(source.as_str());
@@ -119,7 +131,8 @@ pub fn record(db: &Connection, id: i64, d: &Document) -> Result<()> {
          VALUES(?,?,0,?,?,?)
          ON CONFLICT(id) DO UPDATE SET seo=excluded.seo,signals=excluded.signals,links=excluded.links
          WHERE seo<>excluded.seo OR signals<>excluded.signals OR links IS NOT excluded.links",
-    )?.execute(params![id, seo, &key[..], signals, outgoing(d, &source)])?;
+    )?.execute(params![id, seo, &key[..], signals,
+        outgoing(d, &source).map(|edges| link_sets::encode(db, edges)).transpose()?])?;
     Ok(())
 }
 
@@ -229,7 +242,7 @@ fn rebuild_with_cap(db: &mut Connection, iterations: u32, cap: usize) -> Result<
             dangling = n;
             edges = 0;
             while let Some(row) = rows.next()? {
-                let blob = row.get_ref(0)?.as_blob()?;
+                let blob = link_sets::decode(&tx, row.get_ref(0)?.as_blob()?)?;
                 let mass = base + DAMPING * row.get::<_, f64>(1)?;
                 targets.clear();
                 let mut total = 0.0;
@@ -365,6 +378,7 @@ impl Graph {
         let mut lookup = db.prepare("SELECT id,pagerank FROM ranks WHERE identity=?")?;
         for (source, value) in graph.observed.iter().enumerate().rev() {
             let Some(blob) = value else { continue; };
+            let blob = link_sets::decode(db, blob)?;
             running(halt)?;
             let mut targets = Vec::with_capacity(blob.len() / EDGE);
             let mut weight = 0.0;
@@ -459,18 +473,20 @@ fn refresh_with_cap(db: &mut Connection, iterations: u32, cap: usize, halt: &Ato
     -> Result<Value> {
     ensure!((1..=100).contains(&iterations), "choose 1 to 100 PageRank iterations");
     running(halt)?;
-    let total: i64 = db.query_row(
+    let tx = db.transaction()?;
+    let total: i64 = tx.query_row(
         "SELECT n_full+n_passage+n_compact FROM live_counts WHERE id=1", [], |r| r.get(0),
     )?;
     let total = usize::try_from(total)?;
-    let partial = total > cap && db.prepare_cached(
+    let partial = total > cap && tx.prepare_cached(
         "SELECT 1 FROM ranks INDEXED BY rank_sources WHERE links IS NOT NULL LIMIT 1 OFFSET ?"
     )?.exists([cap as i64])?;
     let before = if partial {
-        Some(db.query_row("SELECT before_id FROM rank_cursor WHERE id=1", [],
+        Some(tx.query_row("SELECT before_id FROM rank_cursor WHERE id=1", [],
             |r| r.get::<_,i64>(0)).optional()?.unwrap_or(i64::MAX))
     } else { None };
-    let graph = Graph::load_window(db, total, cap, before, halt)?;
+    let graph = Graph::load_window(&tx, total, cap, before, halt)?;
+    tx.commit()?;
     let n = total.max(graph.nodes.len());
     let (mass, mut report) = if partial {
         solve_residual(&graph, n, iterations, halt)?
@@ -587,6 +603,14 @@ fn solve(graph: &Graph, n: usize, iterations: u32, halt: &AtomicBool) -> Result<
 }
 
 pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
+    if !db.is_autocommit() { return inspect_snapshot(db, url); }
+    let tx = db.unchecked_transaction()?;
+    let report = inspect_snapshot(&tx, url)?;
+    tx.commit()?;
+    Ok(report)
+}
+
+fn inspect_snapshot(db: &Connection, url: &str) -> Result<Value> {
     let url = canonical_url(url)?;
     let (id, seo, pagerank, bits, links): (i64, f64, f64, i64, Option<Vec<u8>>) = db.query_row(
         "SELECT d.id,COALESCE(r.seo,0),COALESCE(r.pagerank,0),COALESCE(r.signals,0),r.links
@@ -602,6 +626,7 @@ pub fn inspect(db: &Connection, url: &str) -> Result<Value> {
     )?;
     let mut resolved = Vec::new();
     let links = links.unwrap_or_default();
+    let links = link_sets::decode(db, &links)?;
     for edge in links.chunks_exact(EDGE) {
         let target: Option<String> = follow.query_row([&edge[..16]], |r| r.get(0)).optional()?;
         if let Some(dest) = target {
@@ -625,6 +650,33 @@ mod tests {
             links: links.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn repeated_graphs_survive_rotation_replacement_and_deletion() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        let targets = ["https://t.example/0", "https://t.example/1",
+            "https://t.example/2", "https://t.example/3"];
+        for (i, url) in targets.iter().enumerate() {
+            s.put(page(url, &format!("Target {i}"), &[]))?;
+        }
+        for i in 0..40 {
+            s.put(page(&format!("https://s.example/{i}"), &format!("Page {i}"), &targets))?;
+        }
+        let bytes: i64 = s.db.query_row("SELECT sum(length(links))+
+            (SELECT sum(length(edges)+length(tag)) FROM link_sets) FROM ranks", [], |r| r.get(0))?;
+        assert!(bytes < 40*4*17/2);
+        assert_eq!(rebuild(&mut s.db, 30)?["edges"], 160);
+        assert_eq!(inspect(&s.db, "https://s.example/3")?["resolved"].as_array().unwrap().len(), 4);
+        s.check()?;
+        let mut s = Store::open(tmp.path(), None)?;
+        s.put(page("https://s.example/3", "Replacement", &targets[..1]))?;
+        assert_eq!(rebuild(&mut s.db, 30)?["edges"], 157);
+        s.check()?;
+        for i in 0..40 { s.block(&format!("https://s.example/{i}"))?; }
+        assert!(!s.db.prepare("SELECT 1 FROM link_sets")?.exists([])?);
+        s.check()
     }
 
     #[test]

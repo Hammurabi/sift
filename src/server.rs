@@ -103,7 +103,11 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
             "suggestions":query::suggest(&store.db, &s.q, if s.limit == 0 { 8 } else { s.limit })?
         }),
         "/health" => json!({"ok":true}),
-        "/api/search" => return cache.search(&store.db, &s, bypass),
+        "/api/search" => {
+            let response = cache.search(&store.db, &s, bypass)?;
+            if !bypass { crate::crawl::record_miss(&store.dir, &s, &response); }
+            return Ok(response);
+        }
         _ => research::get(&store.db, path, s, params)?,
     };
     Ok(result.to_string())

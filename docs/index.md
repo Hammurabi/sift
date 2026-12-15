@@ -4,7 +4,7 @@ SIFT 0.9 moves searchable terms and their positions from a writable FTS5 index i
 
 ## Packing an existing directory
 
-Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.10 binary for every process that opens the upgraded store.
+Stop automatic collection and any other writers. Back up the complete directory while it is closed. Use a 0.11 binary for every process that opens the upgraded store.
 
 ```sh
 sift --dir ./sift-data stats
@@ -13,7 +13,7 @@ sift --dir ./sift-data check
 sift --dir ./sift-data stats
 ```
 
-The first write upgrades the schema to version 7. Read-only search recognizes versions 1–7. Existing 0.6, 0.7, 0.8 and 0.9 segments remain readable in place. A manual pack upgrades segments that predate the 0.7 cost table. The `stats` field `index.legacy_segments` counts only those older segments. A count of zero can still include runs with inline positions. New encoding choices apply as the writer publishes or replaces segments. Unchanged display blobs and host fields keep their original encoding. To downgrade, restore the pre-upgrade backup. Earlier binaries cannot decode the new postings.
+The first write upgrades the schema to version 8. Read-only search recognizes versions 1–8. Existing 0.6, 0.7, 0.8, 0.9 and 0.10 segments remain readable in place. A manual pack upgrades segments that predate the 0.7 cost table. The `stats` field `index.legacy_segments` counts only those older segments. A count of zero can still include runs with inline positions. New encoding choices apply as the writer publishes or replaces segments. Unchanged display blobs and host fields keep their original encoding. To downgrade, restore the pre-upgrade backup. Earlier binaries cannot safely interpret shared link sets. See [the 0.11 upgrade notes](release11.md).
 
 `pack` takes the automatic collection lock. It records the highest pending ID, seals through that point, reclaims deleted slots and joins eligible adjacent runs. Its report includes `sealed`, `rewrites`, `before`, `after` and `elapsed_ms`. It needs temporary space for each replacement and its journal. If space runs short, release long-running readers, free disk space and rerun the command. Committed work survives interruption. One pending slice may scan the remaining FTS vocabulary, so allow time for large legacy migrations.
 

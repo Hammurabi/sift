@@ -26,6 +26,8 @@ jobs:
         run: rustup default stable
       - name: Test release profile
         run: cargo test --locked --release --all-targets --no-fail-fast
+      - name: Verify schema, cache and mapped lookup parity
+        run: python -I tests/release11.py ${{ matrix.binary }}
       - name: Verify compact storage
         run: python -I tests/discovery.py ${{ matrix.binary }}
       - name: Exercise research endpoints
