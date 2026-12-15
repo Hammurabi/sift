@@ -344,7 +344,9 @@ struct Page {
     title:String,
     blob:Vec<u8>,
 }
-struct Snapshot {
+/// Immutable snapshot that can be shared across local searches. Opening reads
+/// the complete file and materializes posting data. Reuse this handle.
+pub struct Snapshot {
     vocab:Vec<String>,
     rows:Vec<Page>,
     lists:Vec<Vec<u8>>,
@@ -454,20 +456,23 @@ impl Snapshot {
         Ok(Self{vocab,rows,lengths,dfs,pairs,keep,hot:quotas.iter().sum(),lists,lucene,
                 generation:hash.to_hex().to_string()})
     }
-    fn open(dir:&Path)->Result<Self> {
+    /// Verify the outer checksum and construct a queryable snapshot.
+    pub fn open(dir:&Path)->Result<Self> {
         let file=File::open(dir.join(NAME))?;
         ensure!(file.metadata()?.len()<=MAX_FILE as u64,"oversized tensor file");
         let mut bytes=Vec::new();
         file.take(MAX_FILE as u64+1).read_to_end(&mut bytes)?;
         Self::parse(&bytes)
     }
-    fn stats(&self)->Value {
+    /// Report counts and encoded score payload in memory.
+    pub fn stats(&self)->Value {
         json!({"documents":self.rows.len(),"terms":self.vocab.len(),"tokens":self.lengths.iter().sum::<usize>(),
                "pair_bytes":self.pairs.bytes(),"postings":self.dfs.iter().sum::<usize>(),"hot_postings":self.hot,"keep":self.keep,
                "lucene_idf":self.lucene,"resident_score_bytes":self.lists.iter().map(Vec::len).sum::<usize>(),
                "generation":self.generation})
     }
-    fn row(&self,id:usize,text:bool)->Result<Value> {
+    /// Look up a zero-based ordinal. Set text to include the original body.
+    pub fn row(&self,id:usize,text:bool)->Result<Value> {
         let row=self.rows.get(id).context("document outside index")?;
         let mut data=json!({"id":id,"url":row.url,"title":row.title,"length":self.lengths[id]});
         if text {data["text"]=json!(body::decode(&row.blob,&self.vocab)?);}
@@ -496,17 +501,21 @@ impl Snapshot {
         }
         score::search(self.rows.len(),&terms,k,exact)
     }
-    fn search(&self,q:&str,k:usize,phrase:bool,hot:bool,bits:Option<u8>,text:bool)->Result<Value> {
+    /// Search the body. Set hot to skip exact score refinement. Score rounding requires hot mode.
+    pub fn search(&self,q:&str,k:usize,phrase:bool,hot:bool,bits:Option<u8>,text:bool)->Result<Value> {
         ensure!((1..=1000).contains(&k) && (!hot || !phrase),"invalid retrieval options");
         let ids=self.terms(q,phrase)?;
         let outcome=self.rank(&ids,if phrase {self.rows.len()} else {k},!hot,bits)?;
         let mut results=Vec::new();
+        let mut returned=0usize;
         let mut rejected=0;
         for (d,s) in outcome.hits {
             let i=d as usize;
             if phrase && !self.pairs.possible(d,&ids) {rejected+=1; continue}
             if phrase && !body::phrase(&self.rows[i].blob,&ids)? {continue}
             let mut row=self.row(i,text)?;
+            returned+=row["text"].as_str().map_or(0,str::len);
+            ensure!(returned<=32<<20,"reduce result count or omit --text");
             row["score"]=json!(s);
             results.push(row);
             if results.len()==k {break}
@@ -515,7 +524,8 @@ impl Snapshot {
                   "hot_membership_certified":if phrase {None} else {Some(outcome.certified)},
                   "cold_scores_decoded":outcome.restored,"generation":self.generation}))
     }
-    fn check(&self)->Result<Value> {
+    /// Reconstruct each page and independently verify term counts, pair filters and score order.
+    pub fn check(&self)->Result<Value> {
         let mut lists=vec![Vec::new();self.vocab.len()];
         let n=self.rows.len();
         let avg=self.lengths.iter().sum::<usize>() as f64/n as f64;

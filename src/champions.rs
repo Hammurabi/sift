@@ -11,10 +11,11 @@ use std::path::Path;
 fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
     ensure!(db.query_row("SELECT pending=0 AND stale=0 FROM packed_state WHERE id=1",[],
         |r|r.get::<_,bool>(0))? && packed::active(db)?,"pack both stores first");
-    let sql=store::urls::expand(db,"SELECT d.id,d.url,d.digest FROM docs d ORDER BY d.id")?;
+    let sql=store::urls::expand(db,"SELECT d.id,d.url,d.digest,d.body,d.title FROM docs d ORDER BY d.id")?;
     let mut stmt=db.prepare(&sql)?;
     let mut rows=stmt.query([])?;
     let mut digest=blake3::Hasher::new();
+    let mut display=crate::columns::Reader::default();
     let (mut n,mut max)=(0,0);
     while let Some(row)=rows.next()? {
         let id:u32=row.get(0)?;
@@ -26,6 +27,10 @@ fn fingerprint(db:&Connection)->Result<([u8;32],usize,usize)> {
         digest.update(&(url.len() as u64).to_le_bytes());
         digest.update(url.as_bytes());
         digest.update(body);
+        let (title,_)=display.decode(db,i64::from(id),row.get_ref(3)?.as_blob()?,
+                                      row.get_ref(4)?.as_str()?,url)?;
+        digest.update(&(title.len() as u64).to_le_bytes());
+        digest.update(title.as_bytes());
         n+=1;
         max=id as usize;
     }
@@ -45,7 +50,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Valu
     let anchor=fingerprint(&reader)?;
     let budget=target.budget;
     let tx=target.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure!(fingerprint(&tx)?==anchor,"source and destination ID, URL or body digest differs");
+    ensure!(fingerprint(&tx)?==anchor,"source and destination ID, URL, title or body digest differs");
     let (_,n,universe)=anchor;
     // Refuse to silently bias high-frequency selection by an incomplete
     // lexicographic scan. This offline compiler has a bounded vocabulary.
@@ -82,9 +87,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Valu
             insert.execute(params![term,universe as i64,gen,blob])?;
         }
     }
-    let used:u64=tx.query_row(
-        "SELECT (page_count-freelist_count)*page_size FROM pragma_page_count(),
-            pragma_freelist_count(),pragma_page_size()",[],|r|r.get(0))?;
+    let used=store::used(&tx)?;
     ensure!(used<=budget*9/10,"champions exceed the storage reserve");
     tx.commit()?;
     Ok(json!({"documents":n,"terms":words.len(),"postings":entries,"payload_bytes":payload,
@@ -94,7 +97,7 @@ pub fn build(target:&mut Store,source:&Path,terms:usize,keep:usize)->Result<Valu
 type Hits=Vec<(i64,f64)>;
 
 /// Restrict the supplement to positive unqualified single terms and flat
-/// disjunctions. No substitutions in a structured, filtered or evidence query.
+/// disjunctions. No substitutions in a structured, filtered or strict evidence query.
 pub(crate) fn lookup(db:&Connection,atoms:&[Atom],expr:&Expr)->Result<Option<Hits>> {
     if std::env::var("SIFT_CHAMPIONS").as_deref()!=Ok("1") {return Ok(None)}
     let allowed=match expr {
@@ -116,7 +119,7 @@ pub(crate) fn lookup(db:&Connection,atoms:&[Atom],expr:&Expr)->Result<Option<Hit
     let mut result=BTreeMap::<i64,f64>::new();
     let mut seen=BTreeSet::new();
     for a in atoms {
-        if !seen.insert(a.terms[0].as_str()) {continue}
+        if !seen.insert(a.terms[0].as_str()) {return Ok(None)}
         let entry:Option<(u32,Vec<u8>)>=stmt.query_row([&a.terms[0]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let Some((universe,data))=entry else {return Ok(None)};
         let rows=tensor_score::search(universe as usize,&[&data],256,true)?;
@@ -135,8 +138,9 @@ pub(crate) fn merge(mut hits:Hits,protected:Hits,limit:usize)->Hits {
     hits.retain(|p|!ids.contains(&p.0));
     let cut=protected.iter().map(|p|p.1).fold(f64::INFINITY,f64::min);
     let peak=hits.iter().map(|p|p.1).fold(0.0,f64::max);
-    if peak>cut {
-        for p in &mut hits {p.1*=cut/peak;}
+    if peak>=cut && cut>0.0 {
+        let cap=f64::from_bits(cut.to_bits()-1);
+        for p in &mut hits {p.1=(p.1*(cap/peak)).min(cap);}
     }
     hits.extend(protected);
     hits.sort_unstable_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));

@@ -185,7 +185,7 @@ fn pragma(db: &Connection, name: &str) -> Result<u64> {
     Ok(db.pragma_query_value(None, name, |r| r.get::<_, i64>(0))?.try_into()?)
 }
 
-fn used(db: &Connection) -> Result<u64> {
+pub(crate) fn used(db: &Connection) -> Result<u64> {
     // Cache the compiled statement, never a byte count. Each execution
     // observes changes since the previous document in the transaction.
     Ok(db.prepare_cached(
