@@ -72,6 +72,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Build or search a separate immutable, reversible body index.
+    Tensor {
+        #[command(subcommand)]
+        command: sift::tensor::Command,
+    },
     /// Create a store or set its persistent budget.
     Init {
         /// Store repetitive URL prefixes once. For new stores only.
@@ -274,6 +279,12 @@ fn run() -> Result<Value> {
     let Some(action) = args.action else {
         return runtime::run(&dir, args.budget_bytes, args.auto);
     };
+    if let Action::Tensor { command } = &action {
+        ensure!(args.budget_bytes.is_none() && !args.discovery && !args.balanced && !args.impact
+            && args.display_budget_bytes.is_none() && !args.token_compression,
+            "tensor snapshots have their own storage options");
+        return sift::tensor::run(&dir, command);
+    }
     if matches!(action, Action::Stop) {
         return runtime::stop(&dir);
     }
@@ -300,7 +311,7 @@ fn run() -> Result<Value> {
         Store::open(&dir, args.budget_bytes)?
     };
     match action {
-        Action::Stop => unreachable!("handled before opening a store"),
+        Action::Tensor { .. } | Action::Stop => unreachable!("handled before opening a store"),
         Action::Backup { destination } => runtime::backup(&store, &destination),
         Action::Init { .. } | Action::Stats => {
             let mut info=store.stats()?;

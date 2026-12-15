@@ -560,7 +560,7 @@ impl Store {
                     .exists(params![urls::key(&self.db, &d.url, false)?, d.timestamp])?
             {
                 d.embedding =
-                    crate::vector::embed(&format!("{}\n{}", d.title, prefix(&d.text, 8192)))?;
+                    crate::vector::embed_document(&d.title, &d.text)?;
             }
         }
         let pool = self.budget * 70 / 100;

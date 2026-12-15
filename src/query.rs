@@ -17,6 +17,8 @@ mod bounds;
 mod categories;
 #[path = "evidence.rs"]
 mod evidence;
+#[path = "confidence.rs"]
+mod confidence;
 #[path = "fusion.rs"]
 mod fusion;
 pub use bounds::{bound_stats, reset_bound_stats};
@@ -446,6 +448,7 @@ struct Candidate {
     bm25: f64,
     lexical_rank: usize,
     vector_rank: usize,
+    similarity: f64,
     score: f64,
 }
 
@@ -507,7 +510,8 @@ fn lexical_metadata(row: &rusqlite::Row<'_>, index: usize, id: i64, bm25: f64)
 // conservative bounds prove some hits cannot enter the requested prefix.
 fn candidates(
     db: &Connection, plan: &Plan, vector: Option<&[f32]>, end: usize, own_snapshot: bool,
-) -> Result<(Vec<Candidate>, usize)> {
+    window: usize,
+) -> Result<(Vec<Candidate>, usize, Option<confidence::Report>)> {
     let (weights, join, signals) = layout(db)?;
     let mut results = Vec::new();
     let browse = plan.expression.is_none() && vector.is_none();
@@ -517,7 +521,7 @@ fn candidates(
         // Score the delta and sealed postings together, then hydrate only
         // the bounded, already filtered top window inside this snapshot.
         let hits = packed::search_bounded(db, &plan.atoms()?, expr, &plan.filters, &plan.args,
-            WINDOW, if vector.is_none() && !plan.recent { end.min(WINDOW) } else { 0 })?;
+            window, if vector.is_none() && !plan.recent { end.min(window) } else { 0 })?;
         let mut meta = db.prepare_cached(&format!(
             "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
         ))?;
@@ -528,7 +532,7 @@ fn candidates(
         // uncompetitive one. Keep the entire vector path exhaustive.
         if vector.is_none() && !plan.recent && own_snapshot && hits.len() > end {
             if let Some(selected) = bounds::select(db, &hits, end, &mut read)? {
-                return Ok((selected, hits.len()));
+                return Ok((selected, hits.len(), None));
             }
         }
         if vector.is_none() { bounds::record_exact(hits.len()); }
@@ -554,7 +558,7 @@ fn candidates(
                 "fts.rank",
             )
         };
-        let sql = format!("{query}{} ORDER BY {order} LIMIT {WINDOW}", plan.filters);
+        let sql = format!("{query}{} ORDER BY {order} LIMIT {window}", plan.filters);
         let mut stmt = db.prepare_cached(&sql)?;
         let mut args = Vec::new();
         if let Some(expr) = &plan.expression {
@@ -580,6 +584,7 @@ fn candidates(
         }
     }
 
+    let lexical_count = results.len();
     let mut semantic_hits = 0;
     if let Some(v) = vector {
         // Only hybrid retrieval needs an index to fuse duplicate hits by ID.
@@ -597,10 +602,10 @@ fn candidates(
         let neighbors = if plan.structured || (plan.expression.is_some() && vector::rerank_only()?) {
             vector::score_ids(db, v, by_id.keys().copied())?
         } else {
-            vector::candidates(db, v, WINDOW, !plan.filters.is_empty())?
+            vector::candidates(db, v, window, !plan.filters.is_empty())?
         };
         for (id, similarity) in neighbors {
-            if semantic_hits >= WINDOW { break; }
+            if semantic_hits >= window { break; }
             if !similarity.is_finite() || similarity <= 0.0 {
                 continue;
             }
@@ -626,10 +631,21 @@ fn candidates(
             };
             semantic_hits += 1;
             results[index].vector_rank = semantic_hits;
+            results[index].similarity = similarity;
         }
     }
     let now = store::now();
-    let blend = plan.fusion.unwrap_or_default();
+    let mut blend = plan.fusion.unwrap_or_default();
+    let mut confidence = None;
+    if blend.confidence && semantic_hits > 0 {
+        let report = confidence::assess(&results, blend, window);
+        if let Some(depth) = report.expansion(lexical_count == window || semantic_hits == window) {
+            drop(results);
+            return candidates(db, plan, vector, end, own_snapshot, depth);
+        }
+        blend = report.blend;
+        confidence = Some(report);
+    }
     for item in &mut results {
         // Explicit preference only. This widens the default [1,1.2] score
         // interval, so both lexical pruning stages above are disabled.
@@ -647,7 +663,10 @@ fn candidates(
         };
     }
     let total = results.len();
-    Ok((results, total))
+    if let Some(report) = &mut confidence {
+        confidence::refine(db, plan, &mut results, report)?;
+    }
+    Ok((results, total, confidence))
 }
 
 // Only the requested prefix needs a total order.
@@ -857,7 +876,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     let mut warnings = vec![];
     let embedded =
         if options.vector.is_none() && !options.lexical && !plan.structured && !prompt.is_empty() {
-            match vector::embed(&prompt) {
+            match vector::embed_query(&prompt) {
                 Ok(v) => v,
                 Err(_) => {
                     warnings.push("Embedding service unavailable. Returned lexical results.");
@@ -868,7 +887,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
             None
         };
     let v = options.vector.as_deref().or(embedded.as_deref());
-    // Only change how the two existing, filtered candidate sets are ranked.
+    // Confidence mode can increase both filtered retrieval depths.
     // Load any process-local coefficients before acquiring the snapshot.
     if v.is_some() && plan.expression.is_some() {
         plan.fusion = fusion::select(&plan)?;
@@ -901,13 +920,13 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
     // The passage selector skips duplicate and empty anchors before its cap.
     let inspection = (options.evidence || options.evidence_only).then_some(&plan);
     let mut display = Display::new(db, &anchors, inspection, options.evidence_only)?;
-    let (mut hits, candidate_count, semantic) = if options.evidence_only && v.is_none()
+    let (mut hits, candidate_count, semantic, confidence) = if options.evidence_only && v.is_none()
             && !plan.recent && tx.is_some() && packed::active(db)? {
         let (verified, count) = strict_lexical(db, &plan, &mut display, end + 1)?;
-        (verified, count, false)
+        (verified, count, false, None)
     } else {
         let depth = if options.evidence_only { usize::MAX } else { end };
-        let (mut ranked, count) = candidates(db, &plan, v, depth, tx.is_some())?;
+        let (mut ranked, count, report) = candidates(db, &plan, v, depth, tx.is_some(), WINDOW)?;
         order_prefix(&mut ranked, depth);
         let window = &ranked[begin.min(ranked.len())..depth.min(ranked.len())];
         let mut output = Vec::with_capacity(window.len().min(end + 1));
@@ -915,7 +934,7 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
             if let Some(hit) = display.hit(row)? { output.push(hit); }
             if options.evidence_only && output.len() == end + 1 { break; }
         }
-        (output, count, ranked.iter().any(|c| c.vector_rank > 0))
+        (output, count, ranked.iter().any(|c| c.vector_rank > 0), report)
     };
     drop(display);
     let page_count = if options.evidence_only { hits.len() } else { candidate_count };
@@ -923,6 +942,9 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         tx.commit()?;
     }
 
+    // Restrict the optional external second stage to uncertain lists. Keep
+    // the same prefix materialized regardless of pagination or the gate.
+    let rerank = rerank && confidence.as_ref().is_none_or(|r| r.ambiguous);
     let mut reranked = false;
     if rerank && hits.len() > 1 {
         let docs: Vec<_> = hits
@@ -969,7 +991,17 @@ pub fn search(db: &Connection, options: &Search) -> Result<Value> {
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0
     });
     if semantic {
-        if let Some(blend) = plan.fusion { response["fusion"] = json!(blend); }
+        if let Some(report) = confidence {
+            // Restrict optional local training traces to the visible results.
+            // Hidden evidence candidates and removed rows never leave search.
+            for (i, hit) in visible.iter().enumerate() {
+                if let Some(features) = report.features(hit.id) {
+                    response["results"][i]["confidence_features"] = json!(features);
+                }
+            }
+            response["fusion"] = json!(report.blend);
+            response["confidence"] = json!(report);
+        } else if let Some(blend) = plan.fusion { response["fusion"] = json!(blend); }
     }
     Ok(response)
 }
@@ -1167,6 +1199,31 @@ mod tests {
             assert_eq!(reply["candidates"],1);
             assert_eq!(reply["results"][0]["id"],2500);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn confidence_keeps_structured_constraints_and_same_paging_pool() -> Result<()> {
+        let db = fixture(true)?;
+        vector::init(&db)?;
+        let v = vec![1.0; 128];
+        for id in 1..=2 { vector::index(&db, id, &v)?; }
+        let mut plan = Plan::parse(&lexical("intitle:lithium"))?;
+        let mut blend = fusion::Blend::default();
+        blend.confidence = true;
+        plan.fusion = Some(blend);
+        let (one, count, report) = candidates(&db, &plan, Some(&v), 1, true, WINDOW)?;
+        assert_eq!(count, 1);
+        assert_eq!(one[0].id, 2);
+        assert_eq!(report.unwrap().depth, WINDOW);
+        let mut plan = Plan::parse(&lexical("lithium"))?;
+        plan.fusion = Some(blend);
+        let (mut first, _, _) = candidates(&db, &plan, Some(&v), 1, true, WINDOW)?;
+        let (mut all, _, _) = candidates(&db, &plan, Some(&v), 2, true, WINDOW)?;
+        order_prefix(&mut first, 1);
+        order_prefix(&mut all, 2);
+        assert_eq!(first[0].id, all[0].id);
+        assert_eq!(all.len(), 2);
         Ok(())
     }
 
@@ -1388,7 +1445,7 @@ mod tests {
             2
         );
         let plan = Plan::parse(&lexical("solar -wind site:example.org"))?;
-        let (shortlist, _) = candidates(&s.db, &plan, Some(&v), 1, true)?;
+        let (shortlist, _, _) = candidates(&s.db, &plan, Some(&v), 1, true, WINDOW)?;
         assert_eq!(shortlist.len(), 1);
         Ok(())
     }

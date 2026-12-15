@@ -10,6 +10,8 @@ const DERIVED: u8 = 0xe8;
 const JOINT: u8 = 0xec;
 const GROUP: u8 = 0xe9;
 const WIDTH: usize = 8;
+const MIN_GROUP: usize = 4;
+const MAX_STORED_GROUP: usize = 3600;
 const SPAN: i64 = 2 * WIDTH as i64;
 const TITLE: usize = 1024;
 const DISPLAY: usize = 1536;
@@ -98,6 +100,10 @@ fn key(tag: &[u8]) -> Result<i64> {
 // All offsets are byte lengths. The input is bounded by the group cardinality,
 // the maximum title size, and the maximum eligible display size.
 fn compress(cells: &[Cell]) -> Result<Vec<u8>> {
+    column_frame(cells, false)
+}
+
+fn column_frame(cells: &[Cell], trial: bool) -> Result<Vec<u8>> {
     ensure!((1..=WIDTH).contains(&cells.len()), "bad display group size");
     let mut raw = Vec::new();
     raw.push(cells.len() as u8);
@@ -109,11 +115,20 @@ fn compress(cells: &[Cell]) -> Result<Vec<u8>> {
     for cell in cells { raw.extend_from_slice(&(cell.text.len() as u16).to_le_bytes()); }
     for cell in cells { raw.extend_from_slice(cell.title.as_bytes()); }
     for cell in cells { raw.extend_from_slice(cell.text.as_bytes()); }
-    frame(&raw)
+    frame(&raw, trial)
 }
 
-fn frame(raw: &[u8]) -> Result<Vec<u8>> {
+// A single Zstd history spans all rows. Trying a stronger parser never
+// requires a new decoder, a persistent dictionary or a larger read buffer.
+fn frame(raw: &[u8], trial: bool) -> Result<Vec<u8>> {
+    ensure!(raw.len() <= MAX_GROUP, "large display group");
     let mut frame = zstd::bulk::compress(raw, 3)?;
+    if trial {
+        let candidate = zstd::bulk::compress(raw, 9)?;
+        if candidate.len() < frame.len() {
+            frame = candidate;
+        }
+    }
     let hash = blake3::hash(&frame);
     frame.extend_from_slice(&hash.as_bytes()[..CHECK]);
     Ok(frame)
@@ -140,7 +155,7 @@ fn affixes<'a>(cells: &'a [Cell], field: fn(&Cell) -> &str) -> [&'a [u8]; 2] {
 
 // The group key is the first ID on initial admission. Rewrites on deletion
 // always use the legacy compressor, which carries complete surviving IDs.
-fn site_frame(cells: &[Cell]) -> Result<Option<Vec<u8>>> {
+fn site_frame(cells: &[Cell], trial: bool) -> Result<Option<Vec<u8>>> {
     ensure!((2..=WIDTH).contains(&cells.len()),"bad site group size");
     let [th,tt]=affixes(cells,|c|&c.title);
     let [sh,st]=affixes(cells,|c|&c.text);
@@ -163,7 +178,7 @@ fn site_frame(cells: &[Cell]) -> Result<Option<Vec<u8>>> {
         }
     }
     ensure!(raw.len()<=MAX_GROUP,"large site group");
-    Ok(Some(frame(&raw)?))
+    Ok(Some(frame(&raw, trial)?))
 }
 
 fn expand_site(mut raw:&[u8],group:i64,n:usize)->Result<Vec<Cell>> {
@@ -244,21 +259,43 @@ fn fetch(db: &Connection, group: i64) -> Result<Vec<Cell>> {
     expand(row.get_ref(0)?.as_blob()?, group)
 }
 
-/// Group only fresh records from this transaction. Look for an identical
-/// 48-byte shingle in the first few pages before staging any candidates.
-/// A missed similarity only affects the physical representation.
+/// Group only fresh records from this transaction. The usual writer samples
+/// the first few pages. SIFT_GROUP_TRIAL=1 tries the actual frames instead.
 const STAGED: [u8; 9] = [0xea; 9];
+
+// Use the measured compressed payload including its checksum, plus every
+// pointer and a conservative allowance for the SQLite group row. This is
+// a local admission test, not a prediction of final B-tree page occupancy.
+fn worthwhile(trial: bool, rows: usize, packed: usize, independent: usize) -> bool {
+    let charged = packed + 128 + rows * STAGED.len();
+    let percent = if trial { 95 } else { 75 };
+    packed <= MAX_STORED_GROUP && 100 * charged <= percent * independent
+}
+
 #[derive(Default)]
 pub(crate) struct Batch {
     enabled: bool,
+    trial: bool,
     cells: Vec<Cell>,
     frames: Vec<(bool,Vec<u8>)>,
     sites: bool,
     host: Option<String>,
+    host_changes: [bool; WIDTH],
 }
 
 impl Batch {
     pub(crate) fn for_docs(docs: &[store::Document]) -> Self {
+        let trial = docs.len() >= MIN_GROUP
+            && std::env::var("SIFT_GROUP_TRIAL").is_ok_and(|v| v == "1");
+        Self::plan(docs, trial)
+    }
+
+    fn plan(docs: &[store::Document], trial: bool) -> Self {
+        if trial && docs.len() >= MIN_GROUP {
+            // Same-host prefix/suffix dictionaries also work without the
+            // token codec. Derived titles must be restored on fallback.
+            return Self { enabled: true, trial: true, sites: true, ..Self::default() };
+        }
         let mut batch = Self::default();
         if docs.len() >= WIDTH {
             batch.sites=crate::tokens::enabled();
@@ -278,7 +315,7 @@ impl Batch {
     }
 
     fn eligible(&self, title: &str, text: &str) -> bool {
-        self.enabled && !title.is_empty() && (128..=DISPLAY).contains(&text.len())
+        self.enabled && (1..=TITLE).contains(&title.len()) && (128..=DISPLAY).contains(&text.len())
     }
 
     // Insert the final pointer-sized value now. Writing the entire excerpt
@@ -297,8 +334,9 @@ impl Batch {
             self.finish(db)?;
         }
         if self.sites {
-            if self.cells.is_empty() { self.host=Some(host.to_owned()); }
-            else if self.host.as_deref()!=Some(host) { self.host=None; }
+            let i = self.cells.len();
+            self.host_changes[i] = i != 0 && self.host.as_deref() != Some(host);
+            if i == 0 || self.host_changes[i] { self.host = Some(host.to_owned()); }
         }
         self.cells.push(Cell { id, title: title.into(), text: text.into() });
         self.frames.push((!stored.is_empty(),frame));
@@ -310,20 +348,24 @@ impl Batch {
         if self.cells.is_empty() { return Ok(()); }
         let cells = std::mem::take(&mut self.cells);
         let frames = std::mem::take(&mut self.frames);
+        self.write_group(db, &cells, &frames, &self.host_changes[..cells.len()])
+    }
+
+    fn write_group(&self, db: &Connection, cells: &[Cell], frames: &[(bool, Vec<u8>)],
+                   changes: &[bool]) -> Result<()> {
         let first = cells[0].id;
         let last = cells.last().unwrap().id;
-        let bytes: usize = cells.iter().zip(&frames)
+        let bytes: usize = cells.iter().zip(frames)
             .map(|(c,(plain,f))| if *plain { c.title.len()+f.len() } else { f.len() }).sum();
-        if cells.len() >= 4 {
-            let mut data = compress(&cells)?;
-            if self.host.is_some() {
-                if let Some(site)=site_frame(&cells)?.filter(|v| v.len()<data.len()) {
+        if cells.len() >= MIN_GROUP {
+            let mut data = column_frame(cells, self.trial)?;
+            // A change at the very first row belongs to the previous group.
+            if self.sites && !changes[1..].contains(&true) {
+                if let Some(site)=site_frame(cells, self.trial)?.filter(|v| v.len()<data.len()) {
                     data=site;
                 }
             }
-            // Include the pointer cost and a group-table overhead allowance.
-            // Avoid large overflow records and changes for marginal savings.
-            if data.len() <= 3600 && 4 * (data.len() + 128 + cells.len() * 9) <= 3 * bytes {
+            if worthwhile(self.trial, cells.len(), data.len(), bytes) {
                 // A later document in this batch may already have replaced
                 // or evicted one of these rows. Never retain withdrawn data.
                 let live: i64 = db.prepare_cached(
@@ -338,12 +380,20 @@ impl Batch {
                     ensure!(changed == cells.len(), "display group publication failed");
                     return Ok(());
                 }
+            } else if self.trial && cells.len() == 2 * MIN_GROUP {
+                // Eight long passages can exceed the no-overflow cap even
+                // when either half would pay for its own row and pointers.
+                for start in [0, MIN_GROUP] {
+                    let r = start..start + MIN_GROUP;
+                    self.write_group(db, &cells[r.clone()], &frames[r.clone()], &changes[r])?;
+                }
+                return Ok(());
             }
         }
         // Unprofitable groups and partial replacements stay independent.
         let mut stmt = db.prepare_cached("UPDATE docs SET title=?,body=? WHERE id=? AND body=?")?;
-        for (c, (plain,data)) in cells.into_iter().zip(frames) {
-            let stored = if plain { c.title.as_str() } else { "" };
+        for (c, (plain,data)) in cells.iter().zip(frames) {
+            let stored = if *plain { c.title.as_str() } else { "" };
             stmt.execute(params![stored, data, c.id, &STAGED[..]])?;
         }
         Ok(())
@@ -535,6 +585,108 @@ mod tests {
     }
 
     #[test]
+    fn trial_charges_pointers_table_and_minimum_savings() {
+        // For eight documents the charge adds 128 + 8*9 = 200 bytes.
+        assert!(worthwhile(true, 8, 750, 1000));
+        assert!(!worthwhile(true, 8, 751, 1000));
+        assert!(!worthwhile(false, 8, 750, 1000));
+        assert!(worthwhile(false, 8, 550, 1000));
+        assert!(!worthwhile(false, 8, 551, 1000));
+        assert!(!worthwhile(true, 8, 3601, 12000));
+        assert!(worthwhile(true, 4, 786, 1000));
+        assert!(!worthwhile(true, 4, 787, 1000));
+    }
+
+    fn trial_table() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        db.execute_batch("CREATE TABLE docs(
+            id INTEGER PRIMARY KEY, url TEXT, title TEXT NOT NULL, body BLOB NOT NULL
+        )")?;
+        Ok(db)
+    }
+
+    fn stage_trial(db: &Connection, docs: &[Document]) -> Result<Batch> {
+        let mut batch = Batch::plan(docs, true);
+        for (i, d) in docs.iter().enumerate() {
+            let (stored, data) = encode(&d.text, &d.title, &d.url)?;
+            let (title, body) = batch.stage(&d.title, stored, &d.text, &data);
+            assert_eq!(body, &STAGED[..]);
+            db.execute("INSERT INTO docs(url,title,body) VALUES(?,?,?)",
+                       params![d.url, title, body])?;
+            let host = if i < 4 { "first.example" } else { "second.example" };
+            batch.add(db, db.last_insert_rowid(), (&d.title, stored), &d.text, data, host)?;
+        }
+        Ok(batch)
+    }
+
+    #[test]
+    fn trial_without_sample_splits_long_groups_and_survives_deletion() -> Result<()> {
+        let db = trial_table()?;
+        // Four independent high-entropy paragraphs, each with a near-copy.
+        // Every 48-byte gate sample differs. The eight-row frame exceeds the
+        // cap but both four-row frames fit, with a different host per half.
+        let docs: Vec<_> = (0..WIDTH).map(|i| {
+            let mut d = story(i);
+            let mut bytes = vec![0u8; DISPLAY];
+            let mut h = blake3::Hasher::new();
+            h.update(&[(i / 2) as u8]);
+            h.finalize_xof().fill(&mut bytes);
+            for b in &mut bytes { *b = b'!' + *b % 90; }
+            bytes[72] = b'A' + i as u8;
+            d.text = String::from_utf8(bytes).unwrap();
+            d.title = format!("record{i}");
+            d
+        }).collect();
+        assert!(!Batch::plan(&docs, false).enabled);
+        assert!(!Batch::plan(&docs[..3], true).enabled);
+        stage_trial(&db, &docs)?.finish(&db)?;
+        let mut reader = Reader::default();
+        for (i, d) in docs.iter().enumerate() {
+            let id = (i + 1) as i64;
+            let tag: Vec<u8> = db.query_row("SELECT body FROM docs WHERE id=?", [id], |r| r.get(0))?;
+            assert_eq!(key(&tag)?, if i < 4 { 1 } else { 5 });
+            let (title, text) = reader.decode(&db, id, &tag, "", &d.url)?;
+            assert_eq!(title, d.title);
+            assert_eq!(text, d.text);
+        }
+        reader.verify(&db)?;
+        forget(&db, &docs[0].url)?;
+        db.execute("DELETE FROM docs WHERE id=1", [])?;
+        let peers = fetch(&db, 1)?;
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[0].text, docs[1].text);
+        assert_eq!(fetch(&db, 5)?.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn trial_preserves_fallback_frames_after_inflight_update() -> Result<()> {
+        let db = trial_table()?;
+        let mut docs: Vec<_> = (0..MIN_GROUP).map(story).collect();
+        docs[0].title = store::clean(&docs[0].text, 120);
+        let mut batch = stage_trial(&db, &docs)?;
+        let replacement = store::pack("replacement")?;
+        db.execute("UPDATE docs SET title='new',body=? WHERE id=2", [&replacement])?;
+        batch.finish(&db)?;
+        assert!(!db.prepare("SELECT 1 FROM display_groups")?.exists([])?);
+        for (i, d) in docs.iter().enumerate() {
+            let id = (i + 1) as i64;
+            let (title, data): (String, Vec<u8>) = db.query_row(
+                "SELECT title,body FROM docs WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if id == 2 {
+                assert_eq!(title, "new");
+                assert_eq!(data, replacement);
+            } else {
+                let (stored, expected) = encode(&d.text, &d.title, &d.url)?;
+                assert_eq!(title, stored);
+                assert_eq!(data, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn group_survives_first_deletion_updates_repacking_and_restart() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut store = Store::open(tmp.path(), None)?;
@@ -631,8 +783,15 @@ mod tests {
             title: format!("Station {}{i} | Research desk", if i%2==0 {"ع"} else {"غ"}),
             text: format!("{} {i} {}", "Latest survey ".repeat(12), "آخر الأخبار".repeat(8)),
         }).collect();
-        let site=site_frame(&cells)?.unwrap();
+        let site=site_frame(&cells, false)?.unwrap();
         assert_eq!(expand(&site,40)?,cells);
+        let mut trial = site_frame(&cells, true)?.unwrap();
+        assert!(trial.len() <= site.len());
+        assert_eq!(expand(&trial, 40)?, cells);
+        assert!(expand(&trial, 41).is_err());
+        trial[0] ^= 1;
+        assert!(expand(&trial, 40).is_err());
+        assert!(frame(&vec![0; MAX_GROUP + 1], true).is_err());
         assert!(expand(&site,41).is_err());
         let raw=zstd::bulk::decompress(&site[..site.len()-CHECK],MAX_GROUP)?;
         for cut in 1..raw.len() {

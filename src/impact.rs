@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::io::Read;
 use std::sync::OnceLock;
 
@@ -18,10 +18,33 @@ struct Teacher {
     terms: BTreeMap<String, u8>,
 }
 
+// Per-posting utility, calibrated on a corpus rather than individual queries.
+// The corresponding offline trainer is tools/impact13.py.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Utility {
+    version: u8,
+    gains: Vec<u16>,
+    mean_bytes: usize,
+    price: u64,
+}
+
+fn utility(bytes: &[u8]) -> Result<Utility> {
+    ensure!(bytes.len() <= 4096, "impact utility exceeds 4 KiB");
+    let m: Utility = serde_json::from_slice(bytes)?;
+    ensure!(m.version == 1 && m.gains.len() == 96
+            && m.gains.iter().all(|v| (16..=256).contains(v))
+            && (48..=4096).contains(&m.mean_bytes) && m.price <= 1u64 << 40,
+            "invalid impact utility model");
+    Ok(m)
+}
+
 #[derive(Default)]
 struct Settings {
     postings: Option<usize>,
     terms: BTreeMap<String, u8>,
+    exact_keys: bool,
+    model: Option<Utility>,
     digest: [u8; 32],
 }
 
@@ -41,6 +64,14 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<String, u8>> {
 
 fn digest(settings: &Settings) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
+    // Leave signatures from the original selector untouched.
+    if settings.exact_keys { h.update(b"impact-full-keys-v1"); }
+    if let Some(m) = settings.model.as_ref() {
+        h.update(b"impact-utility-v1");
+        h.update(&(m.mean_bytes as u32).to_le_bytes());
+        h.update(&m.price.to_le_bytes());
+        for g in &m.gains { h.update(&g.to_le_bytes()); }
+    }
     h.update(b"impact-budget-v1");
     h.update(&settings.postings.map_or(u32::MAX, |n| n as u32).to_le_bytes());
     for (k, v) in &settings.terms {
@@ -67,6 +98,18 @@ pub(super) fn configure() -> Result<()> {
         file.take(MAX_MODEL as u64 + 1).read_to_end(&mut bytes)?;
         settings.terms = decode(&bytes)?;
     }
+    if let Some(raw) = std::env::var_os("SIFT_IMPACT_EXACT") {
+        ensure!(raw == "0" || raw == "1", "SIFT_IMPACT_EXACT must be 0 or 1");
+        settings.exact_keys = raw == "1";
+    }
+    if let Some(path) = std::env::var_os("SIFT_IMPACT_UTILITY") {
+        let file = std::fs::File::open(path).context("opening SIFT_IMPACT_UTILITY")?;
+        ensure!(file.metadata()?.is_file(), "expected an impact utility file");
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        settings.model = Some(utility(&bytes)?);
+        settings.exact_keys = true;
+    }
     settings.digest = digest(&settings);
     SETTINGS.get_or_init(|| settings);
     Ok(())
@@ -85,7 +128,9 @@ pub(super) fn signature(h: &mut blake3::Hasher) {
 pub(super) fn stats() -> Value {
     SETTINGS.get().map_or(Value::Null, |s| json!({
         "postings_bytes": s.postings, "complete_postings": s.postings == Some(0),
-        "teacher_terms": s.terms.len()
+        "teacher_terms": s.terms.len(), "exact_keys": s.exact_keys,
+        "utility_mean_bytes": s.model.as_ref().map(|m| m.mean_bytes),
+        "utility_price": s.model.as_ref().map(|m| m.price)
     }))
 }
 
@@ -117,6 +162,7 @@ fn evidence<'a>(d: &'a Document, settings: &Settings, limit: usize) -> &'a str {
     let mut best = (0u32, 0usize, 0usize);
     let mut start = 0;
     let mut seen = [0u64; 4];
+    let mut keys = HashSet::new();
     let mut score = if !d.title.is_empty() && text.starts_with(&d.title) { 96 } else { 0 };
     for (at, raw) in words(sample) {
         let end = at + raw.len();
@@ -126,12 +172,15 @@ fn evidence<'a>(d: &'a Document, settings: &Settings, limit: usize) -> &'a str {
             start = at;
             score = 0;
             seen.fill(0);
+            keys.clear();
         }
         let term = key(raw);
         if term.is_empty() { continue; }
         let bin = word_hash(term) as usize % 256;
         let mask = 1u64 << (bin%64);
-        if seen[bin/64] & mask == 0 {
+        let fresh = if settings.exact_keys { keys.insert(term.to_lowercase()) }
+                    else { seen[bin/64] & mask == 0 };
+        if fresh {
             seen[bin/64] |= mask;
             score += term.chars().take(9).count() as u32 + prior(term, settings);
         }
@@ -248,6 +297,101 @@ fn lexical(text: &str, settings: &Settings, budget: usize) -> Option<String> {
     Some(body)
 }
 
+// 4 term shapes × 4 log frequency buckets × 3 first locations × 2 title states.
+fn category(term: &str, count: u32, at: usize, n: usize, title: bool) -> usize {
+    let shape = if term.chars().any(char::is_numeric) {
+        if term.chars().any(char::is_alphabetic) { 3 } else { 2 }
+    } else { usize::from(term.chars().count() >= 7) };
+    let freq = count.ilog2().min(3) as usize;
+    let place = if at < 128 { 0 } else if at < n / 2 { 1 } else { 2 };
+    shape + 4*(freq + 4*(place + 3*usize::from(title)))
+}
+
+/// Full spellings are compared on every lookup. Insertion ordinal, not map
+/// iteration order, breaks ties. Scratch memory scales with the distinct words
+/// of one bounded page. The prefix shares the same TF ledger as later hits.
+fn exact_lexical(d: &Document, s: &Settings, base: usize) -> Option<String> {
+    if base == 0 { return None; }
+    let text = &d.text;
+    let mut ids = HashMap::<String,usize>::new();
+    let mut table = Vec::<(Entry<'_>, usize, u32)>::new();
+    let mut estimated = 0usize;
+    let (mut prefix_end, mut prefix_cost, mut tokens) = (0, 0, 0u32);
+    for (at, raw) in words(text) {
+        let term = key(raw);
+        if term.is_empty() { continue; }
+        tokens += 1;
+        if raw.len() > 128 {
+            estimated += raw.len();
+            continue;
+        }
+        let i = *ids.entry(term.to_lowercase()).or_insert_with(|| {
+            let (gain, charge) = features(term, s);
+            let i = table.len();
+            table.push((Entry { term, gain, charge, ..Default::default() }, at, 0));
+            i
+        });
+        let (t, _, in_prefix) = &mut table[i];
+        estimated += t.charge - usize::from(t.count > 0);
+        t.count += 1;
+        if estimated <= base / 3 {
+            prefix_end = at + raw.len();
+            prefix_cost = estimated;
+            *in_prefix += 1;
+        }
+    }
+    if estimated <= base { return None; }
+    let title: HashSet<_> = if s.model.is_some() {
+        words(&d.title).map(|(_, raw)| key(raw).to_lowercase()).collect()
+    } else { HashSet::new() };
+    let mut heap = BinaryHeap::with_capacity(table.len());
+    for (i, (t, at, in_prefix)) in table.iter_mut().enumerate() {
+        if t.count <= *in_prefix { continue; }
+        t.take = *in_prefix;
+        t.gain *= (tokens/t.count).ilog2()+1;
+        if let Some(model) = &s.model {
+            let bin = category(t.term, t.count, *at, text.len(), title.contains(&t.term.to_lowercase()));
+            t.gain = ((t.gain * u32::from(model.gains[bin]) + 32) / 64).max(1);
+        }
+        heap.push(offer(t, i));
+    }
+    // The global threshold is fit on the training set's aggregate offer curve.
+    // Existing live-byte feedback can raise the price as the store fills.
+    // An explicitly supplied posting budget always overrides redistribution.
+    let (ceiling, price) = match (&s.model, s.postings) {
+        (Some(m), None) => (2 * base, m.price * m.mean_bytes as u64 / base as u64),
+        _ => (base, 0),
+    };
+    let mut spent = prefix_cost;
+    while let Some((score, Reverse(i))) = heap.pop() {
+        if spent >= base / 2 && score < price { break; }
+        let (t, _, in_prefix) = &mut table[i];
+        let cost = t.charge - usize::from(t.take > 0);
+        if cost > ceiling - spent { continue; }
+        spent += cost;
+        t.take += 1;
+        if t.take < t.count && t.take < *in_prefix + 16 { heap.push(offer(t, i)); }
+        if ceiling - spent < 2 { break; }
+    }
+    if spent == estimated { return None; }
+    for (t, _, in_prefix) in &mut table { t.take = t.take.saturating_sub(*in_prefix); }
+    let mut body = String::from(&text[..prefix_end]);
+    let mut last = prefix_end;
+    for (at, raw) in words(text) {
+        if at < prefix_end || raw.len() > 128 { continue; }
+        let Some(&i) = ids.get(&key(raw).to_lowercase()) else { continue };
+        let t = &mut table[i].0;
+        if t.take == 0 { continue; }
+        t.take -= 1;
+        if last != 0 {
+            body.push_str(if text[last..at].chars().all(char::is_whitespace) { " " } else { GAP });
+        }
+        body.push_str(raw);
+        last = at + raw.len();
+    }
+    Some(body)
+}
+
 pub(super) fn select(d: &Document, scaled: usize) -> Result<Selection<'_>> {
     let settings = SETTINGS.get().context("impact writer is not configured")?;
     choose(d, settings, scaled)
@@ -255,7 +399,8 @@ pub(super) fn select(d: &Document, scaled: usize) -> Result<Selection<'_>> {
 
 fn choose<'a>(d: &'a Document, settings: &Settings, scaled: usize) -> Result<Selection<'a>> {
     let budget = settings.postings.unwrap_or_else(|| (scaled * 3 / 8).clamp(48, 4096));
-    let body = lexical(&d.text, settings, budget);
+    let body = if settings.exact_keys { exact_lexical(d, settings, budget) }
+               else { lexical(&d.text, settings, budget) };
     let allowance = crate::memory::display_budget().map_or((scaled / 7).max(64), |n| n as usize);
     let mut span = evidence(d, settings, (allowance * 2).clamp(96, 1536));
     let mut chosen = passage(d, span)?;
@@ -306,5 +451,45 @@ mod tests {
         assert!(sparse.contains(GAP));
         assert!(lexical(&text, &settings, 0).is_none());
         assert!(lexical("short exact phrase", &settings, 48).is_none());
+    }
+
+    #[test]
+    fn full_keys_keep_both_collision_partners_and_retain_source_order() {
+        let mut bins = BTreeMap::new();
+        let (a,b) = (1000..=2024).find_map(|i| {
+            let term = format!("axis{i}");
+            bins.insert(word_hash(&term) as usize % SLOTS, term.clone()).map(|x| (x,term))
+        }).unwrap();
+        let d = Document { text:format!("lead {} {a} {} {b}", "of ".repeat(100), "on ".repeat(100)),
+                           ..Default::default() };
+        let s = Settings { exact_keys:true, ..Default::default() };
+        let kept = exact_lexical(&d, &s, 48).unwrap();
+        assert!(kept.find(&a).unwrap() < kept.find(&b).unwrap());
+        assert!(kept.contains(GAP));
+        assert_eq!(exact_lexical(&d, &s, 48).as_deref(), Some(kept.as_str()));
+        assert!(exact_lexical(&d, &s, 0).is_none());
+        assert_ne!(digest(&s),digest(&Settings::default()));
+    }
+
+    #[test]
+    fn calibrated_prices_trade_bytes_while_fixed_limits_stay_fixed() -> Result<()> {
+        let d = Document { text:(0..200).map(|i| format!("name{i} ")).collect(),
+                           ..Default::default() };
+        let mut data = json!({"version":1,"gains":vec![64;96],"mean_bytes":60,"price":0});
+        let mut s = Settings { exact_keys:true, model:Some(utility(&serde_json::to_vec(&data)?)?),
+                               ..Default::default() };
+        let cheap = exact_lexical(&d,&s,60).unwrap();
+        let initial = digest(&s);
+        s.model.as_mut().unwrap().price = 1u64 << 40;
+        assert_ne!(digest(&s),initial);
+        let costly = exact_lexical(&d,&s,60).unwrap();
+        s.postings = Some(60);
+        let fixed = exact_lexical(&d,&s,60).unwrap();
+        assert!(costly.len() < fixed.len() && fixed.len() < cheap.len());
+        data["gains"][1] = json!(257);
+        assert!(utility(&serde_json::to_vec(&data)?).is_err());
+        assert!(utility(&vec![0;4097]).is_err());
+        assert_eq!(category("abc123",10,600,1000,true),95);
+        Ok(())
     }
 }

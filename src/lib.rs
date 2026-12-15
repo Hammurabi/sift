@@ -1,4 +1,4 @@
-//! SIFT's embedded search library. All durable state belongs to a Store.
+//! SIFT's embedded search library. Mutable data lives in a Store. Tensor snapshots are independent.
 mod bootstrap;
 mod cache;
 mod cci;
@@ -28,3 +28,7 @@ mod admission;
 mod columns;
 pub mod memory;
 mod wear;
+mod geometry;
+mod tensor_order;
+mod tensor_score;
+pub mod tensor;

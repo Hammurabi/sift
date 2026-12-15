@@ -20,7 +20,7 @@ mod projections;
 #[path = "vector_radix.rs"]
 mod radix;
 pub(crate) use radix::{check, maintain, seal, status};
-pub(crate) use projections::{payload_bytes, rerank_only, should_embed, signature, CHECK_SQL};
+pub(crate) use projections::{payload_bytes, rerank_only, should_embed, CHECK_SQL};
 use projections::{Geometry, Scorer};
 
 const FORMAT: &str = "sift-hadamard2-msb-v1";
@@ -508,6 +508,139 @@ pub fn embed(text: &str) -> Result<Option<Vec<f32>>> {
         );
     }
     Ok(Some(vector))
+}
+
+pub(crate) fn signature(h: &mut blake3::Hasher) {
+    projections::signature(h);
+    if let Ok(count @ 2..=8) = passage_count("SIFT_EMBED_PASSAGES", 8) {
+        h.update(b"passage-pool-v1");
+        h.update(&[count as u8]);
+    }
+}
+
+fn passage_count(name: &str, max: usize) -> Result<usize> {
+    let count = setting(name)?.map(|v| v.parse::<usize>())
+        .transpose().with_context(|| format!("invalid {name}"))?.unwrap_or(1);
+    ensure!((1..=max).contains(&count), "{name} must be 1..={max}");
+    Ok(count)
+}
+
+// Sample the lead, evenly spaced interior spans and the final words. Byte
+// offsets from split_whitespace keep the cuts on UTF-8 boundaries. Retain
+// only the start/end offsets of at most eight slices even for long pages.
+fn passage_views(text: &str, requested: usize, width: usize) -> Vec<&str> {
+    if requested <= 1 { return vec![text]; }
+    let words = text.split_whitespace().count();
+    let count = requested.min(words.div_ceil(width));
+    if count <= 1 { return vec![text]; }
+    let len = width.min(words / count);
+    let mut views = Vec::with_capacity(count);
+    let mut words_iter = text.split_whitespace().enumerate().peekable();
+    for i in 0..count {
+        let start = (words - len) * i / (count - 1);
+        while words_iter.peek().is_some_and(|(index, _)| *index < start) {
+            words_iter.next();
+        }
+        let Some((_, first)) = words_iter.next() else { break };
+        let last = words_iter.by_ref().take(len - 1).last().map_or(first, |(_, w)| w);
+        let base = text.as_ptr() as usize;
+        let begin = first.as_ptr() as usize - base;
+        let end = last.as_ptr() as usize - base + last.len();
+        let view = &text[begin..end];
+        if !views.contains(&view) { views.push(view); }
+    }
+    views
+}
+
+// Each passage has unit mass before pooling so an encoder's output norm
+// cannot silently dominate the remaining text. Keep the lead for the rare
+// case of an exactly cancelling pair. No partial vector is committed on error.
+fn pooled_embedding(
+    title: Option<&str>, text: &str, requested: usize, width: usize,
+    mut encode: impl FnMut(&str) -> Result<Option<Vec<f32>>>,
+) -> Result<Option<Vec<f32>>> {
+    let views = passage_views(text, requested, width);
+    let first = match title {
+        Some(t) => format!("{}\n{}", t, clip(views[0], 8192)),
+        None => views[0].to_owned(),
+    };
+    let Some(lead) = encode(&first)? else { return Ok(None) };
+    if views.len() == 1 { return Ok(Some(lead)); }
+    let mut sum = vec![0.0f64; lead.len()];
+    let mut add = |v: &[f32], weight: f64| -> Result<()> {
+        validate(v)?;
+        ensure!(v.len() == sum.len(), "passage embedding dimension changed");
+        let norm = v.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+        for (total, &x) in sum.iter_mut().zip(v) {
+            *total += weight * f64::from(x) / norm;
+        }
+        Ok(())
+    };
+    add(&lead, if title.is_some() { 1.25 } else { 1.0 })?;
+    for view in &views[1..] {
+        let v = encode(view)?.context("missing passage embedding")?;
+        add(&v, 1.0)?;
+    }
+    let norm = sum.iter().map(|x| x*x).sum::<f64>().sqrt();
+    if norm <= 1e-10 { return Ok(Some(lead)); }
+    let pooled: Vec<_> = sum.iter().map(|v| (v / norm) as f32).collect();
+    validate(&pooled)?;
+    Ok(Some(pooled))
+}
+
+pub(crate) fn embed_document(title: &str, text: &str) -> Result<Option<Vec<f32>>> {
+    let n = passage_count("SIFT_EMBED_PASSAGES", 8)?;
+    pooled_embedding(Some(title), text, n, 64, embed)
+}
+
+pub(crate) fn embed_query(text: &str) -> Result<Option<Vec<f32>>> {
+    let n = passage_count("SIFT_QUERY_PASSAGES", 4)?;
+    if n == 1 { return embed(text); }
+    pooled_embedding(None, text, n, 24, embed)
+}
+
+#[cfg(test)]
+mod passage_tests {
+    use super::*;
+    #[test]
+    fn sample_edges_and_pool_scaled_views() -> Result<()> {
+        let text = "واحد اثنان   blue green red sun snow moon";
+        assert_eq!(passage_views(text, 3, 2), ["واحد اثنان", "green red", "snow moon"]);
+        assert_eq!(passage_views("", 8, 64), [""]);
+        assert_eq!(passage_views("hello   space", 1, 64), ["hello   space"]);
+        assert_eq!(passage_views("a b a b a b", 3, 2), ["a b"]);
+        let mut inputs = vec![];
+        let v = pooled_embedding(Some("title"), "a b c d", 2, 2, |input| {
+            inputs.push(input.to_string());
+            let mut vec = vec![0.0; 128];
+            if input == "c d" { vec[1] = 100.0; } else { vec[0] = 1.0; }
+            Ok(Some(vec))
+        })?.unwrap();
+        assert_eq!(inputs, ["title\na b", "c d"]);
+        assert!((v[0] / v[1] - 1.25).abs() < 1e-5);
+        assert!((v.iter().map(|x| x*x).sum::<f32>() - 1.0).abs() < 1e-5);
+        Ok(())
+    }
+
+    #[test]
+    fn default_request_and_bad_passages() -> Result<()> {
+        let long = "x".repeat(9000);
+        let mut calls = 0;
+        pooled_embedding(Some("T"), &long, 1, 64, |request| {
+            calls += 1;
+            assert_eq!(request, format!("T\n{}", &long[..8192]));
+            Ok(Some(vec![2.0; 128]))
+        })?;
+        assert_eq!(calls, 1);
+        assert!(pooled_embedding(None, "a b", 2, 1, |input| {
+            Ok(Some(vec![1.0; if input == "a" { 128 } else { 256 }]))
+        }).is_err());
+        let v = pooled_embedding(None, "a b", 2, 1, |input| {
+            Ok(Some(vec![if input == "a" { 1.0 } else { -1.0 }; 128]))
+        })?.unwrap();
+        assert_eq!(v, vec![1.0; 128]);
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]

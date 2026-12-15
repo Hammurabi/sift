@@ -52,6 +52,23 @@ fn propose(corpus: &Corpus) -> Option<Vec<usize>> {
     (affinity(&order, &keys) > previous + n / 2).then_some(order)
 }
 
+// A block of 16 adjacent posting ordinals proxies a local storage read.
+// The measured compressed posting pages, not this proxy, decide publication.
+// Corpus uses 1-based term IDs and pads title/URL slots with zero.
+fn geometry_order(corpus: &Corpus) -> Option<Vec<usize>> {
+    let n = corpus.base.len() - 1;
+    if n < 128 { return None; }
+    let order = crate::geometry::propose(n, n * 8, 16, |d| {
+        let row = &corpus.tokens[corpus.base[d]..corpus.base[d+1]];
+        &row[..row.iter().position(|&id| id == 0).unwrap_or(row.len())]
+    });
+    (!order.iter().copied().eq(0..n)).then_some(order)
+}
+
+fn wins(bytes: usize, best: usize, source: usize) -> bool {
+    bytes < best && bytes.saturating_add((source / 128).max(256)) < source
+}
+
 impl Builder<'_> {
     pub(super) fn choose_order(
         &mut self,
@@ -61,52 +78,85 @@ impl Builder<'_> {
         original: Vec<u8>,
         buffered: bool,
     ) -> Result<Vec<u8>> {
-        // Bound trials by the RAM allocation. Leave headroom for the two
-        // encoded dictionaries and for rebuilding one term at a time.
-        let order = if tape.0.len() <= self.staging_limit / 2 {
-            propose(corpus)
+        // Keep the original MinHash trial as a control even when geometry
+        // is enabled. Run the two encoders serially, never holding three
+        // page streams. Skip the optional graph on low-memory writers.
+        let fits = tape.0.len() <= self.staging_limit / 2;
+        let sketch = if fits { propose(corpus) } else { None };
+        let geometry = if fits && self.staging_limit >= 8 * 1024 * 1024
+            && std::env::var("SIFT_GEOMETRY").as_deref() == Ok("1")
+        {
+            geometry_order(corpus).filter(|order| Some(order) != sketch.as_ref())
         } else {
             None
         };
+        let has_trial = sketch.is_some() || geometry.is_some();
         if !buffered {
-            if order.is_some() { self.index.buffer(); }
+            if has_trial { self.index.buffer(); }
             tape.visit(|_, term, df, bytes| self.index.push(term, df, bytes))?;
         }
-        let Some(order) = order else { return Ok(original) };
+        if !has_trial { return Ok(original); }
         let baseline = self.index.footprint()? + original.len();
-        let (candidate, lengths) = map.permuted(&order)?;
-        let mut inverse = vec![0u32; order.len()];
-        for (new, &old) in order.iter().enumerate() { inverse[old] = new as u32; }
+        let mut stored = original;
+        let mut best = baseline;
+        for order in [sketch, geometry].into_iter().flatten() {
+            let (candidate, lengths) = map.permuted(&order)?;
+            let mut inverse = vec![0u32; order.len()];
+            for (new, &old) in order.iter().enumerate() { inverse[old] = new as u32; }
 
-        let mut trial = lexicon::Builder::new(self.db, self.seg)?;
-        trial.buffer();
-        let mut seen = 0usize;
-        tape.visit(|_, term, df, bytes| {
-            if seen > self.staging_limit { return Ok(()); }
-            let mut rows = posting::decode(bytes, order.len())?;
-            ensure!(rows.len() == df as usize, "invalid staged posting count");
-            for post in &mut rows { post.doc = inverse[post.doc as usize]; }
-            if !rows.is_sorted_by_key(|p| p.doc) { rows.sort_unstable_by_key(|p| p.doc); }
-            let reordered = posting::encode_ordered(&rows, &lengths)?;
-            seen += term.len() + reordered.len() + 12;
-            trial.push(term, df, &reordered)
-        })?;
-        // Require a margin beyond the complete compressed map, term pages
-        // and estimated cell overhead. Losing trials never reach SQLite.
-        if seen <= self.staging_limit &&
-            trial.footprint()? + candidate.len() + (baseline / 128).max(256) < baseline
-        {
-            self.index = trial;
-            Ok(candidate)
-        } else {
-            Ok(original)
+            let mut trial = lexicon::Builder::new(self.db, self.seg)?;
+            trial.buffer();
+            let mut seen = 0usize;
+            tape.visit(|_, term, df, bytes| {
+                if seen > self.staging_limit { return Ok(()); }
+                let mut rows = posting::decode(bytes, order.len())?;
+                ensure!(rows.len() == df as usize, "invalid staged posting count");
+                for post in &mut rows { post.doc = inverse[post.doc as usize]; }
+                if !rows.is_sorted_by_key(|p| p.doc) { rows.sort_unstable_by_key(|p| p.doc); }
+                let reordered = posting::encode_ordered(&rows, &lengths)?;
+                seen += term.len() + reordered.len() + 12;
+                trial.push(term, df, &reordered)
+            })?;
+            if seen > self.staging_limit { continue; }
+            // The complete compressed map, term pages, offsets, checksums
+            // and estimated cell overhead all count. Margin is always
+            // relative to source, even if MinHash already won.
+            let bytes = trial.footprint()? + candidate.len();
+            if wins(bytes, best, baseline) {
+                best = bytes;
+                self.index = trial;
+                stored = candidate;
+            }
         }
+        Ok(stored)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_keeps_range_endpoints_and_ignores_padding() {
+        let mut corpus = Corpus::new(&[8; 192]);
+        for (i, row) in corpus.tokens.chunks_exact_mut(8).enumerate() {
+            row[0] = 1 + (i % 24) as u32;
+        }
+        let order = geometry_order(&corpus).unwrap();
+        assert_eq!((order[0], order[191]), (0, 191));
+        for row in corpus.tokens.chunks_exact_mut(8) { row[2..].fill(42); }
+        assert_eq!(geometry_order(&corpus), Some(order));
+        corpus.tokens.fill(0);
+        assert!(geometry_order(&corpus).is_none());
+    }
+
+    #[test]
+    fn geometry_must_beat_both_source_margin_and_best_competitor() {
+        assert!(!wins(10_000 - 256, 10_000, 10_000));
+        assert!(!wins(100_000 - 780, 100_000, 100_000));
+        assert!(!wins(88_000, 87_999, 100_000));
+        assert!(wins(87_999, 88_000, 100_000));
+    }
 
     #[test]
     fn interleaved_topics_gain_adjacency_and_keep_boundaries() {

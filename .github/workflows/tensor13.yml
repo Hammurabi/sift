@@ -1,0 +1,32 @@
+name: Tensor experiments
+on:
+  push:
+    branches: [sift-0.13-tensor]
+    paths: ['.github/workflows/tensor13.yml', 'benchmarks/web13.py', 'benchmarks/tensor13.py', 'benchmarks/suite/diagnostic13.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lucene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: bash benchmarks/suite/lucene.sh
+      - run: python3 -I benchmarks/suite/diagnostic13.py
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release --bin sift
+      - run: python3 -I tests/tensor13.py target/release/sift
+      - run: python3 -I benchmarks/web13.py target/release/sift

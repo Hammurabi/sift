@@ -1,0 +1,104 @@
+"""Offline cross-process tests for the Rust companion index and normal store."""
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def words(s):
+    return re.findall(r"\w+",s.lower())
+
+
+def reference(texts, q, phrase=False, lucene=False):
+    terms = words(q)
+    rows = [words(text) for text in texts]
+    avg = sum(map(len,rows))/len(rows)
+    scores = {}
+    for term in sorted(set(terms)):
+        df = sum(term in row for row in rows)
+        r = (len(rows)-df+0.5)/(df+0.5)
+        idf = math.log1p(r) if lucene else (math.log(r) if r>1 else 1e-6)
+        for i,row in enumerate(rows):
+            tf = row.count(term)
+            if not tf:
+                continue
+            if phrase and not any(row[p:p+len(terms)]==terms for p in range(len(row))):
+                continue
+            scores[i]=scores.get(i,0)+idf*(tf*2.2/(tf+1.2*(.25+.75*len(row)/avg)))
+    return sorted(scores,key=lambda d:(-scores[d],d))[:10]
+
+
+def test(root,exe):
+    env={k:v for k,v in os.environ.items() if not k.startswith('SIFT_')}
+    def call(store,*cmd,fail=False,extra=None):
+        p=subprocess.run([exe,'--dir',root/store,*cmd],capture_output=True,env=env|(extra or {}),
+                         encoding='utf8',timeout=90)
+        if fail:
+            assert p.returncode!=0,cmd
+            return
+        assert p.returncode==0,(cmd,p.stderr)
+        return json.loads(p.stdout)
+    source=root/'input.jsonl'
+    texts=[f"Page {i} " + ('alpha '*((i%5)+1)) + ('beta gamma ' if i%3==0 else 'gamma beta ')
+           + ('red red dog ' if i%2 else 'red dog red ') + 'word '*30 + 'École، ضوء نجم بعيد.'
+           for i in range(151)]
+    texts+=['', '—  ','A\tb\nsomething\x00Else', 'red '*31+'dog red', 'blue blue blue', 'ß ẞ مرحبًا']
+    def write(items):
+        source.write_text(''.join(json.dumps(dict(url=f'https://sift.test/{i}',title=f'Page {i}',text=t))+'\n'
+                                  for i,t in enumerate(items)),encoding='utf8')
+    write(texts)
+    qs=['alpha beta','beta gamma alpha','word dog','red red dog','dog red','ضوء نجم','OOV',
+        'blue blue', '0 44','page 12']
+    query_file=root/'queries.txt'
+    query_file.write_text('\n'.join(qs),encoding='utf8')
+    for bits in (0,4,255):
+        name='tensor'+str(bits)
+        lucene=bits==255
+        opts=['--lucene-idf','--hot-entries','17'] if lucene else []
+        r=call(name,'tensor','build',source,'--steps','1000','--bits',str(bits),'--keep','3',*opts)
+        assert r['verified_bodies']==len(texts)
+        assert r['bytes']==(root/name/'tensor.sft').stat().st_size
+        assert not r['geometry_selected'] or r['proposed_order_bytes']<r['source_order_bytes']
+        assert not lucene or r['snapshot']['hot_postings']==17
+        call(name,'tensor','build',source,fail=True)
+        assert call(name,'tensor','check')['integrity']=='ok'
+        for i in (0,5,50,151,152,153,154,155,156):
+            assert call(name,'tensor','read',str(i))['text']==texts[i]
+        for q in qs:
+            for phrase in (False,True):
+                flag=['--phrase'] if phrase else []
+                hits=call(name,'tensor','search',q,'--text',*flag)['results']
+                expected=reference(texts,q,phrase,lucene)
+                assert [h['id'] for h in hits]==expected,(bits,q,phrase,expected,[h['id'] for h in hits])
+                assert all(h['text']==texts[h['id']] for h in hits)
+        for b in (2,4,6,8,12,16):
+            audit=call(name,'tensor','audit',query_file,'--score-bits',str(b))
+            assert audit['queries']==len(qs) and audit['hot_shared']==sorted(audit['hot_shared'])
+        call(name,'tensor','search','alpha','--phrase','--hot-only',fail=True)
+        call(name,'tensor','search','alpha','--score-bits','4',fail=True)
+        p=root/name/'tensor.sft'
+        data=bytearray(p.read_bytes())
+        data[len(data)//2]^=1
+        p.write_bytes(data)
+        call(name,'tensor','check',fail=True)
+    write(texts[:150])
+    extra={'SIFT_GROUP_TRIAL':'1','SIFT_GEOMETRY':'1'}
+    call('full','import',source,'--tier','full',extra=extra)
+    call('full','pack',extra=extra)
+    assert call('full','check')['integrity']=='ok'
+    call('mirror','tensor','build',root/'full','--bits','3')
+    assert call('mirror','tensor','check')['snapshot']['documents']==150
+    call('full','tensor','build',source,fail=True)
+    call('compact','--impact','import',source,extra={'SIFT_IMPACT_EXACT':'1'}|extra)
+    call('compact','pack',extra=extra)
+    assert call('compact','check')['integrity']=='ok'
+    print('Independent rankings, phrase order, Unicode, snapshot corruption, CLI and full store passed.')
+
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as tmp:
+        test(Path(tmp),Path(sys.argv[1]).resolve())

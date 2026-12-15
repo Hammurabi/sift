@@ -8,13 +8,15 @@ use std::{collections::BTreeMap, fs::File, io::Read, sync::OnceLock};
 #[derive(Clone, Copy, Serialize, Debug)]
 pub(super) struct Blend {
     intent: &'static str,
-    lexical_weight: f64,
+    pub(super) lexical_weight: f64,
     pivot: f64,
+    #[serde(skip)]
+    pub(super) confidence: bool,
 }
 
 impl Default for Blend {
     fn default() -> Self {
-        Self { intent: "equal", lexical_weight: 0.5, pivot: 60.0 }
+        Self { intent: "equal", lexical_weight: 0.5, pivot: 60.0, confidence: false }
     }
 }
 
@@ -65,7 +67,7 @@ fn classify(plan: &Plan) -> Blend {
     } else {
         ("short", 0.65, 32.0)
     };
-    Blend { intent, lexical_weight, pivot }
+    Blend { intent, lexical_weight, pivot, confidence: false }
 }
 
 #[derive(Deserialize, Default)]
@@ -73,6 +75,8 @@ fn classify(plan: &Plan) -> Blend {
 struct Model {
     format: String,
     weights: BTreeMap<String, f64>,
+    #[serde(skip)]
+    confidence: bool,
 }
 
 impl Model {
@@ -91,22 +95,26 @@ impl Model {
 
     fn load() -> Result<Option<Self>> {
         let path = std::env::var_os("SIFT_FUSION_MODEL").filter(|s| !s.is_empty());
-        match std::env::var("SIFT_FUSION").as_deref() {
-            Ok("adaptive") => {}
+        let confidence = match std::env::var("SIFT_FUSION").as_deref() {
+            Ok("adaptive") => false,
+            Ok("confidence") => true,
             Ok("equal" | "") | Err(std::env::VarError::NotPresent) => {
-                ensure!(path.is_none(), "SIFT_FUSION_MODEL requires SIFT_FUSION=adaptive");
+                ensure!(path.is_none(), "SIFT_FUSION_MODEL requires SIFT_FUSION=adaptive or confidence");
                 return Ok(None);
             }
-            _ => anyhow::bail!("SIFT_FUSION must be equal or adaptive"),
+            _ => anyhow::bail!("SIFT_FUSION must be equal, adaptive or confidence"),
         };
-        Ok(Some(match path {
+        let mut model = match path {
             Some(p) => Self::parse(File::open(p).context("open SIFT_FUSION_MODEL")?)?,
             None => Self::default(),
-        }))
+        };
+        model.confidence = confidence;
+        Ok(Some(model))
     }
 
     fn choose(&self, plan: &Plan) -> Blend {
         let mut blend = classify(plan);
+        blend.confidence = self.confidence;
         if let Some(w) = self.weights.get(blend.intent) { blend.lexical_weight = *w; }
         blend
     }

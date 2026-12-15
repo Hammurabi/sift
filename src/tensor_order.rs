@@ -1,0 +1,576 @@
+//! Reversible token order for immutable snapshots. A row is a mode byte,
+//! token count, sorted (delta ID, frequency) pairs, framed order and framed
+//! surface patch. Compression and integrity checks belong to the outer page.
+//!
+//! In mode k, each 32 * 2^k token window has 2^k interleaved stripes.
+//! The low bits of each occurrence's stripe ID give its absolute position
+//! modulo 2^k. Those bits serve both phrase filtering and reconstruction.
+//! Within each stripe, store the exact rank among distinct permutations of
+//! its multiset. Even 32! * 32 fits in u128. No floating-point arithmetic.
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::HashMap;
+
+const MAX_TEXT: usize = 2 * 1024 * 1024;
+const WIDTH: usize = 32;
+const GAP: u8 = 7;
+const AUTO: u8 = 255;
+
+fn spans(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut begin = None;
+    text.char_indices().chain(std::iter::once((text.len(), ' '))).filter_map(move |(i, c)| {
+        if c.is_alphanumeric() || c == '_' {
+            begin.get_or_insert(i);
+            None
+        } else {
+            begin.take().map(|start| (start, &text[start..i]))
+        }
+    })
+}
+
+pub(crate) fn words(text: &str) -> Vec<String> {
+    spans(text).map(|(_, token)| token.to_lowercase()).collect()
+}
+
+fn put(out: &mut Vec<u8>, mut x: u64) {
+    while x >= 128 {
+        out.push(x as u8 | 128);
+        x >>= 7;
+    }
+    out.push(x as u8);
+}
+
+fn frame(out: &mut Vec<u8>, data: &[u8]) {
+    put(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn byte(&mut self) -> Result<u8> {
+        let (&b, rest) = self.0.split_first().context("truncated tensor row")?;
+        self.0 = rest;
+        Ok(b)
+    }
+
+    fn number(&mut self) -> Result<u64> {
+        // The largest value is a 32-bit term delta plus a frequency flag.
+        let mut x = 0u64;
+        for shift in (0..35).step_by(7) {
+            let b = self.byte()?;
+            x |= u64::from(b & 127) << shift;
+            if b < 128 {
+                ensure!(shift == 0 || b != 0, "noncanonical tensor integer");
+                return Ok(x);
+            }
+        }
+        bail!("oversized tensor integer")
+    }
+
+    fn len(&mut self) -> Result<usize> {
+        Ok(usize::try_from(self.number()?)?)
+    }
+
+    fn frame(&mut self) -> Result<&'a [u8]> {
+        let size = self.len()?;
+        ensure!(size <= self.0.len(), "truncated tensor frame");
+        let (data, rest) = self.0.split_at(size);
+        self.0 = rest;
+        Ok(data)
+    }
+
+    fn string(&mut self) -> Result<&'a str> {
+        Ok(std::str::from_utf8(self.frame()?)?)
+    }
+}
+
+// Default surface is the lowercased word with one preceding space, except
+// at position zero. Encode only deviations and retain the final gap verbatim.
+const GAPS: [&str; 11] = ["", ", ", ". ", " (", "-", "، ", "\n", "), ", ") ", "'", "/"];
+
+fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    let mut out = String::new();
+    if let Some(first) = chars.next() {
+        out.extend(first.to_uppercase());
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
+fn default_gap(i: usize) -> &'static str {
+    if i == 0 { "" } else { " " }
+}
+
+fn patch(text: &str, n: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut end, mut next, mut seen) = (0, 0, 0);
+    for (i, (start, token)) in spans(text).enumerate() {
+        let gap = &text[end..start];
+        seen += 1;
+        end = start + token.len();
+        let lower = token.to_lowercase();
+        let shape = if lower == token { 0 }
+            else if capitalized(&lower) == token { 1 }
+            else if lower.to_uppercase() == token { 2 }
+            else { 3 };
+        let g = if gap == default_gap(i) { 0 }
+            else { 1 + GAPS.iter().position(|&s| s == gap).unwrap_or(GAPS.len()) };
+        if shape != 0 || g != 0 {
+            put(&mut out, (((i - next) << 6) | (g << 2) | shape) as u64);
+            if g > GAPS.len() { frame(&mut out, gap.as_bytes()); }
+            if shape == 3 { frame(&mut out, token.as_bytes()); }
+            next = i + 1;
+        }
+    }
+    ensure!(seen == n, "token IDs do not match tensor token count");
+    put(&mut out, 0);
+    out.extend_from_slice(text[end..].as_bytes());
+    Ok(out)
+}
+
+fn append(out: &mut String, s: &str) -> Result<()> {
+    ensure!(s.len() <= MAX_TEXT - out.len(), "oversized tensor text");
+    out.push_str(s);
+    Ok(())
+}
+
+fn surface(ids: &[u32], vocab: &[String], data: &[u8]) -> Result<String> {
+    let mut input = Reader(data);
+    let mut out = String::new();
+    let mut i = 0;
+    loop {
+        let event = input.len()?;
+        let stop = if event == 0 { ids.len() } else {
+            ensure!(event & 63 != 0 && event >> 6 < ids.len() - i, "invalid surface event");
+            i + (event >> 6)
+        };
+        while i < stop {
+            append(&mut out, default_gap(i))?;
+            append(&mut out, vocab.get(ids[i] as usize).context("unknown tensor term")?)?;
+            i += 1;
+        }
+        if event == 0 {
+            append(&mut out, std::str::from_utf8(input.0)?)?;
+            return Ok(out);
+        }
+        let g = (event >> 2) & 15;
+        let gap = if g == 0 { default_gap(i) }
+            else if g == GAPS.len() + 1 { input.string()? }
+            else { *GAPS.get(g - 1).context("invalid tensor gap")? };
+        append(&mut out, gap)?;
+        let word = vocab.get(ids[i] as usize).context("unknown tensor term")?;
+        // Lowercasing may expand a scalar (e.g. capital dotted I).
+        ensure!(word.len() <= MAX_TEXT * 3, "oversized tensor term");
+        match event & 3 {
+            0 => append(&mut out, word)?,
+            1 => append(&mut out, &capitalized(word))?,
+            2 => append(&mut out, &word.to_uppercase())?,
+            _ => {
+                let literal = input.string()?;
+                ensure!(literal.len() <= MAX_TEXT && literal.to_lowercase() == *word,
+                    "surface literal mismatch");
+                append(&mut out, literal)?;
+            }
+        }
+        i += 1;
+    }
+}
+
+#[derive(Default)]
+struct Bits {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl Bits {
+    fn push(&mut self, mut value: u128, mut width: usize) {
+        while width > 0 {
+            let offset = self.pos % 8;
+            let take = width.min(8 - offset);
+            if offset == 0 { self.data.push(0); }
+            self.data[self.pos / 8] |= ((value & ((1 << take) - 1)) as u8) << offset;
+            self.pos += take;
+            width -= take;
+            value >>= take;
+        }
+    }
+}
+
+fn read_bits(data: &[u8], pos: &mut usize, width: usize) -> Result<u128> {
+    let mut value = 0;
+    let mut shift = 0;
+    while shift < width {
+        let offset = *pos % 8;
+        let take = (width - shift).min(8 - offset);
+        let b = *data.get(*pos / 8).context("truncated tensor order")?;
+        value |= (u128::from(b >> offset) & ((1 << take) - 1)) << shift;
+        *pos += take;
+        shift += take;
+    }
+    Ok(value)
+}
+
+fn bit_width(choices: u128) -> usize {
+    (128 - (choices - 1).leading_zeros()) as usize
+}
+
+// Each bag is sorted and has at most WIDTH entries. Removing a word with
+// multiplicity f leaves exactly (ways * f) / n possible suffixes.
+fn permutations(bag: &[u32]) -> u128 {
+    let mut ways = 1u128;
+    let mut run = 0;
+    for (i, &id) in bag.iter().enumerate() {
+        if i == 0 || bag[i - 1] != id { run = 0; }
+        run += 1;
+        ways = ways * (i + 1) as u128 / run;
+    }
+    ways
+}
+
+fn remove(bag: &mut Vec<u32>, ways: &mut u128, id: u32) -> u128 {
+    let left = bag.len() as u128;
+    let below = bag.partition_point(|&x| x < id);
+    let count = bag[below..].partition_point(|&x| x == id);
+    let skip = *ways * below as u128 / left;
+    *ways = *ways * count as u128 / left;
+    bag.remove(below);
+    skip
+}
+
+fn ranked(ids: &[u32], sorted: &[(u32, usize)], k: u8) -> Vec<u8> {
+    let m = 1usize << k;
+    let windows = ids.len().div_ceil(WIDTH * m);
+    let width = bit_width((windows * m).max(1) as u128);
+    let mut bits = Bits::default();
+    for &(_, pos) in sorted {
+        let stripe = pos / (WIDTH * m) * m + pos % m;
+        bits.push(stripe as u128, width);
+    }
+    let mut bag = Vec::with_capacity(WIDTH);
+    for window in ids.chunks(WIDTH * m) {
+        for s in 0..m.min(window.len()) {
+            let stripe = window[s..].iter().step_by(m).copied();
+            bag.extend(stripe.clone());
+            bag.sort_unstable();
+            let mut ways = permutations(&bag);
+            let width = bit_width(ways);
+            let mut rank = 0;
+            for id in stripe {
+                rank += remove(&mut bag, &mut ways, id);
+            }
+            bits.push(rank, width);
+        }
+    }
+    bits.data
+}
+
+/// IDs must be parallel to words(text), using the snapshot's vocabulary.
+/// Mode 255 minimizes the uncompressed order bytes. Byte zero reports the
+/// selected mode (0..=6 for ranks or 7 for gap-coded absolute positions).
+pub(crate) fn encode(text: &str, ids: &[u32], bits: u8) -> Result<Vec<u8>> {
+    ensure!(bits <= GAP || bits == AUTO, "invalid tensor mode");
+    ensure!(text.len() <= MAX_TEXT && ids.len() <= MAX_TEXT / 2, "oversized tensor document");
+    let display = patch(text, ids.len())?;
+    let mut sorted: Vec<_> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    sorted.sort_unstable();
+    let mut out = vec![bits];
+    put(&mut out, ids.len() as u64);
+    let mut gaps = Vec::new();
+    let (mut start, mut base) = (0, 0u64);
+    while start < sorted.len() {
+        let id = sorted[start].0;
+        let mut end = start;
+        let mut next = 0;
+        while end < sorted.len() && sorted[end].0 == id {
+            if bits == AUTO || bits == GAP {
+                put(&mut gaps, (sorted[end].1 - next) as u64);
+                next = sorted[end].1 + 1;
+            }
+            end += 1;
+        }
+        let count = end - start;
+        put(&mut out, ((u64::from(id) - base) << 1) | (count > 1) as u64);
+        if count > 1 { put(&mut out, (count - 2) as u64); }
+        base = u64::from(id) + 1;
+        start = end;
+    }
+    let order = if bits == AUTO {
+        let mut best = gaps;
+        out[0] = GAP;
+        for k in 0..GAP {
+            // The residues alone cost at least k bits per token.
+            if ids.len() * k as usize > best.len() * 8 { break; }
+            let candidate = ranked(ids, &sorted, k);
+            // At equal byte size prefer a larger phrase modulus.
+            if candidate.len() <= best.len() {
+                best = candidate;
+                out[0] = k;
+            }
+        }
+        best
+    } else if bits == GAP { gaps } else { ranked(ids, &sorted, bits) };
+    frame(&mut out, &order);
+    frame(&mut out, &display);
+    Ok(out)
+}
+
+struct Row<'a> {
+    mode: u8,
+    n: usize,
+    terms: Vec<(u32, u32)>,
+    order: &'a [u8],
+    patch: &'a [u8],
+}
+
+fn parse(blob: &[u8]) -> Result<Row<'_>> {
+    ensure!(blob.len() <= MAX_TEXT * 16, "oversized tensor row");
+    let mut input = Reader(blob);
+    let mode = input.byte()?;
+    ensure!(mode <= GAP, "invalid stored tensor mode");
+    let n = input.len()?;
+    ensure!(n <= MAX_TEXT / 2, "oversized tensor sequence");
+    let mut terms = Vec::new();
+    let (mut remaining, mut base) = (n, 0u64);
+    while remaining > 0 {
+        let code = input.number()?;
+        let id = u32::try_from(base + (code >> 1))?;
+        let count = if code & 1 == 0 { 1 } else { input.number()? + 2 };
+        ensure!(count <= remaining as u64, "invalid tensor frequency");
+        terms.push((id, count as u32));
+        remaining -= count as usize;
+        base = u64::from(id) + 1;
+    }
+    let order = input.frame()?;
+    let patch = input.frame()?;
+    ensure!(input.0.is_empty() && !patch.is_empty(), "invalid tensor frames");
+    Ok(Row { mode, n, terms, order, patch })
+}
+
+pub(crate) fn counts(blob: &[u8]) -> Result<Vec<(u32, u32)>> {
+    Ok(parse(blob)?.terms)
+}
+
+fn possible(query: &[u32], masks: &HashMap<u32, u64>, m: usize) -> bool {
+    let mut starts = u64::MAX >> (64 - m);
+    for (i, id) in query.iter().enumerate() {
+        let mask = masks.get(id).copied().unwrap_or(0);
+        let offset = i % m;
+        starts &= if offset == 0 { mask } else {
+            (mask >> offset) | (mask << (m - offset))
+        };
+        if starts == 0 { return false; }
+    }
+    true
+}
+
+// On ranked rows, reject impossible phrases before reading a single rank.
+// On gap rows, the positions already give the full sequence.
+fn sequence(row: &Row<'_>, query: &[u32]) -> Result<Option<Vec<u32>>> {
+    let mut masks = HashMap::new();
+    for &id in query { masks.insert(id, 0u64); }
+    if row.mode == GAP {
+        let mut input = Reader(row.order);
+        let mut ids = vec![0; row.n];
+        let mut seen = vec![false; row.n];
+        for &(id, count) in &row.terms {
+            let mut next = 0;
+            let mut mask = 0u64;
+            for _ in 0..count {
+                let gap = input.len()?;
+                ensure!(gap < row.n - next, "invalid tensor position");
+                let p = next + gap;
+                ensure!(!seen[p], "duplicate tensor position");
+                seen[p] = true;
+                ids[p] = id;
+                mask |= 1u64 << (p % 64);
+                next = p + 1;
+            }
+            if let Some(slot) = masks.get_mut(&id) { *slot = mask; }
+        }
+        ensure!(input.0.is_empty(), "trailing tensor positions");
+        return Ok(possible(query, &masks, 64).then_some(ids));
+    }
+
+    let m = 1usize << row.mode;
+    let stripes = row.n.div_ceil(WIDTH * m) * m;
+    let width = bit_width(stripes.max(1) as u128);
+    ensure!(width * row.n <= row.order.len() * 8, "truncated tensor residues");
+    let mut bags = vec![Vec::new(); stripes];
+    let mut pos = 0;
+    for &(id, count) in &row.terms {
+        let mut mask = 0;
+        for _ in 0..count {
+            let s = read_bits(row.order, &mut pos, width)? as usize;
+            let bag = bags.get_mut(s).context("invalid tensor stripe")?;
+            ensure!(bag.len() < WIDTH, "overfull tensor stripe");
+            bag.push(id);
+            mask |= 1u64 << (s % m);
+        }
+        if let Some(slot) = masks.get_mut(&id) { *slot = mask; }
+    }
+    for (s, bag) in bags.iter().enumerate() {
+        let start = s / m * WIDTH * m + s % m;
+        let expected = row.n.saturating_sub(start).div_ceil(m).min(WIDTH);
+        ensure!(bag.len() == expected, "wrong tensor stripe size");
+    }
+    if !possible(query, &masks, m) { return Ok(None); }
+    let mut ids = vec![0; row.n];
+    for (s, mut bag) in bags.into_iter().enumerate() {
+        let start = s / m * WIDTH * m + s % m;
+        let mut ways = permutations(&bag);
+        let mut rank = read_bits(row.order, &mut pos, bit_width(ways))?;
+        ensure!(rank < ways, "invalid tensor permutation rank");
+        for j in 0..bag.len() {
+            let index = (rank * bag.len() as u128 / ways) as usize;
+            let id = bag[index];
+            rank -= remove(&mut bag, &mut ways, id);
+            ids[start + j * m] = id;
+        }
+    }
+    ensure!(pos.div_ceil(8) == row.order.len(), "trailing tensor order");
+    if pos % 8 != 0 {
+        ensure!(row.order[pos / 8] >> (pos % 8) == 0, "nonzero tensor padding");
+    }
+    Ok(Some(ids))
+}
+
+pub(crate) fn decode(blob: &[u8], vocab: &[String]) -> Result<String> {
+    let row = parse(blob)?;
+    let ids = sequence(&row, &[])?.context("missing tensor sequence")?;
+    surface(&ids, vocab, row.patch)
+}
+
+// Linear-time exact verification, including overlapping repeats and matches
+// that cross one or several arithmetic windows.
+fn contains(ids: &[u32], query: &[u32]) -> bool {
+    if query.is_empty() || query.len() > ids.len() { return false; }
+    let mut prefix = vec![0; query.len()];
+    let mut matched = 0;
+    for i in 1..query.len() {
+        while matched > 0 && query[i] != query[matched] { matched = prefix[matched - 1]; }
+        if query[i] == query[matched] { matched += 1; }
+        prefix[i] = matched;
+    }
+    matched = 0;
+    for &id in ids {
+        while matched > 0 && id != query[matched] { matched = prefix[matched - 1]; }
+        if id == query[matched] { matched += 1; }
+        if matched == query.len() { return true; }
+    }
+    false
+}
+
+pub(crate) fn phrase(blob: &[u8], query: &[u32]) -> Result<bool> {
+    let row = parse(blob)?;
+    if query.is_empty() || query.len() > row.n { return Ok(false); }
+    Ok(match sequence(&row, query)? {
+        Some(ids) => contains(&ids, query),
+        None => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dictionary(text: &str) -> (Vec<String>, Vec<u32>) {
+        let terms = words(text);
+        let mut vocab = terms.clone();
+        vocab.sort();
+        vocab.dedup();
+        let ids = terms.iter().map(|w| vocab.binary_search(w).unwrap() as u32).collect();
+        (vocab, ids)
+    }
+
+    #[test]
+    fn exact_surface_and_frequencies() -> Result<()> {
+        assert_eq!(words("A_B \tنعم…iPHONE"), ["a_b", "نعم", "iphone"]);
+        for text in [
+            "", "\n\0🙂\t", "   A, b. C (d)  E / F-G\n", "_ _ _",
+            "İSTANBUL İ K ẞ Straße STRASSE ΑΣ ΔΣ ΣA e\u{301} 中文",
+            "Hello, Hello، مرحباً بالعالم! SIFT_sEaRcH 🦀\r\n",
+        ] {
+            let (vocab, ids) = dictionary(text);
+            let mut smallest = usize::MAX;
+            let expected: Vec<_> = (0..vocab.len() as u32)
+                .map(|t| (t, ids.iter().filter(|&&id| id == t).count() as u32)).collect();
+            for k in 0..=GAP {
+                let blob = encode(text, &ids, k)?;
+                smallest = smallest.min(blob.len());
+                assert_eq!(blob[0], k);
+                assert_eq!(decode(&blob, &vocab)?, text);
+                assert_eq!(counts(&blob)?, expected);
+                assert!(!phrase(&blob, &[])?);
+                assert_eq!(phrase(&blob, &ids)?, !ids.is_empty());
+            }
+            let best = encode(text, &ids, AUTO)?;
+            assert_eq!(best.len(), smallest);
+            assert!(best[0] <= GAP);
+            assert_eq!(decode(&best, &vocab)?, text);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_order_across_windows_and_repeated_phrases() -> Result<()> {
+        let vocab: Vec<_> = (0..80).map(|w| format!("w{w}")).collect();
+        let mut ids: Vec<u32> = (0..32).rev().collect(); // rank 32! - 1
+        let mut state = 0x2659u32;
+        for _ in 32..2117 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            ids.push((state >> 16) % 80);
+        }
+        ids[126..132].copy_from_slice(&[1, 1, 1, 1, 1, 2]);
+        let text = ids.iter().map(|&id| vocab[id as usize].as_str()).collect::<Vec<_>>().join(" ");
+        for k in (0..=GAP).chain(std::iter::once(AUTO)) {
+            let blob = encode(&text, &ids, k)?;
+            assert_eq!(decode(&blob, &vocab)?, text);
+            for &boundary in &[32, 64, 128, 256, 512, 1024, 2048] {
+                assert!(phrase(&blob, &ids[boundary - 31..boundary + 66])?);
+            }
+            assert!(phrase(&blob, &[1, 1, 1, 2])?);
+            assert!(!phrase(&blob, &[1, 1, 1, 1, 1, 1, 2])?);
+            assert!(!phrase(&blob, &[79, u32::MAX])?);
+            assert!(phrase(&blob, &ids)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn residue_filter_is_only_a_necessary_condition() -> Result<()> {
+        let blob = encode("a x x b", &[0, 2, 2, 1], 1)?;
+        let row = parse(&blob)?;
+        assert!(sequence(&row, &[0, 0])?.is_none()); // incompatible residues
+        assert!(sequence(&row, &[0, 1])?.is_some()); // compatible but separated
+        assert!(!phrase(&blob, &[0, 1])?);
+        assert!(phrase(&blob, &[0, 2, 2, 1])?);
+        let max_id = encode("x x", &[u32::MAX, u32::MAX], 6)?;
+        assert_eq!(counts(&max_id)?, vec![(u32::MAX, 2)]);
+        assert!(phrase(&max_id, &[u32::MAX; 2])?);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_rows_fail_without_panicking() -> Result<()> {
+        let (vocab, ids) = dictionary("a b c");
+        let blob = encode("a b c", &ids, 0)?;
+        for len in 0..blob.len() {
+            assert!(decode(&blob[..len], &vocab).is_err());
+            assert!(phrase(&blob[..len], &[0]).is_err());
+        }
+        assert!(decode(&blob, &[]).is_err());
+        assert!(encode("a b c", &ids[..2], 0).is_err());
+        assert!(encode("a b c", &ids, 8).is_err());
+        assert!(encode(&" ".repeat(MAX_TEXT + 1), &[], 0).is_err());
+        assert!(counts(&[0, 0xff, 0xff, 0xff, 0xff, 0xff]).is_err());
+        // Mode, n, three singleton entries, order length, rank, patch length, patch.
+        for rank in [6, 7, 8, 255] {
+            assert!(decode(&[0, 3, 0, 0, 0, 1, rank, 1, 0], &vocab).is_err());
+        }
+        assert!(decode(&[GAP, 2, 0, 0, 2, 0, 0, 1, 0], &vocab).is_err());
+        assert!(decode(&[1, 2, 0, 0, 1, 0, 1, 0], &vocab).is_err());
+        assert!(decode(&[0, 0, 0, 2, 0, 0xff], &vocab).is_err());
+        Ok(())
+    }
+}
