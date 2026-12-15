@@ -47,6 +47,10 @@ struct Cli {
     /// The published format retains selected vocabulary and passages. Keep your original input.
     #[arg(long="snapshot-swap", visible_alias="experimental-projection", global = true, requires = "balanced")]
     experimental_projection: bool,
+    /// Build and publish one WET input using memory staging in a new snapshot store.
+    /// Requires explicit --format wet. Keep the source in case the build needs splitting.
+    #[arg(long, global = true, requires = "experimental_projection")]
+    ram_bootstrap: bool,
     /// Time between automatic Atlas refreshes, e.g. 30s, 5m or 1h.
     #[arg(long, global=true, default_value="1h", value_parser=sift::live::duration)]
     snapshot_interval: u64,
@@ -304,6 +308,8 @@ fn run() -> Result<Value> {
     };
     ensure!(!args.staged || !(force_direct || args.auto.direct_pack),
         "--staged conflicts with --direct-pack");
+    ensure!(!args.ram_bootstrap || matches!(&args.action, Some(Action::Import(_))),
+            "--ram-bootstrap requires import");
     ingest::configure_staging(args.staged);
     sift::segments::configure(!args.no_segment_cache, args.mmap_segments);
     crawl::configure_demand(args.learn_misses);
@@ -379,7 +385,7 @@ fn run() -> Result<Value> {
     }
     // A separate manual crawler would bypass in-memory host gates. Resizing
     // while an automatic writer is active would leave its page limit stale.
-    let _owner = if matches!(action, Action::Crawl(_) | Action::Pack | Action::Champions { .. } | Action::MapSegments | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
+    let _owner = if args.ram_bootstrap || matches!(action, Action::Crawl(_) | Action::Pack | Action::Champions { .. } | Action::MapSegments | Action::Init {compact_urls:true}) || args.budget_bytes.is_some() {
         Some(runtime::acquire(&dir)?)
     } else {
         None
@@ -408,6 +414,7 @@ fn run() -> Result<Value> {
             if files.is_empty() && !starter_sites { sift::seeds::stats(&store.db) }
             else { sift::seeds::install(&mut store.db,&files,starter_sites,&[],max_queue) }
         }
+        Action::Import(opts) if args.ram_bootstrap => ingest::ram_bootstrap(&mut store, &opts),
         Action::Import(opts) => ingest::import(&mut store, &opts),
         Action::Seed(opts) => ingest::seed(&mut store, &opts),
         Action::Crawl(opts) => crawl::run(&mut store, &opts),

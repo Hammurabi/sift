@@ -440,27 +440,45 @@ fn unpack_docs(raw:&[u8],n:usize)->Result<Vec<Doc>> {
 }
 
 
-// The predictor need not reproduce the original tokenizer. The writer
-// measures and verifies exact corrections. Each interval is tokenized
-// independently, and hash collisions never decide document membership.
-fn predictions(docs:&[Doc])->Result<HashMap<String,Rows>> {
-    let mut index=HashMap::<String,Rows>::new();
+// The caller seeds only columns that can consume a prediction. Walk the
+// documents in posting order and emit sorted coordinates directly. Keep
+// the original alphanumeric boundaries and ASCII-only case folding, even
+// where they differ from the query tokenizer. Corrections depend on them.
+fn predictions<K:std::borrow::Borrow<str> + Eq + std::hash::Hash>(
+    docs:&[Doc], order:&[usize], index:&mut HashMap<K,Rows>,
+)->Result<()> {
+    ensure!(docs.len()<=MAX_DOCS && order.len()==docs.len() && index.len()<=MAX_KEYS,
+            "invalid predictor dimensions");
+    if index.is_empty() {return Ok(());}
+    let mut seen=vec![false;docs.len()];
+    let mut folded=String::new();
     let mut count=0usize;
-    for (i,d) in docs.iter().enumerate() {
+    for (i,&id) in order.iter().enumerate() {
+        ensure!(id<docs.len() && !seen[id],"invalid predictor order");
+        seen[id]=true;
+        let d=&docs[id];
         for (s,c) in std::iter::once((d.title.as_str(),25u32))
             .chain(std::iter::once((d.url.as_str(),2u32)))
             .chain(std::iter::once((d.display.as_str(),5u32)))
             .chain(d.quotes.iter().map(|(_,q)|(q.as_str(),5u32))) {
-            for word in s.split(|x:char|!x.is_alphanumeric()).filter(|w|!w.is_empty() && w.len()<=128) {
-                let key=word.to_ascii_lowercase();
-                let rows=index.entry(key).or_default();
-                if let Some((_,w))=rows.last_mut().filter(|x|x.0==i as u32) {*w+=c;}
-                else {rows.push((i as u32,c));count+=1;}
+            ensure!(s.len()<=2<<20,"oversized predictor field");
+            folded.clear();
+            folded.push_str(s);
+            folded.make_ascii_lowercase();
+            for word in folded.split(|x:char|!x.is_alphanumeric()).filter(|w|!w.is_empty() && w.len()<=128) {
+                let Some(rows)=index.get_mut(word) else {continue;};
+                if let Some((_,w))=rows.last_mut().filter(|x|x.0==i as u32) {
+                    *w=w.checked_add(c).context("predictor weight overflow")?;
+                } else {
+                    ensure!(count<16_000_000,"oversized predictor");
+                    rows.push((i as u32,c));
+                    count+=1;
+                }
             }
         }
-        ensure!(index.len()<=2_000_000 && count<=16_000_000,"oversized predictor");
     }
-    Ok(index)
+    index.retain(|_,rows|!rows.is_empty());
+    Ok(())
 }
 
 fn height(key:&str,bytes:&[u8],depth:&BTreeMap<String,usize>)->Result<usize> {
@@ -497,37 +515,42 @@ fn pack_columns_at(docs:&[Doc],columns:&Columns,level:i32)->Result<(Vec<u8>,Valu
     pack_ordered(docs,columns,level,false)
 }
 fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec<u8>,Value)> {
+    ensure!((1..=MAX_DOCS).contains(&docs.len()) && (1..=MAX_KEYS).contains(&columns.len()),
+            "invalid atlas dimensions");
     let n=docs.len() as u32;
-    let mut predictor=predictions(docs)?;
-    let remapped;
-    let columns=if ranked {
-        let mut inverse=vec![0;docs.len()];
-        for (i,id) in score_order(docs).into_iter().enumerate() {inverse[id]=i;}
-        for rows in predictor.values_mut() {transport(rows,&inverse);}
-        remapped=columns.iter().map(|(key,list)|{
-            let mut rows=list.clone();
-            transport(&mut rows,&inverse);
-            (key.clone(),rows)
-        }).collect::<Columns>();
-        &remapped
-    } else {columns};
+    let order=if ranked {score_order(docs)} else {(0..docs.len()).collect()};
+    let mut predictor=columns.keys()
+        .filter(|k|k.len()<=128 && !k.starts_with([':', '^']))
+        .map(|k|(k.as_str(),Rows::new())).collect::<HashMap<_,_>>();
+    predictions(docs,&order,&mut predictor)?;
+    let mut inverse=Vec::new();
+    if ranked {
+        inverse.resize(docs.len(),0);
+        for (i,id) in order.into_iter().enumerate() {inverse[id]=i;}
+    }
     let mut prior=Columns::new();
     let mut depth=BTreeMap::<String,usize>::new();
     let mut nearest=vec![None::<&str>;docs.len()];
     let mut modes=BTreeMap::<u8,usize>::new();
     let mut sizes=BTreeMap::<u8,usize>::new();
-    let mut keys=columns.keys().collect::<Vec<_>>();
+    let mut keys=columns.iter().collect::<Vec<_>>();
     // Sort only by group with an explicit lexical tie-break for prefix coding.
-    keys.sort_unstable_by(|a,b|a.starts_with([':', '^']).cmp(&b.starts_with([':', '^'])).then(a.cmp(b)));
+    keys.sort_unstable_by(|(a,_),(b,_)|a.starts_with([':', '^']).cmp(&b.starts_with([':', '^'])).then(a.cmp(b)));
     let mut prefix:&str="";
     let mut raw=Vec::new();
     let mut delta=0usize;
     let mut postings=0usize;
     if ranked {raw.push(0);}
     put(&mut raw,keys.len());
-    for name in keys {
+    for (name,original) in keys {
         let key=name.as_str();
-        let rows=&columns[key];
+        ensure!(!key.is_empty() && key.len()<=512,"invalid key");
+        ensure!(!original.is_empty() && original.len()<=docs.len() && original.len()<=MAX_ROWS-postings
+            && original.iter().all(|&(id,_)|id<n),"invalid atlas postings");
+        // Move each transformed list into the dependency map after use.
+        // A second complete remapped copy of the index is unnecessary.
+        let mut rows=original.clone();
+        if ranked {transport(&mut rows,&inverse);}
         postings+=rows.len();
         let mut choices=vec![""];
         if rows.len()>=4 {
@@ -542,10 +565,10 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         }
         prior.remove("");
         if let Some(base)=predictor.remove(key) {prior.insert(String::new(),base);}
-        let data=edges16::encode(key,rows,n,&prior,&choices)?;
+        let data=edges16::encode(key,&rows,n,&prior,&choices)?;
         let h=height(key,&data,&depth)?;
         if !ranked && data[0]!=0 {
-            let direct=crate::codec16::encode(rows,n)?;
+            let direct=crate::codec16::encode(&rows,n)?;
             delta+=(1+direct.len()).saturating_sub(data.len());
         }
         if h<2 && rows.len()>=4 && !key.starts_with([':', '^']) {
@@ -559,7 +582,7 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         blob(&mut raw,&data);
         ensure!(raw.len()<=MAX_RAW,"atlas column limit exceeded");
         prefix=key;
-        prior.insert(name.clone(),rows.clone());
+        prior.insert(name.clone(),rows);
         depth.insert(name.clone(),h);
     }
     drop(prior);
@@ -570,31 +593,55 @@ fn pack_ordered(docs:&[Doc],columns:&Columns,level:i32,ranked:bool)->Result<(Vec
         "conditional_savings_before_zstd":delta,"raw_bytes":raw.len(),"postings":postings})))
 }
 
+// Both passes use identical checks. A common byte prefix may end in the
+// middle of a Unicode scalar, so validate UTF-8 after joining the suffix.
+fn read_column<'a,'b>(input:&mut Input<'a>,last:&'b mut Vec<u8>)->Result<(&'b str,&'a [u8])> {
+    let prefix=input.num(last.len().min(512))?;
+    last.truncate(prefix);
+    last.extend_from_slice(input.blob(512-prefix)?);
+    ensure!(!last.is_empty(),"invalid key");
+    let key=std::str::from_utf8(last)?;
+    let bytes=input.blob(32<<20)?;
+    ensure!(!bytes.is_empty(),"missing Atlas codec tag");
+    Ok((key,bytes))
+}
+
+fn prediction_keys(raw:&[u8],count:usize)->Result<HashMap<String,Rows>> {
+    ensure!((1..=MAX_KEYS).contains(&count) && raw.len()<=MAX_RAW,"invalid atlas columns");
+    let mut scan=Input(raw);
+    let mut last=Vec::new();
+    let mut keys=HashMap::new();
+    for _ in 0..count {
+        let (key,bytes)=read_column(&mut scan,&mut last)?;
+        // Atlas v2 edges16 QUOTE_PATCH, QUOTE_SUBSET and QUOTE_SPLIT.
+        // All other modes depend only on previously decoded columns.
+        if matches!(bytes[0],3|4|7) {
+            ensure!(key.len()<=128 && keys.insert(key.to_owned(),Rows::new()).is_none(),
+                    "invalid predicted column");
+        }
+    }
+    scan.done()?;
+    Ok(keys)
+}
+
 fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
-    let mut predictor=predictions(docs)?;
+    ensure!((1..=MAX_DOCS).contains(&docs.len()) && raw.len()<=MAX_RAW,"invalid atlas dimensions");
     let mut input=Input(raw);
     let mut out=Columns::new();
     let mut depth=BTreeMap::new();
     let mut last=Vec::new();
     let mut total=0usize;
     let mut count=input.num(MAX_KEYS)?;
-    let order=if count==0 {
+    let ranked=count==0;
+    let order=if ranked {
         count=input.num(MAX_KEYS)?;
-        let order=score_order(docs);
-        let mut inverse=vec![0;docs.len()];
-        for (i,&id) in order.iter().enumerate() {inverse[id]=i;}
-        for rows in predictor.values_mut() {transport(rows,&inverse);}
-        Some(order)
-    } else {None};
-    ensure!(count>0,"empty atlas");
+        score_order(docs)
+    } else {(0..docs.len()).collect()};
+    let mut predictor=prediction_keys(input.0,count)?;
+    predictions(docs,&order,&mut predictor)?;
     for _ in 0..count {
-        let prefix=input.num(last.len())?;
-        last.truncate(prefix);
-        last.extend_from_slice(input.blob(512)?);
-        ensure!(!last.is_empty() && last.len()<=512,"invalid key");
-        let key=std::str::from_utf8(&last)?;
+        let (key,bytes)=read_column(&mut input,&mut last)?;
         ensure!(!out.contains_key(key),"duplicate column");
-        let bytes=input.blob(32<<20)?;
         let h=height(key,bytes,&depth)?;
         out.remove("");
         if let Some(base)=predictor.remove(key) {out.insert(String::new(),base);}
@@ -606,7 +653,7 @@ fn unpack_columns(raw:&[u8],docs:&[Doc])->Result<Columns> {
     }
     input.done()?;
     out.remove("");
-    if let Some(order)=order {
+    if ranked {
         for list in out.values_mut() {transport(list,&order);}
     }
     Ok(out)
@@ -869,6 +916,74 @@ pub fn run(dir:&Path,command:&Command)->Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn predictor_emits_only_requested_rows_in_posting_order()->Result<()> {
+        let docs=[
+            Doc{lang:"zz".into(),title:"OAK".into(),url:"https://x/oak".into(),
+                display:"Oak OAK CAFÉ hidden".into(),quotes:vec![(99,"oak café".into())],
+                ..Doc::default()},
+            Doc{lang:"aa".into(),display:"oak unseen".into(),..Doc::default()},
+        ];
+        let order=score_order(&docs);
+        assert_eq!(order,[1,0]);
+        let mut index=HashMap::from([("oak",Rows::new()),("cafÉ",Rows::new()),
+            ("café",Rows::new()),("missing",Rows::new())]);
+        predictions(&docs,&order,&mut index)?;
+        assert_eq!(index.len(),3);
+        assert_eq!(index["oak"],[(0,5),(1,42)]);
+        assert_eq!(index["cafÉ"],[(1,5)]);
+        assert_eq!(index["café"],[(1,5)]);
+        assert!(predictions(&docs,&[0,0],&mut index).is_err());
+        assert!(predictions(&docs,&[0,2],&mut index).is_err());
+        let columns=Columns::from([("oak".to_owned(),vec![(0,42),(1,5)]),
+            ("cafÉ".to_owned(),vec![(0,5)]),(":1oak".to_owned(),vec![(0,25)])]);
+        for ranked in [false,true] {
+            let (bytes,_)=pack_ordered(&docs,&columns,1,ranked)?;
+            let raw=Input(&bytes).frame()?;
+            assert_eq!(unpack_columns(&raw,&docs)?,columns);
+        }
+        let bad=Columns::from([("oak".to_owned(),vec![(2,5)])]);
+        assert!(pack_ordered(&docs,&bad,1,true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn selective_scan_reads_v2_quote_modes_and_rejects_bad_frames()->Result<()> {
+        let docs=[Doc{display:"oak é ê direct extra".into(),..Doc::default()}];
+        // Construct the legacy wire records independently of the writer.
+        // The last two accented keys share only the first byte of a scalar.
+        let mut raw=vec![4];
+        let mut record=|prefix:usize,suffix:&[u8],data:&[u8]| {
+            put(&mut raw,prefix);
+            blob(&mut raw,suffix);
+            blob(&mut raw,data);
+        };
+        let literal=crate::codec16::encode(&[(0,5)],1)?;
+        record(0,b"direct",&[&[0u8][..],literal.as_slice()].concat());
+        record(0,b"oak",&[3,0]);
+        record(0,"é".as_bytes(),&[&[4u8][..],literal.as_slice()].concat());
+        record(1,&"ê".as_bytes()[1..],&[7,1,0,0]);
+        let keys=prediction_keys(&raw[1..],4)?;
+        assert_eq!(keys.len(),3);
+        assert!(!keys.contains_key("direct"));
+        let decoded=unpack_columns(&raw,&docs)?;
+        for key in ["direct","oak","é","ê"] {assert_eq!(decoded[key],[(0,5)]);}
+        for end in 0..raw.len() {assert!(unpack_columns(&raw[..end],&docs).is_err());}
+        raw.push(0);
+        assert!(unpack_columns(&raw,&docs).is_err());
+        assert!(prediction_keys(&[1,1,b'a',1,3],1).is_err());
+        assert!(prediction_keys(&[0,1,0xff,1,3],1).is_err());
+        assert!(prediction_keys(&[0,1,b'a',0],1).is_err());
+        let mut oversized=vec![0];
+        blob(&mut oversized,&[b'a';512]);
+        blob(&mut oversized,&[0,0]);
+        put(&mut oversized,512);
+        blob(&mut oversized,b"z");
+        blob(&mut oversized,&[0,0]);
+        assert!(prediction_keys(&oversized,2).is_err());
+        Ok(())
+    }
+
     #[test]
     fn fingerprint_covers_keys_ordinals_and_weights() {
         let f=|k:&str,d:u32,w:u32|fingerprint(&BTreeMap::from([(k.to_owned(),vec![(d,w)])]));

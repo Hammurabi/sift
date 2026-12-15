@@ -274,6 +274,8 @@ def build(root, engines, result, save):
     stores = {name: root/name for name in engines}
     plans = {name: (binary, ("--staged", *RAM, *flags), False)
              for name, (binary, flags) in engines.items()}
+    binary, flags, direct = plans["current"]
+    plans["current"] = binary, (*flags, "--ram-bootstrap"), direct
     with monitor(stores["current"]) as ingest_peak:
         archive, wall, ingest = validation11.ingest(root, plans, stores, True)
     require(all(all(row[k] == v for k, v in EXPECTED.items()) for row in ingest.values()),
@@ -289,12 +291,17 @@ def build(root, engines, result, save):
             call(binary, store, "pack")
         if name == "current":
             out["workspace"]["packing"] = packing
-        if flags:
-            out.setdefault("before_publication", {})[name] = storage(store, count)
-            with monitor(store) as building:
-                out["builds"][name] = publish(binary, store, count)
         if name == "current":
-            out["workspace"]["first_publication"] = building
+            # The initial image and ledger commit inside import. Time that
+            # publication, never an idle follow-up refresh on the ready store.
+            out["builds"][name] = ingest[name]["bootstrap"]
+            publication = out["builds"][name]["report"]
+            require(publication["compiled_documents"] == publication["documents"] == count,
+                    "incomplete in-memory bootstrap")
+            out["workspace"]["first_publication"] = dict(ingest_peak, includes_import=True)
+        elif flags:
+            out.setdefault("before_publication", {})[name] = storage(store, count)
+            out["builds"][name] = publish(binary, store, count)
         out["sizes"][name] = storage(store, count, binary if name == "current" else None)
         print("SIZE19", name, out["sizes"][name]["directory_bytes_per_page"], flush=True)
         save()

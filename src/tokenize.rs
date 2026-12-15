@@ -1,9 +1,11 @@
 //! Match the existing positional index's unicode61 token boundaries and
 //! folding, including the SQLite version's own tables for non-ASCII text.
-use anyhow::{ensure, Result};
-use rusqlite::Connection;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{ffi, Connection};
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::ffi::{c_char, c_int, c_void};
+use std::ptr;
 
 /// SQLite caps an indexed token at 32 KiB, even in the middle of a scalar.
 /// Complete that final scalar with the smallest legal continuation bytes.
@@ -31,11 +33,92 @@ pub(crate) fn dictionary_key(raw: &[u8]) -> Result<Cow<'_, str>> {
 }
 
 thread_local! {
-    // A reader can have a read-only database and an open search snapshot.
-    // Keep the tokenizer private, in memory, and independent of that store.
-    static SCRATCH: Cell<Option<Connection>> = const { Cell::new(None) };
+    // Keep the connection and tokenizer private to the calling thread.
+    static SCRATCH: Cell<Option<Unicode61>> = const { Cell::new(None) };
 }
 
+// Invoke the tokenizer that backs the positional index directly. Inserting a
+// field into an FTS table, reading fts5vocab and sorting by offset previously
+// built and discarded an entire postings index for each non-ASCII field.
+struct Unicode61 {
+    _db: Connection,
+    methods: ffi::fts5_tokenizer,
+    handle: *mut ffi::Fts5Tokenizer,
+}
+
+impl Unicode61 {
+    fn new() -> Result<Self> {
+        let db = Connection::open_in_memory()?;
+        let mut api: *mut ffi::fts5_api = ptr::null_mut();
+        let mut stmt = ptr::null_mut();
+        let mut context = ptr::null_mut();
+        let mut methods = ffi::fts5_tokenizer { xCreate: None, xDelete: None, xTokenize: None };
+        let mut handle = ptr::null_mut();
+        // SAFETY: this is FTS5's documented API discovery protocol. The
+        // pointer slot lives through finalize, even on a failed bind/step.
+        // Only this private connection supplies the function pointers.
+        unsafe {
+            let rc = ffi::sqlite3_prepare_v2(db.handle(), c"SELECT fts5(?1)".as_ptr(),
+                -1, &mut stmt, ptr::null_mut());
+            ensure!(rc == ffi::SQLITE_OK && !stmt.is_null(), "cannot prepare FTS5 lookup ({rc})");
+            let bind = ffi::sqlite3_bind_pointer(stmt, 1, ptr::addr_of_mut!(api).cast(),
+                c"fts5_api_ptr".as_ptr(), None);
+            let step = if bind == ffi::SQLITE_OK { ffi::sqlite3_step(stmt) } else { bind };
+            let finish = ffi::sqlite3_finalize(stmt);
+            ensure!(step == ffi::SQLITE_ROW && finish == ffi::SQLITE_OK && !api.is_null(),
+                    "cannot load FTS5 tokenizer API ({step}, {finish})");
+            let find = (*api).xFindTokenizer.context("missing FTS5 tokenizer lookup")?;
+            let rc = find(api, c"unicode61".as_ptr(), &mut context, &mut methods);
+            ensure!(rc == ffi::SQLITE_OK && methods.xDelete.is_some() && methods.xTokenize.is_some(),
+                    "missing unicode61 tokenizer ({rc})");
+            let create = methods.xCreate.context("missing unicode61 constructor")?;
+            let mut args = [c"remove_diacritics".as_ptr(), c"2".as_ptr()];
+            let rc = create(context, args.as_mut_ptr(), 2, &mut handle);
+            ensure!(rc == ffi::SQLITE_OK && !handle.is_null(), "cannot open unicode61 ({rc})");
+        }
+        Ok(Self { _db: db, methods, handle })
+    }
+
+    fn tokenize(&mut self, text: &str) -> Result<Vec<String>> {
+        let mut words = Vec::<String>::new();
+        let tokenize = self.methods.xTokenize.context("missing unicode61 tokenizer")?;
+        // SAFETY: the input, output and tokenizer remain live and exclusively
+        // borrowed throughout this synchronous FTS5_TOKENIZE_DOCUMENT call.
+        let rc = unsafe {
+            tokenize(self.handle, ptr::addr_of_mut!(words).cast(), 4,
+                     text.as_ptr().cast(), text.len().try_into()?, Some(collect_token))
+        };
+        ensure!(rc == ffi::SQLITE_OK, "unicode61 tokenization failed ({rc})");
+        Ok(words)
+    }
+}
+
+impl Drop for Unicode61 {
+    fn drop(&mut self) {
+        // SAFETY: new() constructs one owned handle, and its connection is
+        // still open. No callback can be running while this value is dropped.
+        if let Some(delete) = self.methods.xDelete {
+            unsafe { delete(self.handle); }
+        }
+    }
+}
+
+unsafe extern "C" fn collect_token(ctx: *mut c_void, _: c_int, term: *const c_char,
+                                  len: c_int, _: c_int, _: c_int) -> c_int {
+    if term.is_null() || len <= 0 { return ffi::SQLITE_ERROR; }
+    // Do not unwind across the C ABI. FTS5 caps the *folded* bytes on
+    // insertion, after unicode61 emits them, potentially splitting a scalar.
+    std::panic::catch_unwind(|| {
+        // SAFETY: xTokenize returns the context passed above and provides a
+        // token buffer valid for this callback. Copy it before returning.
+        let raw = unsafe { std::slice::from_raw_parts(term.cast::<u8>(), (len as usize).min(32_768)) };
+        let Ok(key) = dictionary_key(raw) else { return ffi::SQLITE_ERROR; };
+        unsafe { (*ctx.cast::<Vec<String>>()).push(key.into_owned()); }
+        ffi::SQLITE_OK
+    }).unwrap_or(ffi::SQLITE_ERROR)
+}
+
+#[cfg(test)]
 fn scratch() -> Result<Connection> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(
@@ -70,25 +153,12 @@ pub(crate) fn stream_words(text: &str) -> Result<Vec<String>> {
     }
 
     SCRATCH.with(|slot| {
-        let db = match slot.take() {
-            Some(db) => db,
-            None => scratch()?,
+        let mut tokenizer = match slot.take() {
+            Some(tokenizer) => tokenizer,
+            None => Unicode61::new()?,
         };
-        db.prepare_cached("INSERT INTO atoms(rowid,input) VALUES(1,?)")?
-            .execute([text])?;
-        // fts5vocab naturally scans dictionary order, not occurrence order.
-        let mut words=Vec::new();
-        {
-            let mut query=db.prepare_cached("SELECT term FROM tokens ORDER BY offset")?;
-            let mut rows=query.query([])?;
-            while let Some(row)=rows.next()? {
-                words.push(dictionary_key(row.get_ref(0)?.as_bytes()?)?.into_owned());
-            }
-        }
-        // Cache only an emptied tokenizer. Errors drop the whole connection.
-        db.prepare_cached("INSERT INTO atoms(atoms) VALUES('delete-all')")?
-            .execute([])?;
-        slot.set(Some(db));
+        let words = tokenizer.tokenize(text)?;
+        slot.set(Some(tokenizer));
         Ok(words)
     })
 }
@@ -256,14 +326,48 @@ mod tests {
     }
 
     #[test]
+    fn native_tokenizer_matches_fts5vocab_on_mixed_and_capped_fields() -> Result<()> {
+        let db = scratch()?;
+        let compare = |text: &str| -> Result<()> {
+            db.execute("INSERT INTO atoms(rowid,input) VALUES(1,?)", [text])?;
+            let mut expected = Vec::new();
+            {
+                let mut stmt = db.prepare("SELECT CAST(term AS BLOB) FROM tokens ORDER BY offset")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    expected.push(dictionary_key(row.get_ref(0)?.as_blob()?)?.into_owned());
+                }
+            }
+            db.execute("INSERT INTO atoms(atoms) VALUES('delete-all')", [])?;
+            assert_eq!(stream_words(text)?, expected);
+            Ok(())
+        };
+        for width in 32_764..=32_770 {
+            compare(&format!("東京 {}語語 café {}ش {}𐀀", "x".repeat(width),
+                             "أ".repeat(width/2), "p".repeat(width)))?;
+        }
+        let pieces = ["a", "Ω", "Ạ", "ش", "َ", "東京", "e\u{301}", "٣", "ß", "ı", "İ",
+                      "🧪", "\u{e000}", " ", "\0", "_", "-", "・", "2", "!!", "\n"];
+        let mut seed = 1789u32;
+        for _ in 0..96 {
+            let mut text = String::new();
+            for _ in 0..128 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                text.push_str(pieces[seed as usize % pieces.len()]);
+            }
+            compare(&text)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bounded_scratch_has_no_leftover_rows() -> Result<()> {
         assert!(words("a\0b").is_err());
         assert!(words(&"é".repeat(1025)).is_err());
         assert_eq!(words(&"é".repeat(1024))?, vec!["e".repeat(1024)]);
         SCRATCH.with(|slot| -> Result<()> {
-            let db = slot.take().expect("scratch initialized");
-            assert!(!db.prepare("SELECT 1 FROM tokens LIMIT 1")?.exists([])?);
-            assert!(!db.prepare("SELECT 1 FROM atoms LIMIT 1")?.exists([])?);
+            let tokenizer = slot.take().expect("scratch initialized");
+            assert!(!tokenizer._db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?.exists([])?);
             Ok(())
         })
     }

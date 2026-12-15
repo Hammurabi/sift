@@ -428,6 +428,30 @@ impl Store {
         })
     }
 
+    /// Clone the initialized schema, settings and any URL restrictions. The
+    /// staging connection has no file backing. Keep the regular writer and
+    /// its checks, including duplicate handling and the SQLite ID sequence.
+    pub(crate) fn ram_stage(&self, limit: u64) -> Result<Self> {
+        use rusqlite::backup::{Backup, StepResult};
+        let source = self.db.unchecked_transaction()?;
+        let page_size = pragma(&source, "page_size")?;
+        let pages = limit / page_size;
+        ensure!(pragma(&source, "page_count")? <= pages, "schema exceeds RAM staging budget");
+        let mut db = Connection::open_in_memory()?;
+        db.pragma_update(None, "page_size", i64::try_from(page_size)?)?;
+        {
+            let copy = Backup::new(&source, &mut db)?;
+            ensure!(matches!(copy.step(-1)?, StepResult::Done), "RAM staging copy busy");
+        }
+        source.commit()?;
+        configure(&db)?;
+        db.execute_batch("PRAGMA journal_mode=MEMORY;")?;
+        let applied = db.query_row(&format!("PRAGMA max_page_count={pages}"), [],
+                                   |r| r.get::<_, i64>(0))?;
+        ensure!(u64::try_from(applied)? == pages, "cannot bound RAM staging pages");
+        Ok(Self { db, dir:self.dir.clone(), budget:self.budget, admission:Default::default(), tape:None })
+    }
+
     pub fn reader(dir: &Path) -> Result<Self> {
         let dir = dir.canonicalize()?;
         let db = Connection::open_with_flags(db_path(&dir)?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;

@@ -200,6 +200,58 @@ fn phrases(tape:&Tape, words:&[Word]) -> HashMap<Gram,Rows> {
     order.into_iter().map(|(_,_,gram)| (gram,Vec::new())).collect()
 }
 
+// Allocate the supplementary dictionary to language in salient passages.
+// For each frequent topic, find the most saturated rows without using
+// queries or judged examples. Scale BM25's length penalty by a constant.
+fn salient(tape:&Tape,vocab:&[Word],head:&[u32])->Vec<Vec<u32>> {
+    let n=tape.lengths.len();
+    let mut anchors=vec![0usize;vocab.len()+1];
+    let mut lists=vec![(0u32,Rows::new())];
+    for w in vocab {
+        let k=w.code as usize;
+        if head[k]!=0 && w.df as usize >= (n/100).max(16)
+            && w.text.chars().nth(2).is_some() && w.text.chars().all(char::is_alphabetic) {
+            anchors[k]=lists.len();
+            lists.push((w.code,Rows::new()));
+        }
+    }
+    let mut start=0;
+    for (f,&end) in tape.ends.iter().enumerate() {
+        for &word in &tape.tokens[start..end] {
+            let slot=anchors[word as usize];
+            if slot!=0 {append(&mut lists[slot].1,(f/3) as u32,WEIGHTS[f%3]);}
+        }
+        start=end;
+    }
+    let avg=tape.tokens.len() as u64/n as u64;
+    let norm=|id:u32|avg+3*tape.lengths[id as usize] as u64;
+    let mut chosen=vec![vec![];n];
+    for (code,mut rows) in lists {
+        if rows.len()>16 {
+            rows.select_nth_unstable_by(16,|&(a,x),&(b,y)|
+                (u64::from(y)*norm(a)).cmp(&(u64::from(x)*norm(b))).then(a.cmp(&b)));
+            rows.truncate(16);
+        }
+        for (i,_) in rows {chosen[i as usize].push(code);}
+    }
+    for row in &mut chosen {row.sort_unstable();}
+    chosen
+}
+
+// Include the opening snippet even if a title or URL supplied the score.
+// Allow context at both ends of a term and a small clipping-boundary halo.
+fn windows(tokens:&[u32],visible:usize,words:&[u32],mut emit:impl FnMut(&[u32])) {
+    if words.is_empty() {return;}
+    let cap=(visible+2).max(48).min(tokens.len());
+    emit(&tokens[..cap.min(64)]);
+    for &word in words {
+        if let Some(i)=tokens[..cap].iter().position(|&w|w==word) {
+            let lo=i.saturating_sub(24).min(cap.saturating_sub(64));
+            emit(&tokens[lo..(lo+72).min(cap)]);
+        }
+    }
+}
+
 // A word or adjacent pair whose occurrences are all visible can be
 // answered from the document frame. Spend the supplement where an exposed
 // lexical feature has support outside that frame. No query log is needed.
@@ -216,19 +268,24 @@ fn bridges(tape:&Tape,vocab:&[Word],head:&[u32])->Columns {
     }
     let mut presence=vec![0u8;n];
     let mut pairs=HashMap::<[u32;2],u8>::new();
+    let chosen=salient(tape,vocab,head);
     let mut at=0;
     for (f,&end) in tape.ends.iter().enumerate() {
-        let exposed=if f%3==0 {at+tape.visible[f/3]} else {end};
-        let mut last=0;
-        for (i,&word) in tape.tokens[at..end].iter().enumerate() {
-            let flag=if at+i<exposed {1} else {2};
-            let k=word as usize;
-            presence[k]|=flag;
-            if info[k]>=4 && info[last]>=4 && info[k]+info[last]>=10 {
-                let pair=[last as u32,word];
-                if flag==1 && pairs.len()<1_200_000 {pairs.entry(pair).or_default();}
-            }
-            last=k;
+        if f%3==0 {
+            let tokens=&tape.tokens[at..end];
+            let visible=tape.visible[f/3];
+            for &k in &tokens[visible..] {presence[k as usize]|=2;}
+            windows(tokens,visible,&chosen[f/3],|slice|{
+                let mut last=0;
+                for &word in slice {
+                    let k=word as usize;
+                    presence[k]|=1;
+                    if info[k]>=5 && info[last]>=5 && pairs.len()<160_000 {
+                        pairs.entry([last as u32,word]).or_default();
+                    }
+                    last=k;
+                }
+            });
         }
         at=end;
     }

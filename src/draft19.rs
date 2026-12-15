@@ -3,6 +3,9 @@
 use super::*;
 use crate::{atlas_source,store,draft_keys};
 
+#[path = "ram_bootstrap.rs"]
+pub(crate) mod ram_bootstrap;
+
 const LIMIT:usize=32_768;
 
 pub(crate) fn enabled(db:&Connection)->Result<bool> {
@@ -380,12 +383,13 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             if let Some(p)=m.parts.first() {install(&tx,p,&m.token)?;}
             tx.execute("UPDATE atlas_clock SET bytes=(SELECT coalesce(sum(bytes),0) FROM draft_files)",[])?;
             tx.execute("UPDATE draft_space SET reserved=0",[])?;
+            let sidecars=store::file_bytes(&s.dir)?;
             ensure!(atlas_feed::published_bytes(&tx)?<=half(&tx)? &&
-                store::file_bytes(&s.dir)?.saturating_add(m.bytes)<=half(&tx)?,"snapshot slot budget exceeded");
+                sidecars.saturating_add(m.bytes)<=half(&tx)?,"snapshot slot budget exceeded");
             tx.commit()?;
             // Observe the overlap even if the polling interval misses it.
             // file_bytes counts SQL and its sidecars, not the Atlas files.
-            publication_peak_bytes=publication_peak_bytes.max(store::file_bytes(&s.dir)?
+            publication_peak_bytes=publication_peak_bytes.max(sidecars.max(store::file_bytes(&s.dir).unwrap_or_default())
                 .saturating_add(active).saturating_add(m.bytes));
             compiled+=out.compiled;
             rebuilt+=1;

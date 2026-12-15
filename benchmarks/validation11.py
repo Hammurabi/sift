@@ -93,6 +93,8 @@ def ingest(root, plans, stores, full):
         metrics[name] = {key: report[key] for key in
                          ("submitted", "indexed", "updated", "duplicate", "stop", "direct_pack")}
         metrics[name].update(max_rss_kib=rss, oublock_bytes=blocks * 512)
+        if "bootstrap" in report:
+            metrics[name]["bootstrap"] = report["bootstrap"]
     return reports[0]["sources"][0], elapsed, metrics
 
 

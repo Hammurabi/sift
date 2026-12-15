@@ -522,6 +522,16 @@ fn same_source(before: &fs::Metadata, after: &fs::Metadata) -> bool {
         && before.created().ok() == after.created().ok()
 }
 
+/// Single-generation WET import. Nothing is reported as accepted until the
+/// complete snapshot and its URL ledger have been published together.
+pub fn ram_bootstrap(store: &mut Store, opts: &Import) -> Result<Value> {
+    ensure!(opts.format == "wet" && !opts.discard_wet && !opts.direct_pack,
+            "RAM bootstrap requires --format wet and a retained source without --direct-pack");
+    ensure!(std::env::var_os("SIFT_EMBED_URL").is_none(),
+            "RAM bootstrap publishes lexical snapshots only");
+    crate::draft19::ram_bootstrap::publish(store, |stage| import(stage, opts))
+}
+
 pub fn import(store: &mut Store, opts: &Import) -> Result<Value> {
     let mut out = Sink::new(store, opts.tier.as_deref(), opts.limit)?;
     out.stats.direct_pack = opts.direct_pack;
