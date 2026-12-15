@@ -35,3 +35,5 @@ pub mod tensor;
 pub mod champions;
 mod tensor_pairs;
 mod reference;
+mod joint;
+mod proofs;

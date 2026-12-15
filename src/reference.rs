@@ -8,7 +8,8 @@ use std::collections::{BTreeMap,BTreeSet};
 
 const MAX_ID:usize=1_000_000;
 pub(crate) struct Corpus {
-    lens:Vec<u32>,
+    pub(crate) lens:Vec<u32>,
+    pub(crate) joint:bool,
     quality:Vec<f64>,
     pub(crate) total:u64,
     pub(crate) avg:f64,
@@ -20,6 +21,7 @@ pub(crate) struct Corpus {
 pub(crate) struct Term {
     pub(crate) df:Option<u64>,
     pub(crate) weights:BTreeMap<i64,u32>,
+    pub(crate) joint:Option<Vec<u8>>,
     membership:Vec<u8>,
 }
 
@@ -64,7 +66,7 @@ impl Corpus {
         let total=lens.iter().filter(|&&n|n>0).count() as u64;
         ensure!(total>0,"empty reference lengths");
         let avg=lens.iter().map(|&v|u64::from(v)).sum::<u64>() as f64/total as f64;
-        Ok(Self{lens,quality,total,avg,terms:Vec::new(),exclude:Vec::new()})
+        Ok(Self{lens,joint:false,quality,total,avg,terms:Vec::new(),exclude:Vec::new()})
     }
     pub(crate) fn build(db:&Connection,max:usize)->Result<Self> {
         ensure!(max<=MAX_ID,"split reference-score builds at one million document IDs");
@@ -156,7 +158,7 @@ impl Corpus {
             ensure!(value>0 && weights.insert(id,u32::try_from(value)?).is_none(),"bad reference entry");
         }
         ensure!(input.is_empty(),"trailing reference data");
-        let t=Term{df:Some(df),weights,membership};
+        let t=Term{df:Some(df),weights,membership,joint:None};
         if !t.membership.is_empty() {
             ensure!(t.membership.iter().map(|b|u64::from(b.count_ones())).sum::<u64>()==df &&
                 t.weights.keys().all(|&id|t.contains(id)),"inconsistent membership");
@@ -202,6 +204,7 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Resul
             complete &= unique.insert(word);
             if let Some((n,bytes))=fetch(word)? {
                 ensure!(n==max,"inconsistent reference corpus");
+                let (joint,bytes)=crate::joint::split(&bytes)?;
                 if bytes.starts_with(b"RCP1") {
                     ensure!(bytes.len()>=32,"truncated membership reference");
                     if neg.contains(&model.terms.len()) {
@@ -219,14 +222,17 @@ pub(crate) fn load(db:&Connection,atoms:&[Atom],expr:&Expr,unquoted:bool)->Resul
                         t=model.term(&bytes[32..])?;
                     }
                 } else {
-                    t=model.term(&bytes)?;
+                    t=model.term(bytes)?;
                 }
+                t.joint=joint;
             }
         }
         complete &= t.df.is_some();
         model.terms.push(t);
     }
-    if complete && neg.iter().all(|&i|!model.terms[i].membership.is_empty()) {
+    model.joint=unquoted && !atoms.is_empty() && atoms.len()<=16 &&
+        model.terms.iter().all(|t|t.joint.is_some());
+    if !model.joint && complete && neg.iter().all(|&i|!model.terms[i].membership.is_empty()) {
         for &i in &neg {model.terms[i].weights.clear();}
         model.exclude=neg;
     } else {

@@ -726,6 +726,7 @@ struct Display<'db, 'q> {
     terms: &'q [String],
     inspection: Option<&'q Plan>,
     strict: bool,
+    supplement: bool,
 }
 
 impl<'db, 'q> Display<'db, 'q> {
@@ -739,7 +740,7 @@ impl<'db, 'q> Display<'db, 'q> {
             "SELECT d.url,title,lang,tier,body,description FROM docs d WHERE id=?"
         };
         let stmt = db.prepare_cached(&crate::store::urls::expand(db, sql)?)?;
-        Ok(Self { db, stmt, decoder: Default::default(), terms, inspection, strict })
+        Ok(Self { db, stmt, decoder: Default::default(), terms, inspection, strict, supplement: false })
     }
 
     fn hit(&mut self, item: &Candidate) -> Result<Option<Hit>> {
@@ -747,7 +748,7 @@ impl<'db, 'q> Display<'db, 'q> {
         let r = rows.next()?.context("missing indexed document")?;
         // A compact display may only be a publisher description. Strict
         // body verification should not pay for decoding those rows.
-        if self.strict && r.get_ref(3)?.as_str()? == "compact" { return Ok(None); }
+        if self.strict && !self.supplement && r.get_ref(3)?.as_str()? == "compact" { return Ok(None); }
         let packed = r.get_ref(4)?.as_blob()?;
         let (title, text) = if packed.is_empty() {
             (r.get(1)?, r.get(5)?)
@@ -758,9 +759,26 @@ impl<'db, 'q> Display<'db, 'q> {
         let tier: String = r.get(3)?;
         let (evidence, snippet) = if let Some(plan) = self.inspection {
             let range = crate::passage::excerpt_range(&text, self.terms);
-            let Some(proof) = evidence::inspect(plan, range.clone(), &title, &url,
-                &text, &tier, r.get(6)?, self.strict) else { return Ok(None); };
-            (Some(proof), crate::passage::render(&text, range))
+            let digest: String = r.get(6)?;
+            if let Some(proof) = evidence::inspect(plan, range.clone(), &title, &url,
+                &text, &tier, digest.clone(), self.strict) {
+                (Some(proof), crate::passage::render(&text, range))
+            } else if self.supplement {
+                let mut found = None;
+                for (offset, extra) in crate::proofs::read(self.db, item.id)? {
+                    // Verify each original interval independently. Concatenation
+                    // could create a match across two unrelated body fragments.
+                    let local = crate::passage::excerpt_range(&extra, self.terms);
+                    if let Some(mut proof) = evidence::inspect(plan, local.clone(), &title,
+                            &url, &extra, "full", digest.clone(), true) {
+                        proof.rebase(offset);
+                        found = Some((Some(proof), crate::passage::render(&extra, local)));
+                        break;
+                    }
+                }
+                let Some(result) = found else { return Ok(None); };
+                result
+            } else { return Ok(None); }
         } else { (None, excerpt(&text, self.terms)) };
         Ok(Some(Hit {
             id: item.id,
@@ -783,6 +801,40 @@ fn strict_lexical(db: &Connection, plan: &Plan, display: &mut Display<'_, '_>,
                   wanted: usize) -> Result<(Vec<Hit>, usize)> {
     let (_, join, signals) = layout(db)?;
     let expr = plan.expression.as_ref().context("missing lexical plan")?;
+    // A strict exclusion may bypass the discovery guard only if the
+    // complete Boolean expression can be checked against exact operands.
+    if std::env::var("SIFT_PROOFS").as_deref()==Ok("1") &&
+       (plan.filters.is_empty() || (plan.has_exclusions && plan.filters==" AND d.discovery<>1")) &&
+       plan.literals.iter().all(|l| !l.quoted) {
+        let atoms=plan.atoms()?;
+        if atoms.iter().all(|a|a.field.is_none() && !a.prefix && a.terms.len()==1) {
+            if let Some(model)=crate::reference::load(db,&atoms,expr,true)? {
+                if model.joint || (!plan.has_exclusions && model.terms.iter().all(|t|t.df.is_some())) {
+                    let hits=packed::frozen_scores(db,&atoms,expr,WINDOW,&model)?;
+                    let mut meta=db.prepare_cached(&format!(
+                        "SELECT d.quality,d.timestamp,{signals} FROM docs d {join} WHERE d.id=?"
+                    ))?;
+                    let now=store::now();
+                    let mut ranked=Vec::with_capacity(hits.len());
+                    for (i,(id,bm25)) in hits.into_iter().enumerate() {
+                        let mut item=meta.query_row([id],|row|lexical_metadata(row,i,id,bm25))?;
+                        item.quality=model.quality(id)?;
+                        item.score=item.bm25*item.boost(now);
+                        ranked.push(item);
+                    }
+                    let n=ranked.len();
+                    order_prefix(&mut ranked,n);
+                    display.supplement=true;
+                    let mut output=Vec::new();
+                    for item in &ranked {
+                        if let Some(hit)=display.hit(item)? { output.push(hit); }
+                        if output.len()==wanted { break; }
+                    }
+                    return Ok((output,n));
+                }
+            }
+        }
+    }
     // The cutoff applies only to the original retrieval window. Until
     // verification succeeds even the last candidate can be the winner.
     let hits = packed::search(db, &plan.atoms()?, expr, &plan.filters, &plan.args, WINDOW)?;

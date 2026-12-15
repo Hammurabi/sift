@@ -1543,18 +1543,41 @@ pub(crate) fn original_lengths(db:&Connection,max:usize)->Result<Vec<u32>> {
     Ok(out)
 }
 
+/// Weighted frequencies from the same matcher that scores lexical search.
+/// Both callers hold a stable snapshot and require a packed index.
+pub(crate) fn exact_weights(db:&Connection,word:&str)->Result<Vec<(u32,u32)>> {
+    let atoms=[Atom{terms:vec![word.to_owned()],field:None,prefix:false}];
+    let routes=routing::Routes::new(db,&atoms)?;
+    let mut list=Vec::new();
+    visit_matches(db,&atoms,&Expr::Atom(0),&routes,None,|e| {
+        ensure!(e.id>0 && e.freq.len()==1 && e.freq[0].0==0 && e.freq[0].1>0,
+                "invalid exact weight");
+        list.push((u32::try_from(e.id-1)?,e.freq[0].1));
+        Ok(())
+    })?;
+    list.sort_unstable();
+    Ok(list)
+}
+
 // The compact posting lists provide eligibility. For simple positive terms
 // the compiled reference can also supply previously pruned candidates.
 // Apply original document norms before selecting the candidate window.
 pub(crate) fn frozen_scores(db:&Connection,atoms:&[Atom],expr:&Expr,limit:usize,
                             model:&crate::reference::Corpus)->Result<Vec<(i64,f64)>> {
     let _immutable=crate::segments::open(db)?;
-    let routes=routing::Routes::new(db,atoms)?;
     let mut candidates=BTreeMap::<i64,Vec<(usize,u32)>>::new();
-    let (count,_,df)=visit_matches(db,atoms,expr,&routes,None,|e| {
-        candidates.insert(e.id,e.freq);
-        Ok(())
-    })?;
+    let (count,df)=if model.joint {
+        let result=crate::joint::evaluate(db,atoms,expr,model)?;
+        for hit in result.hits { candidates.insert(i64::from(hit.doc)+1,hit.frequencies); }
+        (model.total,result.df.into_iter().map(u64::from).collect())
+    } else {
+        let routes=routing::Routes::new(db,atoms)?;
+        let (count,_,df)=visit_matches(db,atoms,expr,&routes,None,|e| {
+            candidates.insert(e.id,e.freq);
+            Ok(())
+        })?;
+        (count,df)
+    };
     ensure!(count==model.total && df.len()==model.terms.len(),"stale corpus statistics");
     let mut idf=Vec::new();
     for (index,t) in model.terms.iter().enumerate() {

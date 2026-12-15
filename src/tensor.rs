@@ -297,6 +297,8 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
     let mut selected=grouped(&encoded,&identity)?;
     let original=selected.len();
     let mut proposed=None;
+    let mut clustered=None;
+    let mut method="source";
     if steps>0 && n>GROUP {
         let order=geometry::order_for_blocks(&rows,steps,GROUP);
         let mut validate=order.clone();
@@ -304,7 +306,14 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
         ensure!(validate==identity,"invalid geometry permutation");
         let alt=grouped(&encoded,&order)?;
         proposed=Some(alt.len());
-        if alt.len()<selected.len() {selected=alt;}
+        if alt.len()<selected.len() {selected=alt;method="geometry";}
+        let order=geometry::clustered(&rows,GROUP);
+        let mut validate=order.clone();
+        validate.sort_unstable();
+        ensure!(validate==identity,"invalid clustered permutation");
+        let alt=grouped(&encoded,&order)?;
+        clustered=Some(alt.len());
+        if alt.len()<selected.len() {selected=alt;method="clustered";}
     }
     bytes.extend_from_slice(&selected);
     if pair_bytes>0 {
@@ -344,7 +353,8 @@ fn build(dir:&Path, source:&Path,offset:u32,count:u32,bits:u8, keep:usize,budget
     Ok(json!({"snapshot":stats,"bytes":bytes.len(),"bytes_per_document":bytes.len() as f64/n as f64,
            "source_bytes":input.bytes,"lexicon_bytes":lex.len(),"position_codecs":modes,
            "source_order_bytes":original,"proposed_order_bytes":proposed,
-           "geometry_selected":selected.len()<original,"verified_bodies":n}))
+           "clustered_order_bytes":clustered,"layout_method":method,
+           "geometry_selected":method=="geometry","verified_bodies":n}))
 }
 
 struct Page {

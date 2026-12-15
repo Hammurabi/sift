@@ -20,6 +20,18 @@ pub(super) struct Evidence {
     pub(super) spans_cover_query: bool,
     body_digest: String,
     spans: Vec<Span>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    source: Option<&'static str>,
+}
+
+impl Evidence {
+    pub(super) fn rebase(&mut self, offset: usize) {
+        self.source = Some("reference_passage");
+        for span in &mut self.spans {
+            span.start_byte += offset;
+            span.end_byte += offset;
+        }
+    }
 }
 
 // Negatives are enforced against indexed terms by retrieval.
@@ -138,6 +150,7 @@ pub(super) fn inspect(plan: &Plan, main: Range<usize>, title: &str, url: &str,
         else if !retained_body && covered(body) { "summary" }
         else { "unverified" };
     Some(Evidence {
+        source: None,
         match_field,
         excerpt_contains_match: retained_body && covered(primary),
         exact_phrase_verified: spans_cover_query && phrase != 0 && body & phrase == phrase,

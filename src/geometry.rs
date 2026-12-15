@@ -223,6 +223,138 @@ pub(crate) fn order_for_blocks(rows: &[Vec<u32>], steps: usize, width: usize) ->
     propose(rows.len(), steps, width, |d| &rows[d])
 }
 
+// Snapshot-only candidate. A selector is either a token or an ordered token
+// pair. Its cost is weight × occupied blocks. After the first member opens a
+// selector in this block, each further member saves one incidence. Award that
+// gain once per selector, even if several members have already been placed.
+// The sparse projection below approximates this marginal gain on large nets.
+const CLUSTER_ROWS: usize = 4096;
+const SAMPLES: usize = 64;
+const FAN_OUT: usize = 32;
+const STRIPE: usize = 64;
+
+struct Net {
+    first: usize,
+    end: usize,
+    active: usize,
+    reward: u32,
+}
+
+fn nets(rows: &[Vec<u32>]) -> (Vec<Net>, Vec<u16>, Vec<Vec<usize>>) {
+    // At most 524,288 occurrences per window. Exact keys avoid collisions
+    // even for sparse token IDs. Sample the prefix and then the rest evenly.
+    let mut keys = Vec::new();
+    for (d, row) in rows.iter().enumerate() {
+        let prefix = row.len().min(SAMPLES / 2);
+        let stride = (row.len() - prefix).div_ceil(SAMPLES / 2).max(1);
+        for i in (0..prefix).chain((prefix..row.len()).step_by(stride)) {
+            keys.push(((row[i], None), d as u16));
+            if let Some(&next) = row.get(i + 1) {
+                keys.push(((row[i], Some(next)), d as u16));
+            }
+        }
+    }
+    keys.sort_unstable();
+    let mut nets = Vec::new();
+    let mut postings = Vec::new();
+    let mut links = vec![Vec::new(); rows.len()];
+    for key in keys.chunk_by(|a, b| a.0 == b.0) {
+        if key.len() < 2 { continue; }
+        let first = postings.len();
+        let mut dimension = 2;
+        for docs in key.chunk_by(|a, b| a.1 == b.1) {
+            postings.push(docs[0].1);
+            dimension = dimension.max(docs.len() + 1);
+        }
+        let df = postings.len() - first;
+        if df < 2 || df == rows.len() {
+            postings.truncate(first);
+            continue;
+        }
+        // Integer weights keep ordering reproducible. Favor rarer selectors,
+        // larger sampled frequency ranges and literal sequence matches.
+        let scale = if key[0].0.1.is_some() { 3 } else { 1 };
+        let reward = scale * dimension.ilog2() * (1 + (rows.len() / df).ilog2());
+        for &d in &postings[first..] { links[d as usize].push(nets.len()); }
+        nets.push(Net { first, end: postings.len(), active: usize::MAX, reward });
+    }
+    for ids in &mut links {
+        if ids.len() > FAN_OUT {
+            ids.sort_unstable_by_key(|&id| (std::cmp::Reverse(nets[id].reward), id));
+            ids.truncate(FAN_OUT);
+        }
+    }
+    (nets, postings, links)
+}
+
+fn cluster_window(rows: &[Vec<u32>], order: &mut [usize], base: usize, width: usize) {
+    let n = rows.len();
+    let (mut nets, postings, links) = nets(rows);
+    if nets.is_empty() { return; }
+    let mut taken = vec![false; n];
+    let mut seed = 0;
+    // Track a maximum per stripe. Each selection scans at most 64 leaders
+    // and repairs at most one stripe, instead of scanning the entire window.
+    let mut leaders = vec![n; n.div_ceil(STRIPE)];
+    let mut gain = vec![0u32; n + 1]; // n is the zero-gain sentinel
+    for (block, slots) in order.chunks_mut(width).enumerate() {
+        gain.fill(0);
+        leaders.fill(n);
+        let count = slots.len();
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let rank = |d: usize| (gain[d], std::cmp::Reverse(d));
+            let mut d = *leaders.iter().max_by_key(|&&d| rank(d)).unwrap();
+            if gain[d] == 0 {
+                while taken[seed] { seed += 1; }
+                d = seed;
+            } else {
+                gain[d] = 0;
+                let start = d / STRIPE * STRIPE;
+                leaders[d / STRIPE] = (start..n.min(start + STRIPE))
+                    .max_by_key(|&j| (gain[j], std::cmp::Reverse(j))).unwrap();
+            }
+            *slot = base + d;
+            taken[d] = true;
+            if i + 1 == count { break; }
+            // At most 32 × 32 reward updates per document. The monotonically
+            // advancing posting cursors skip each exhausted prefix only once.
+            for &id in &links[d] {
+                let net = &mut nets[id];
+                if net.active == block { continue; }
+                net.active = block;
+                while net.first < net.end && taken[postings[net.first] as usize] {
+                    net.first += 1;
+                }
+                for &doc in &postings[net.first..net.end.min(net.first + FAN_OUT)] {
+                    let j = doc as usize;
+                    if taken[j] { continue; }
+                    gain[j] += net.reward;
+                    let leader = &mut leaders[j / STRIPE];
+                    if gain[j] > gain[*leader] || (gain[j] == gain[*leader] && j < *leader) {
+                        *leader = j;
+                    }
+                }
+            }
+        }
+        // Source order within each block preserves runs and costs no gain.
+        slots.sort_unstable();
+    }
+}
+
+/// Physical slot to original ordinal. Only snapshot builds with a reversible
+/// ordinal map may use this permutation. It does not pin range endpoints.
+pub(crate) fn clustered(rows: &[Vec<u32>], width: usize) -> Vec<usize> {
+    let mut result: Vec<_> = (0..rows.len()).collect();
+    if !(2..=CLUSTER_ROWS).contains(&width) || rows.len() <= width { return result; }
+    let span = CLUSTER_ROWS / width * width;
+    for (i, order) in result.chunks_mut(span).enumerate() {
+        if order.len() <= width { break; }
+        let base = i * span;
+        cluster_window(&rows[base..base + order.len()], order, base, width);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +402,43 @@ mod tests {
         for (slot, &doc) in perm.iter().enumerate() { assert_eq!(slot / 1020, doc / 1020); }
         perm.sort_unstable();
         assert_eq!(perm, ids);
+    }
+
+    #[test]
+    fn clustered_groups_shuffled_templates_and_keeps_source_runs() {
+        let rows: Vec<_> = (0..512u32).map(|d| vec![u32::MAX, d % 32, 5000 + d]).collect();
+        let perm = clustered(&rows, 16);
+        let expected: Vec<_> = (0..32).flat_map(|t| (t..512).step_by(32)).collect();
+        assert_eq!(perm, expected);
+        assert_eq!(perm, clustered(&rows, 16));
+        let grouped: Vec<_> = perm.iter().map(|&d| rows[d].clone()).collect();
+        assert_eq!(clustered(&grouped, 16), (0..512).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn clustered_distinguishes_sequences_with_identical_token_counts() {
+        let rows: Vec<_> = (0..128).map(|i| {
+            if i % 2 == 0 { vec![1, 2, 3] } else { vec![3, 2, 1] }
+        }).collect();
+        let perm = clustered(&rows, 16);
+        for block in perm.chunks(16) {
+            assert!(block.iter().all(|&d| rows[d] == rows[block[0]]));
+        }
+    }
+
+    #[test]
+    fn clustered_bounds_windows_and_handles_skew_and_empty_rows() {
+        let mut rows: Vec<_> = (0..8297u32).map(|d| vec![u32::MAX, d % 5]).collect();
+        rows[0] = vec![u32::MAX; 100_000];
+        rows[1].clear();
+        let ids = (0..rows.len()).collect::<Vec<_>>();
+        for width in [0, 1, CLUSTER_ROWS + 1] {
+            assert_eq!(clustered(&rows, width), ids);
+        }
+        let mut perm = clustered(&rows, 15);
+        for (slot, &doc) in perm.iter().enumerate() { assert_eq!(slot / 4095, doc / 4095); }
+        perm.sort_unstable();
+        assert_eq!(perm, ids);
+        assert_eq!(clustered(&vec![vec![]; 18], 16), (0..18).collect::<Vec<_>>());
     }
 }

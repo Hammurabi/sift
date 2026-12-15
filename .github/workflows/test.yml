@@ -28,6 +28,8 @@ jobs:
         run: cargo test --locked --release --all-targets --no-fail-fast
       - name: Verify reversible tensor snapshots and trained rankers
         run: python -I tests/tensor13.py ${{ matrix.binary }}
+      - name: Verify Boolean ranking and strict reference excerpts
+        run: python -I tests/joint14.py ${{ matrix.binary }}
       - name: Verify confidence fitting
         run: python -I tools/confidence13.py --self-test
       - name: Verify storage allocation

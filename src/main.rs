@@ -90,6 +90,12 @@ enum Action {
         /// Extra compressed membership payload for verifying negative terms.
         #[arg(long,default_value_t=0,requires="reference_scores")]
         membership_bytes: usize,
+        /// Extra bytes for exact Boolean operands, including correction links.
+        #[arg(long,default_value_t=0,requires="reference_scores")]
+        joint_bytes: usize,
+        /// Compressed byte budget for verified body excerpts.
+        #[arg(long,default_value_t=0,requires="reference_scores")]
+        evidence_bytes: usize,
     },
     /// Create a store or set its persistent budget.
     Init {
@@ -381,8 +387,8 @@ fn run() -> Result<Value> {
             store.check()?;
             Ok(json!({"integrity":"ok"}))
         }
-        Action::Champions { source, terms, keep, reference_scores, membership_bytes } =>
-            sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes),
+        Action::Champions { source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes } =>
+            sift::champions::build(&mut store, &source, terms, keep, reference_scores, membership_bytes, joint_bytes, evidence_bytes),
         Action::Pack => store.pack(),
         Action::MapSegments => sift::segments::build(&store.db),
         Action::Maintain => {
