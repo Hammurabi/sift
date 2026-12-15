@@ -157,6 +157,7 @@ def exercise(binary, root):
     damaged = bytearray(intact)
     damaged[len(damaged) // 2] ^= 1
     file.write_bytes(damaged)
+    call("check", fail=True)
     fallback = call("search", "crystal")
     assert fallback.get("engine") != ENGINE and fallback["results"][0]["id"] == before, fallback
     refresh(1, 1)

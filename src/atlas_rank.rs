@@ -196,6 +196,7 @@ impl Segment {
 pub(crate) struct Run {
     directory: Arc<Directory>,
     resident: Option<Arc<Segment>>,
+    score_epoch: Option<i64>,
     ids: Arc<Vec<i64>>,
     base: i64,
     deleted: Vec<u8>,
@@ -230,6 +231,11 @@ fn display(mut d:store::Document, len:u32, seo:f64, pagerank:f64, full:bool) -> 
     }
 }
 
+fn score_epoch(db:&Connection)->Result<i64> {
+    Ok(db.prepare_cached("SELECT score FROM sift_epoch WHERE id=1")?
+        .query_row([],|row|row.get(0))?)
+}
+
 impl Run {
     pub(crate) fn open(path:&Path, mut ids:Vec<i64>, deleted:Vec<u8>, resident:bool,
                        db:&Connection) -> Result<Self> {
@@ -250,6 +256,7 @@ impl Run {
             }
         }
         let mut memory=size_of::<Self>()+directory.memory_bytes()+deleted.capacity()+96;
+        let mut epoch=None;
         let resident=if resident {
             let mut columns=directory.all()?;
             let wanted=ids.iter().enumerate().filter_map(|(i,&id)|
@@ -258,6 +265,7 @@ impl Run {
             let mut hidden=deleted.clone();
             {
                 let _tx=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+                epoch=Some(score_epoch(db)?);
                 let mut ranks=vec![(0.0,0.0);ids.len()];
                 let mut query=db.prepare_cached(
                     "SELECT id,seo,pagerank FROM ranks WHERE id BETWEEN ? AND ? ORDER BY id")?;
@@ -298,7 +306,7 @@ impl Run {
             memory+=ids.capacity()*size_of::<i64>();
             None
         };
-        Ok(Self{directory:Arc::new(directory),resident,ids:Arc::new(ids),base,
+        Ok(Self{directory:Arc::new(directory),resident,score_epoch:epoch,ids:Arc::new(ids),base,
                 deleted,live,tokens,memory})
     }
 
@@ -323,7 +331,7 @@ impl Run {
             }
         }
         let memory=self.memory-self.deleted.capacity()+deleted.capacity();
-        Ok(Self{directory:self.directory.clone(),resident:self.resident.clone(),
+        Ok(Self{directory:self.directory.clone(),resident:self.resident.clone(),score_epoch:self.score_epoch,
             ids:self.ids.clone(),base:self.base,deleted,live,tokens,memory})
     }
 
@@ -345,7 +353,8 @@ impl Run {
 // blocks. Ordinals in different files may interleave after a metadata edit.
 #[derive(Clone, Copy)]
 enum Slice<'a> {
-    Hot(&'a Segment,&'a [u8]),
+    // Whether the preview and its ranking signals match the current score epoch.
+    Hot(&'a Segment,&'a [u8],bool),
     Cold(&'a Run),
 }
 
@@ -353,7 +362,7 @@ impl<'a> Slice<'a> {
     #[inline]
     fn lens(self)->&'a [u32] {
         match self {
-            Self::Hot(s,_)=>&s.index.lens,
+            Self::Hot(s,_,_)=>&s.index.lens,
             Self::Cold(r)=>r.directory.lens(),
         }
     }
@@ -361,7 +370,7 @@ impl<'a> Slice<'a> {
     #[inline]
     fn id(self,doc:u32)->i64 {
         match self {
-            Self::Hot(s,_)=>s.ids[doc as usize],
+            Self::Hot(s,_,_)=>s.ids[doc as usize],
             Self::Cold(r) if r.ids.is_empty()=>r.base+i64::from(doc),
             Self::Cold(r)=>r.ids[doc as usize],
         }
@@ -370,12 +379,12 @@ impl<'a> Slice<'a> {
     #[inline]
     fn hidden(self,doc:u32)->bool {
         // Cold runs are filtered when their selected columns are decoded.
-        matches!(self,Self::Hot(_,mask) if dead(mask,doc as usize))
+        matches!(self,Self::Hot(_,mask,_) if dead(mask,doc as usize))
     }
 
     #[inline]
     fn count(self,rows:&[(u32,u32)])->usize {
-        if let Self::Hot(_,mask)=self {
+        if let Self::Hot(_,mask,_)=self {
             if !mask.is_empty() {
                 return rows.iter().filter(|&&(d,_)|!dead(mask,d as usize)).count();
             }
@@ -385,7 +394,7 @@ impl<'a> Slice<'a> {
 
     fn list<'b>(self,disk:Option<&'b Columns>,key:&str)->Option<&'b [(u32,u32)]> where 'a:'b {
         match self {
-            Self::Hot(s,_)=>s.index.columns.get(key),
+            Self::Hot(s,_,_)=>s.index.columns.get(key),
             Self::Cold(_)=>disk?.get(key).map(|v|v.as_slice()),
         }
     }
@@ -456,12 +465,12 @@ impl Window {
         // On disk even a very broad query needs at most WINDOW rank rows.
         for p in &mut self.points {
             let c=match segments[p.segment as usize] {
-                Slice::Hot(seg,_)=>{
+                Slice::Hot(seg,_,true)=>{
                     let d=&seg.index.docs[p.doc as usize];
                     Candidate { timestamp:d.timestamp,quality:d.quality,seo:d.seo,
                                 pagerank:d.pagerank,..Candidate::default() }
                 }
-                Slice::Cold(_)=>{
+                Slice::Hot(_,_,false) | Slice::Cold(_)=>{
                     if signals.is_none() {
                         signals=Some(db.context("missing live index")?.prepare_cached(
                             "SELECT d.quality,d.timestamp,coalesce(r.seo,0.0),coalesce(r.pagerank,0.0)
@@ -492,7 +501,7 @@ fn single(out:&mut Window, s:u32, segment:Slice<'_>, key:&str, list:&[(u32,u32)]
     let lens=segment.lens();
     out.count += segment.count(list);
     let value = |d:u32,w:u32| idf * packed::saturation(w,norm(lens[d as usize],avg));
-    if let Slice::Hot(hot,_)=segment {
+    if let Slice::Hot(hot,_,_)=segment {
         if let Some(p) = hot.projected.get(key).filter(|_|out.wanted>0) {
             for (b, indices) in p.order.chunks(BLOCK).enumerate() {
                 out.certify();
@@ -553,6 +562,43 @@ fn two(out:&mut Window, s:u32, segment:Slice<'_>, mode:Pair, lists:&[&[(u32,u32)
     }
 }
 
+// Short phrases have a finite dictionary budget. A missing phrase can
+// only occur where all its unigrams meet. Verify just those documents,
+// preserving overlapping matches and the compiler's field boundaries.
+fn recover_phrase(db:&Connection,seg:Slice<'_>,terms:&[String],budget:&mut usize)
+    ->Result<(Rows,bool)> {
+    let mut rows=Vec::new();
+    let disk=match seg {
+        Slice::Hot(_,_,_)=>None,
+        Slice::Cold(run)=>{
+            if terms.iter().any(|word|!run.may_contain(word)) {return Ok((rows,false));}
+            Some(run.selected(terms)?)
+        }
+    };
+    let mut lists:[&[(u32,u32)];3]=[&[];3];
+    let axes=&mut lists[..terms.len()];
+    for (axis,term) in axes.iter_mut().zip(terms) {
+        let Some(list)=seg.list(disk.as_ref(),term) else {return Ok((rows,false));};
+        if list.is_empty() {return Ok((rows,false));}
+        *axis=list;
+    }
+    axes.sort_unstable_by_key(|list|list.len());
+    for &(doc,_) in axes[0] {
+        if seg.hidden(doc) || axes[1..].iter().any(|list|
+            list.binary_search_by_key(&doc,|p|p.0).is_err()) {continue;}
+        if *budget==0 {return Ok((rows,true));}
+        *budget-=1;
+        let d=crate::atlas_source::load(db,seg.id(doc))?;
+        let mut frequency=0;
+        for (field,weight) in [(&d.text,5u32),(&d.title,25),(&d.url,2)] {
+            let words=crate::tokenize::stream_words(field)?;
+            frequency+=weight*words.windows(terms.len()).filter(|w|*w==terms).count() as u32;
+        }
+        if frequency>0 {rows.push((doc,frequency));}
+    }
+    Ok((rows,false))
+}
+
 // Document frequency must include all live postings across immutable runs,
 // including negative branches. Keep a bounded cache of selected columns.
 // Wider queries make a second pass over only their matching disk blocks.
@@ -565,20 +611,28 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     let mut df=vec![0u64;keys.len()];
     let mut partial=false;
     let mut cache=BTreeMap::<usize,Columns>::new();
+    // Independent of the disk-block cache so eviction never loses a
+    // verified column or charges the same read again in the scoring pass.
+    let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
+    let mut checks=48usize;
     let mut remaining=4usize<<20;
     for (i,&seg) in segments.iter().enumerate() {
         let selected=match seg {
-            Slice::Hot(_,_)=>None,
+            Slice::Hot(_,_,_)=>None,
             Slice::Cold(run)=>Some(run.selected(keys)?),
         };
         for (j,key) in keys.iter().enumerate() {
             if let Some(rows)=seg.list(selected.as_ref(),key) {
                 df[j]+=seg.count(rows) as u64;
-            } else if db.is_some() {
-                // Both the title/URL fields and every single word are exact.
-                // Multi-word adjacency has an independent selection budget.
-                partial|=key.starts_with('^');
-            } else if let Slice::Hot(s,_)=seg {
+            } else if let Some(db)=db {
+                if key.starts_with('^') {
+                    if checks==0 && partial {continue;}
+                    let (rows,incomplete)=recover_phrase(db,seg,&atoms[j].terms,&mut checks)?;
+                    partial|=incomplete;
+                    df[j]+=rows.len() as u64;
+                    if !rows.is_empty() {recovered.insert((i,j),rows);}
+                }
+            } else if let Slice::Hot(s,_,_)=seg {
                 partial|=!s.certifies_absent(key);
             }
         }
@@ -600,14 +654,15 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     for (i,&seg) in segments.iter().enumerate() {
         let s=i as u32;
         let selected=match seg {
-            Slice::Hot(_,_)=>None,
+            Slice::Hot(_,_,_)=>None,
             Slice::Cold(run)=>Some(match cache.remove(&i) {
                 Some(columns)=>columns,
                 None=>run.selected(keys)?,
             }),
         };
-        let lists=keys.iter().map(|k|seg.list(selected.as_ref(),k).unwrap_or_default())
-                      .collect::<Vec<_>>();
+        let lists=keys.iter().enumerate().map(|(j,k)|seg.list(selected.as_ref(),k)
+            .or_else(||recovered.get(&(i,j)).map(Vec::as_slice)).unwrap_or_default())
+            .collect::<Vec<_>>();
         if matches!(expr,Expr::Atom(0)) && keys.len()==1 {
             single(&mut out,s,seg,&keys[0],lists[0],avg,idf[0]);
         } else if let Some(mode)=pair(expr).filter(|_|keys.len()==2) {
@@ -642,7 +697,7 @@ fn legacy(segments:&[Arc<Segment>])->Result<(Vec<Slice<'_>>,u64,u64)> {
         previous=*seg.ids.last().unwrap();
         docs+=seg.len() as u64;
         tokens+=seg.tokens;
-        slices.push(Slice::Hot(seg,&[]));
+        slices.push(Slice::Hot(seg,&[],true));
     }
     Ok((slices,docs,tokens))
 }
@@ -674,12 +729,14 @@ pub(crate) fn routing_keys(q:&Search)->Result<Option<Vec<String>>> {
 
 pub(crate) fn search_runs(db:&Connection,runs:&[Arc<Run>],docs:u64,tokens:u64,q:&Search)
     ->Result<Option<Value>> {
+    // Rank maintenance can change scores without publishing new postings.
+    // Pin one read snapshot for the epoch, finalist boosts and result metadata.
+    let _tx=if db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
+    let epoch=if runs.iter().any(|r|!r.is_disk()) {Some(score_epoch(db)?)} else {None};
     let segments=runs.iter().map(|r|match &r.resident {
-        Some(s)=>Slice::Hot(s,&r.deleted),
+        Some(s)=>Slice::Hot(s,&r.deleted,r.score_epoch==epoch),
         None=>Slice::Cold(r),
     }).collect::<Vec<_>>();
-    let need_sql=q.evidence || q.evidence_only || runs.iter().any(|r|r.is_disk());
-    let _tx=if need_sql && db.is_autocommit() {Some(db.unchecked_transaction()?)} else {None};
     search_views(Some(db),&segments,docs,tokens,q)
 }
 
@@ -727,7 +784,7 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
         let hydrated;
         let inspect=q.evidence || q.evidence_only;
         let d=match segments[p.segment as usize] {
-            Slice::Hot(seg,_) if !inspect || db.is_none()=>&seg.index.docs[p.doc as usize],
+            Slice::Hot(seg,_,true) if !inspect || db.is_none()=>&seg.index.docs[p.doc as usize],
             _=>{
                 let Some(row)=load_document(db.context("missing shared source")?,p.id,inspect)?
                     else {return Ok(None);};
@@ -810,6 +867,7 @@ mod tests {
             let mut columns=Columns::new();
             let rows=vec![(0,5),(1,5),(2,5)];
             columns.insert("stellar".into(),rows.clone());
+            columns.insert("field".into(),rows.clone());
             if first==2 {columns.insert("red".into(),rows);}
             crate::atlas_file::write(&path,&[10,100,10],&columns)?;
             assert!(Run::open(&path,ids.clone(),vec![1,0],false,&store.db).is_err());
@@ -829,7 +887,9 @@ mod tests {
                 runs.push(Arc::new(run));
             }
             for (query,expected) in [("stellar",vec![1,2,5,6]),("stellar -red",vec![1,5]),
-                                     ("stellar red",vec![2,6])] {
+                                     ("stellar red",vec![2,6]),
+                                     (r#""stellar field""#,vec![1,2,5,6]),
+                                     (r#""stellar field" -red"#,vec![1,5])] {
                 let q=Search{q:query.into(),lexical:true,..Search::default()};
                 let page=search_runs(&store.db,&runs,4,40,&q)?.unwrap();
                 assert_eq!(page["partial"],false);
@@ -837,7 +897,50 @@ mod tests {
                     .map(|hit|hit["id"].as_i64().unwrap()).collect::<Vec<_>>();
                 assert_eq!(ids,expected);
             }
+            // No new run is published during PageRank maintenance. Honor
+            // the caller's transaction and restore cached scores on rollback.
+            let q=Search{q:"stellar".into(),lexical:true,..Search::default()};
+            let tx=store.db.unchecked_transaction()?;
+            tx.execute("UPDATE ranks SET pagerank=1 WHERE id=6",[])?;
+            let changed=search_runs(&tx,&runs,4,40,&q)?.unwrap();
+            assert_eq!(changed["results"][0]["id"],6);
+            assert_eq!(changed["results"][0]["pagerank"],1.0);
+            tx.rollback()?;
+            let restored=search_runs(&store.db,&runs,4,40,&q)?.unwrap();
+            assert_eq!(restored["results"][0]["id"],1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn phrase_verification_budget_spans_runs_and_protects_exclusions() -> Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let mut store=store::Store::open(tmp.path(),None)?;
+        crate::atlas_feed::init(&store.db,true)?;
+        let mut runs=Vec::new();
+        for first in [1i64,26] {
+            let ids=(first..first+25).collect::<Vec<_>>();
+            for id in &ids {
+                store.put(store::Document {
+                    url:format!("https://example.test/items/{id}"),
+                    title:"Test record".into(), lang:"en".into(), timestamp:123,
+                    text:format!("stellar field item{id}"), ..store::Document::default()
+                })?;
+            }
+            let path=tmp.path().join(format!("part-{first}"));
+            let mut columns=Columns::new();
+            for key in ["stellar","field"] {
+                columns.insert(key.into(),(0..25).map(|d|(d,5)).collect());
+            }
+            crate::atlas_file::write(&path,&[10;25],&columns)?;
+            runs.push(Arc::new(Run::open(&path,ids,vec![],first==1,&store.db)?));
+        }
+        let mut q=Search{q:r#""stellar field""#.into(),lexical:true,..Search::default()};
+        let result=search_runs(&store.db,&runs,50,500,&q)?.unwrap();
+        assert_eq!(result["partial"],true);
+        assert_eq!(result["candidates"],48);
+        q.q=r#"stellar -"stellar field""#.into();
+        assert!(search_runs(&store.db,&runs,50,500,&q)?.is_none());
         Ok(())
     }
 

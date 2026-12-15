@@ -739,6 +739,7 @@ impl Store {
         let tx=self.db.unchecked_transaction()?;
         urls::check(&tx)?;
         crate::atlas_feed::check(&tx)?;
+        crate::live::check(&tx,&self.dir)?;
         density::check(&tx)?;
         crate::vector::check(&tx)?;
         crate::ranking::check(&tx)?;

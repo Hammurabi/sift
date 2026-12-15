@@ -121,6 +121,27 @@ def exercise(binary, root):
     remaining.unlink()
     refresh(count, count)
     assert rankings() == saved and not call("search", "sample3")["results"]
+
+    # Keep one range dirty on every pass. There is no idle refresh and no
+    # --compact-atlas here. Distinct existing URLs leave all prior deltas
+    # live, so pruning empty runs alone cannot satisfy the layer bound.
+    merges = []
+    for step in range(1, 13):
+        number = 10 + step
+        term = f"garnet{step}"
+        put([row(number, term, STAMP + step)], updated=1)
+        report = refresh(count)
+        assert report["rebuilt_buckets"] == 1 and report["files"] <= 10, report
+        if report["compacted_buckets"]:
+            assert report["compiled_documents"] == count and report["files"] == 1, report
+            merges.append(step)
+        else:
+            assert report["compiled_documents"] == 1, report
+        assert names(term) == {ORIGIN + str(number)}
+    assert merges == [10], merges
+    assert names("garnet1") == {ORIGIN + "11"}
+    assert names("garnet10") == {ORIGIN + "20"}
+    assert rankings() == saved and not call("search", "sample3")["results"]
     assert call("check")["integrity"] == "ok"
 
 

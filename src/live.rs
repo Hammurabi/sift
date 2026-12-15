@@ -168,13 +168,46 @@ fn remove_stage(root:&Path,name:&str) ->Result<()> {
     Ok(())
 }
 
-fn clean(root:&Path,db:&Connection)->Result<()> {
-    let keep=db.prepare("SELECT DISTINCT substr(j.value,1,36) FROM atlas_publications p,
-        json_each(p.manifest,'$.parts') a, json_each(a.value) j WHERE j.key='file'")?
-        .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+// The manual integrity check verifies data blocks, including damage that
+// preserves file size and timestamp. Normal refresh audits just metadata.
+pub(crate) fn check(db:&Connection,dir:&Path)->Result<()> {
+    if !atlas_feed::enabled(db)? {return Ok(());}
+    let root=dir.join(ROOT);
+    let mut statement=db.prepare("SELECT bucket,manifest FROM atlas_publications")?;
+    let mut rows=statement.query([])?;
+    let (mut docs,mut tokens,mut files)=(0u64,0u64,0usize);
+    while let Some(row)=rows.next()? {
+        let m:Manifest=serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        m.validate(row.get(0)?)?;
+        m.measure(&root)?;
+        docs+=m.docs;
+        tokens+=m.tokens;
+        files+=m.parts.len();
+        for p in m.parts {
+            let d=atlas_file::Directory::open(&root.join(&p.file))?;
+            d.verify()?;
+            ensure!(d.lens().len()==p.ids.len() &&
+                d.lens().iter().enumerate().filter(|(i,_)|!p.dead(*i))
+                    .map(|(_,n)|u64::from(*n)).sum::<u64>()==p.tokens,"invalid live document lengths");
+        }
+    }
+    let totals:(i64,i64,i64)=db.query_row("SELECT documents,tokens,files FROM atlas_totals WHERE id=1",
+        [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    ensure!((docs,tokens,files)==(u64::try_from(totals.0)?,u64::try_from(totals.1)?,usize::try_from(totals.2)?),
+        "invalid Atlas corpus counters");
+    Ok(())
+}
+
+fn clean(root:&Path,keep:&HashSet<String>)->Result<()> {
     for entry in fs::read_dir(root)? {
         let name=entry?.file_name().to_string_lossy().to_string();
-        if !keep.contains(&name) { remove_stage(root,&name)?; }
+        if !keep.contains(&name) && generation(&name) {
+            remove_stage(root,&name)?;
+            // A surviving compiler still owns this stage. Its space cannot
+            // safely be granted a second time until the next audit.
+            ensure!(!root.join(&name).join(".sift-stage").try_exists()?,
+                "waiting for a previous Atlas worker to stop");
+        }
     }
     Ok(())
 }
@@ -288,19 +321,25 @@ pub fn refresh(dir:&Path,timeout:u64,stop:&AtomicBool)->Result<Value> {
 
 fn plan(db:&Connection,root:&Path,audit:bool,maintenance:bool)->Result<Vec<(i64,bool)>> {
     if !audit {
-        // Prefer visible changes over optional merges. Bound idle compaction
-        // so new appends never queue behind an entire collection's rewrites.
-        let mut jobs=db.prepare("SELECT bucket FROM atlas_pending ORDER BY bucket")?
-            .query_map([],|r|Ok((r.get::<_,i64>(0)?,false)))?
+        // Piggyback a merge on the next change to a fragmented range.
+        // Also let old, quiet ranges make progress under continuous writes.
+        let mut jobs=db.prepare("SELECT p.bucket,coalesce(e.deferred,0)
+            FROM atlas_pending p LEFT JOIN atlas_editions e USING(bucket) ORDER BY p.bucket")?
+            .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if maintenance && jobs.is_empty() {
-            jobs=db.prepare("SELECT bucket FROM atlas_editions WHERE deferred=1 ORDER BY bucket LIMIT ?")?
-                .query_map([workers() as i64],|r|Ok((r.get::<_,i64>(0)?,true)))?
-                .collect::<rusqlite::Result<_>>()?;
+        if maintenance {
+            let quota=if jobs.is_empty() {workers()} else {1};
+            let mut statement=db.prepare("SELECT e.bucket FROM atlas_editions e WHERE deferred=1
+                AND NOT EXISTS(SELECT 1 FROM atlas_pending p WHERE p.bucket=e.bucket)
+                ORDER BY e.edition LIMIT ?")?;
+            for row in statement.query_map([quota as i64],|r|r.get::<_,i64>(0))? {
+                let b=row?;
+                if !jobs.iter().any(|&(k,_)|k==b) {jobs.push((b,true));}
+            }
         }
         return Ok(jobs);
     }
-    clean(root,db)?;
+    let mut keep=HashSet::new();
     let mut jobs=Vec::new();
     let mut q=db.prepare("SELECT v.bucket,p.manifest,v.token IS p.token
         FROM atlas_versions v LEFT JOIN atlas_publications p USING(bucket) ORDER BY v.bucket")?;
@@ -311,12 +350,15 @@ fn plan(db:&Connection,root:&Path,audit:bool,maintenance:bool)->Result<Vec<(i64,
         if let Some(raw)=row.get::<_,Option<String>>(1)? {
             let m:Manifest=serde_json::from_str(&raw)?;
             m.validate(bucket)?;
-            full=m.measure(root).is_err() ||
+            for p in &m.parts {keep.insert(p.generation().to_owned());}
+            let current=row.get::<_,bool>(2)?;
+            full=m.measure(root).is_err() || (!current && m.defer()) ||
                 (COMPACT.load(Relaxed) && (m.layers>1 || m.dead()>0));
-            if row.get::<_,bool>(2)? && !full {continue;}
+            if current && !full {continue;}
         }
         jobs.push((bucket,full));
     }
+    clean(root,&keep)?;
     Ok(jobs)
 }
 
@@ -399,7 +441,7 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
     let mut failed=false;
     while !stop.load(Relaxed) {
         let start=Instant::now();
-        if start>=next || audit {
+        if start>=next {
             match pass(dir,timeout,&stop,audit,true) {
                 Ok(report)=>{
                     let done=report["rebuilt_buckets"].as_u64().unwrap_or(0);
@@ -414,7 +456,7 @@ pub(crate) fn schedule(dir:&Path,interval:u64,timeout:u64,stop:Arc<AtomicBool>) 
                 Err(e)=>{
                     if !stop.load(Relaxed) {eprintln!("Atlas refresh deferred: {e:#}");}
                     failed=true;
-                    audit=false;
+                    audit=true;
                 }
             }
             next=start+Duration::from_secs(interval);
@@ -539,18 +581,19 @@ impl Reader {
                 groups:if reuse {old.groups.clone()} else {BTreeMap::new()},memory:0};
             // Indexed last-change sequence. A loader that missed twenty
             // publications of a range opens just the newest one.
-            let rows=tx.prepare(
+            // Stream manifests from a consistent generation. In particular
+            // do not retain all JSON ID arrays at cold start on disk.
+            let mut statement=tx.prepare(
                 "SELECT e.bucket,p.manifest FROM atlas_editions e INDEXED BY atlas_by_edition
-                 JOIN atlas_publications p USING(bucket) WHERE e.edition>?")?
-                .query_map([since],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            tx.commit()?;
+                 JOIN atlas_publications p USING(bucket) WHERE e.edition>?")?;
+            let mut rows=statement.query([since])?;
             let root=s.dir.join(ROOT);
             let mut changed=BTreeSet::new();
             let mut projected=if reuse {old.memory} else {0};
             let mut overflow=false;
-            'load: for (bucket,body) in rows {
-                let m:Manifest=serde_json::from_str(&body)?;
+            'load: while let Some(row)=rows.next()? {
+                let bucket=row.get::<_,i64>(0)?;
+                let m:Manifest=serde_json::from_str(row.get_ref(1)?.as_str()?)?;
                 m.validate(bucket)?;
                 m.measure(&root)?;
                 let k=bucket/GROUP;
@@ -571,6 +614,9 @@ impl Reader {
                 }
                 if !entries.is_empty() {group.ranges.insert(bucket,Arc::new(entries));}
             }
+            drop(rows);
+            drop(statement);
+            tx.commit()?;
             if overflow {force_disk=true;continue;}
             for k in changed {
                 let g=Arc::make_mut(next.groups.get_mut(&k).unwrap());
@@ -611,7 +657,7 @@ impl Reader {
             while let Some(view)=weak.upgrade() {
                 let reader=Self{view};
                 let delay=match reader.reload(&db) {
-                    Ok(())=>{last_error=None;250}
+                    Ok(())=>{last_error=None;40}
                     Err(e)=>{
                         let msg=format!("{e:#}");
                         if last_error.as_ref()!=Some(&msg) {eprintln!("Atlas reader deferred: {msg}");}
@@ -634,12 +680,10 @@ impl Reader {
         let selected=current.routes(q)?;
         let result=match atlas16::search_runs(db,&selected,current.docs,current.tokens,q) {
             Ok(page)=>page,
-            Err(e) if e.downcast_ref::<std::io::Error>().is_some()=>{
-                // An in-flight query can hold an older view during file
-                // retirement. Retry once on the current mutable index.
-                return Ok(None);
-            }
-            Err(e)=>return Err(e)
+            // A retired file, failed checksum or missing shared record
+            // must not take down search. The ordinary reader handles
+            // request validation again as well as its own storage errors.
+            Err(_)=>return Ok(None),
         };
         if let Some(page)=&result {
             let changed:i64=db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?

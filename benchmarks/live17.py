@@ -86,6 +86,10 @@ def refresh(binary, store, label):
     elapsed = time.perf_counter() - start
     emit("REFRESH17", dict(phase=label, seconds=elapsed,
                            **{k: v for k, v in report.items() if isinstance(v, (int, float))}))
+    if label == "one-edit":
+        require(report["compiled_documents"] == 1, "an edit recompiled unrelated documents")
+    if label == "unchanged":
+        require(report["compiled_documents"] == 0, "an idle refresh recompiled documents")
     return elapsed
 
 
@@ -106,10 +110,12 @@ def delta(binary, store):
     edit = refresh(binary, store, "one-edit")
     new = atlas_files(store)
     unchanged = sum(v == new.get(k) for k, v in original.items())
-    require(0 < unchanged < len(original), "edit should replace only affected files")
+    require(unchanged == len(original) and len(new) == unchanged + 1,
+            "single edit should preserve the existing runs and add one delta")
     result = call(binary, store, "search", "--lexical", "zircolumina")
     require([hit["url"] for hit in result["results"]] == [url], "updated content missing")
-    return dict(noop_s=idle, edit_s=edit, reused_files=unchanged, prior_files=len(original))
+    return dict(noop_s=idle, edit_s=edit, reused_files=unchanged, prior_files=len(original),
+                new_files=len(new)-unchanged, compiled_documents=1)
 
 
 def measure(root, pairs, questions, repeats, lists, samples):
