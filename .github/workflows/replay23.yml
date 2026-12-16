@@ -116,6 +116,7 @@ jobs:
           python3 -I benchmarks/test_unseen20.py
           python3 -I benchmarks/test_global21.py
   compare:
+    if: "!contains(github.event.head_commit.message, '[ram-only]')"
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -180,6 +181,7 @@ jobs:
           if-no-files-found: warn
 
   volatile:
+    if: "!contains(github.event.head_commit.message, '[disk-only]')"
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -195,12 +197,17 @@ jobs:
         with:
           name: exact23-control
           path: positional
+      - uses: actions/download-artifact@v5
+        with:
+          name: exact23-prior
+          path: prior
       - name: Verify the original 20955 pages with source delivery and live updates
         run: |
           chmod +x candidate/sift positional/sift
+          chmod +x prior/sift
           free -m
           swapon --show
-          python3 -I benchmarks/ram23.py candidate/sift positional/sift --suite frozen --workspace "$RUNNER_TEMP/ram-original" --output "$RUNNER_TEMP/frozen23ram.json"
+          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite frozen --workspace "$RUNNER_TEMP/ram-original" --output "$RUNNER_TEMP/frozen23ram.json"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -210,7 +217,7 @@ jobs:
       - name: Stream 50 verified windows into one live RAM reader
         if: success() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         run: |
-          python3 -I benchmarks/ram23.py candidate/sift positional/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json"
+          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json"
       - uses: actions/upload-artifact@v5
         if: always() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         with:

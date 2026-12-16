@@ -345,7 +345,14 @@ pub(super) fn pack(
         encode_weights(&stream,&mut data);
         blob(&mut raw,&data);
     }
-    let bytes=frame(&raw,level.min(8))?;
+    // Preserve the 0.21a stream as an upper bound. Large postings have
+    // long-distance structure that a deeper search can sometimes recover.
+    // The winning frame retains the exact same decoded payload.
+    let mut bytes=frame(&raw,level.min(8))?;
+    if level>8 && raw.len()>=65536 {
+        let alternative=frame(&raw,level.min(15))?;
+        if alternative.len()<bytes.len() {bytes=alternative;}
+    }
     Ok((bytes,json!({"codec":"residual20","modes":modes,"postings":total,"pair_refs":references,
         "id_bytes":id_bytes,"weight_bytes":raw.len()-at,"raw_bytes":raw.len()})))
 }

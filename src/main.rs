@@ -469,7 +469,7 @@ fn run() -> Result<Value> {
     );
     let mut store = if matches!(&action, Action::Init {compact_urls:true}) {
         Store::open_compact(&dir, args.budget_bytes)?
-    } else if read && args.budget_bytes.is_none() {
+    } else if (read || args.ram_positions_mib.is_some()) && args.budget_bytes.is_none() {
         Store::reader(&dir).context("open a SIFT store created with init or import")?
     } else {
         Store::open(&dir, args.budget_bytes)?

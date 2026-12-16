@@ -7,7 +7,7 @@ use crate::{draft19, draft_words, live, query::Search, store::{self, Document, S
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json,Value};
-use std::collections::{BTreeSet,HashMap,HashSet};
+use std::collections::{BTreeMap,BTreeSet,HashSet};
 use std::path::{Path,PathBuf};
 use std::sync::{Arc,Mutex,OnceLock,RwLock};
 
@@ -22,6 +22,7 @@ struct Shard {
     display:Vec<Box<[u8]>>,
     index:volatile::Index,
     bytes:usize,
+    _grant:crate::volume::Grant,
 }
 
 impl Shard {
@@ -41,15 +42,21 @@ struct Frame {
     documents:u64,
     tokens:u64,
     missing:usize,
+    pending_bytes:usize,
     bytes:usize,
     loaded:bool,
+    settling: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
 struct Book {
     frame:Arc<Frame>,
     files:HashSet<String>,
-    pending:HashMap<i64, Doc>,
+    pending:BTreeMap<i64, Doc>,
+}
+
+fn charge(doc:&Doc)->usize {
+    std::mem::size_of::<Doc>()+128+doc.url.capacity()+doc.title.capacity()+doc.lang.capacity()+doc.tier.capacity()
 }
 
 struct Live {
@@ -76,12 +83,13 @@ pub(crate) fn deliver(dir:&Path,ids:&[i64],docs:&[Document]) {
 
 pub fn start(dir:&Path,mib:u64)->Result<()> {
     let source=Store::reader(dir)?;
-    ensure!(draft19::enabled(&source.db)? && draft19::dynamic(&source.db)?,
+    ensure!(draft19::enabled(&source.db)? && draft19::dynamic(&source.db)?
+            && source.db.prepare("SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=4")?.exists([])?,
         "--ram-positions-mib needs an existing shared-budget v4 snapshot store");
     let limit=usize::try_from(mib)?.checked_mul(1<<20).context("invalid RAM allowance")?;
-    ensure!(limit>=16<<20,"reserve at least 16 MiB for RAM positions");
     let cap=crate::volume::reader_limit();
     let limit=if cap==0 {limit} else {limit.min(cap as usize)};
+    ensure!(limit>=16<<20,"reserve at least 16 MiB for RAM positions");
     let base=dir.canonicalize()?;
     ensure!(LIVE.set(Live{dir:base.clone(),limit,updates:Mutex::default(),visible:RwLock::default()}).is_ok(),
             "another positional reader is active");
@@ -100,8 +108,8 @@ fn metadata(db:&Connection,dir:&Path,name:&str,count:usize)->Result<Vec<Doc>> {
     ensure!(Path::new(name).components().all(|c|matches!(c,std::path::Component::Normal(_))),
         "invalid draft path");
     let path=dir.join(live::ROOT).join(name);
-    ensure!(path.symlink_metadata()?.is_file(),"invalid published file");
-    let tag:String=db.query_row("SELECT tag FROM draft_files WHERE file=?",[name],|r|r.get(0))?;
+    let (size,tag)=draft19::metadata(db,name)?;
+    draft19::validate_file(&dir.join(live::ROOT),name,size,None)?;
     let data=read_file(&path,MAX_FILE)?;
     ensure!(data.starts_with(MAGIC) && blake3::hash(&data).to_hex().as_str()==tag,
             "RAM reader refused modified snapshot");
@@ -130,15 +138,23 @@ impl Live {
             .collect::<rusqlite::Result<BTreeSet<_>>>()?;
         let mut required=vec![true;ids.len()];
         for &id in &dead {
-            if let Ok(i)=ids.binary_search(&id) {required[i]=false;}
+            let i=ids.binary_search(&id).map_err(|_|anyhow::anyhow!("unknown withdrawal"))?;
+            required[i]=false;
         }
+        ensure!(crate::draft_keys::count(db)? == (ids.len()-dead.len()) as u64,
+                "published population differs from the ledger");
         let mut next=Frame{epoch:version,loaded:true,..Frame::default()};
+        let mut cursor=0;
+        let mut previous=0;
         for shard in &book.frame.ranges {
             let mut mask=Vec::new();
             let mut present=0;
             for (i,&id) in shard.ids.iter().enumerate() {
-                if let Some(at)=ids.binary_search(&id).ok().filter(|&j|required[j]) {
-                    required[at]=false;
+                if id<previous {cursor=ids.partition_point(|&v|v<id);}
+                previous=id;
+                while cursor<ids.len() && ids[cursor]<id {cursor+=1;}
+                if ids.get(cursor)==Some(&id) && required[cursor] {
+                    required[cursor]=false;
                     present+=1;
                     next.tokens+=u64::from(shard.lens[i]);
                 } else {
@@ -154,14 +170,24 @@ impl Live {
             }
         }
         let wanted=|id:i64| ids.binary_search(&id).is_ok_and(|j|required[j]);
+        next.pending_bytes=book.pending.iter().filter(|(id,_)|wanted(**id)).map(|(_,d)|charge(d)).sum();
         let mut additions=Vec::new();
         for (name,map) in &files {
-            if !book.files.contains(name) && map.iter().any(|id|wanted(*id)) {
+            if !book.files.contains(name) {
+                if !map.iter().any(|id|wanted(*id)) {
+                    let (size,tag)=draft19::metadata(db,name)?;
+                    draft19::validate_file(&self.dir.join(live::ROOT),name,size,Some(&tag))?;
+                    continue;
+                }
                 let docs=metadata(db,&self.dir,name,map.len())?;
                 for (&id,mut d) in map.iter().zip(docs) {
                     if wanted(id) {
                         d.display=String::new();
                         d.quotes=Vec::new();
+                        if let Some(old)=book.pending.get(&id) {next.pending_bytes-=charge(old);}
+                        next.pending_bytes+=charge(&d);
+                        ensure!(next.bytes.saturating_add(next.pending_bytes)<=self.limit,
+                            "RAM limit too small for the pending metadata");
                         additions.push((id,d));
                     }
                 }
@@ -172,6 +198,12 @@ impl Live {
         book.pending.extend(additions);
         next.missing=required.iter().filter(|&&b|b).count();
         ensure!(next.missing==book.pending.len(),"unresolved snapshot identity");
+        // The WAL commit precedes local delivery. Briefly allow the last
+        // small batch to arrive before reporting an incomplete generation.
+        // Cold readers, failures and large imports remain explicitly partial.
+        if book.frame.loaded && book.frame.missing==0 && (1..=128).contains(&next.missing) {
+            next.settling=Some(std::time::Instant::now());
+        }
         book.frame=Arc::new(next);
         book.files=names;
         self.publish(book);
@@ -181,6 +213,7 @@ impl Live {
 
 pub(crate) fn reload(s:&Store)->Result<()> {
     let live=LIVE.get().context("missing RAM state")?;
+    ensure!(s.dir==live.dir,"wrong store for positional reload");
     let old=live.current();
     if old.loaded && epoch(&s.db)?==old.epoch {return Ok(());}
     let mut book=live.updates.lock().unwrap();
@@ -222,18 +255,22 @@ fn receive(dir:&Path,batch:Vec<(i64,Document)>)->Result<()> {
     drop(source);
     ensure!(docs.iter().zip(&lens).all(|(d,n)|d.len==*n),"replayed token count differs from published page");
     bytes+=index.bytes()+256;
-    ensure!(book.frame.bytes.saturating_add(bytes)<=live.limit,
+    let remaining=book.frame.pending_bytes-ids.iter().map(|id|charge(&book.pending[id])).sum::<usize>();
+    ensure!(book.frame.bytes.saturating_add(bytes).saturating_add(remaining)<=live.limit,
             "RAM posting budget reached, restart with more RAM and replay");
     ids.shrink_to_fit();
     docs.shrink_to_fit();
     display.shrink_to_fit();
-    let shard=Arc::new(Shard{ids,docs,lens,index,display,bytes});
+    let mut grant=crate::volume::Grant::default();
+    grant.resize(bytes as u64)?;
+    let shard=Arc::new(Shard{ids,docs,lens,index,display,bytes,_grant:grant});
     for id in &shard.ids {book.pending.remove(id);}
     let snapshot=Arc::make_mut(&mut book.frame);
     snapshot.documents+=shard.ids.len() as u64;
     snapshot.missing-=shard.ids.len();
     snapshot.tokens+=shard.lens.iter().map(|&v|u64::from(v)).sum::<u64>();
     snapshot.bytes+=bytes;
+    snapshot.pending_bytes=remaining;
     snapshot.ranges.push(shard);
     snapshot.masks.push(Vec::new());
     live.publish(&book);
@@ -242,8 +279,13 @@ fn receive(dir:&Path,batch:Vec<(i64,Document)>)->Result<()> {
 
 pub(crate) fn search(db:&Connection,q:&Search)->Result<Value> {
     let live=LIVE.get().context("missing positional reader")?;
+    ensure!(db.path().is_some_and(|p| Path::new(p)==live.dir.join(store::DB)), "wrong store for positional search");
     for _ in 0..3 {
-        let snap=live.current();
+        let mut snap=live.current();
+        while snap.missing!=0 && snap.settling.is_some_and(|t|t.elapsed().as_millis()<100) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            snap=live.current();
+        }
         let mut page=score::search(&snap.ranges,&snap.masks,snap.documents,snap.tokens,q)?;
         if epoch(db)?==snap.epoch {
             if snap.missing!=0 || !snap.loaded {
@@ -266,5 +308,5 @@ pub(crate) fn status()->Value {
     json!({"publication":frame.epoch.0,"documents":frame.documents,"tokens":frame.tokens,
            "segments":frame.ranges.len(),"ram_positions":true,"disk":false,
            "unverified_pages":frame.missing,"exact_phrases":frame.missing==0 && frame.loaded,
-           "resident_bytes_estimate":frame.bytes,"limit_bytes":live.limit,"over_limit":frame.bytes>live.limit})
+           "resident_bytes_estimate":frame.bytes+frame.pending_bytes,"pending_bytes":frame.pending_bytes,"limit_bytes":live.limit,"over_limit":frame.bytes>live.limit})
 }

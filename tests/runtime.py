@@ -48,12 +48,15 @@ def server(base, *options, clean_stop=False):
     command = [*base, *options, "--bind", f"{HOST}:{port}"]
     proc = subprocess.Popen(command, env=ENV)
 
-    def get(path="/api/stats"):
+    def get(path="/api/stats", *, post=None):
         if proc.poll() is not None:
             raise AssertionError(f"service exited early ({proc.returncode})")
         conn = http.client.HTTPConnection(HOST, port, timeout=5)
         try:
-            conn.request("GET", path)
+            if post is None:
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path, json.dumps(post), {"Content-Type": "application/json"})
             response = conn.getresponse()
             raw = response.read()
             assert response.status == 200, (path, response.status, raw[:400])

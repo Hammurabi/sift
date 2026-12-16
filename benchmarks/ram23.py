@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -143,6 +144,7 @@ def audit(root, engines, get, process, data, old, probes, save):
         current["peak_with_long_kib"] = current["reader_peak_kib"]
         current["reader_after"] = exact(get,n)
     save()
+    return samples,reference
 
 
 def append_all(root, engines, get, process, data, old, save, checkpoint, cohort):
@@ -322,6 +324,7 @@ def summarize(data,old):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate",type=Path)
+    parser.add_argument("--baseline",type=Path)
     parser.add_argument("previous",type=Path)
     parser.add_argument("--suite",required=True,choices=["frozen","global-million"])
     parser.add_argument("--workspace",type=Path,required=True)
@@ -379,7 +382,19 @@ def main():
                 probes = b.live17.PROBES
             release()
             save()
-            audit(root,engines,get,process,data,old,probes,save)
+            samples,reference = audit(root,engines,get,process,data,old,probes,save)
+            if args.baseline:
+                # The benchmark needs a private control for the unedited
+                # population after the candidate exits. Only the baseline
+                # binary can see this copy. No concurrent benchmark readers.
+                prior = root/"prior"
+                shutil.copytree(store, prior, ignore=shutil.ignore_patterns("sift.sqlite3*"))
+                with database(store) as src:
+                    dst = sqlite3.connect(prior/"sift.sqlite3")
+                    try:
+                        src.backup(dst)
+                    finally:
+                        dst.close()
             data["audit_complete"] = True
             data["idle_before_edit"] = store_size(store)
             save()
@@ -392,6 +407,22 @@ def main():
         data["closed_after_updates"] = store_size(store)
         data["identity_after_updates"] = checked["draft_identity"]
     data["lifetime"] = lifetime
+    save()
+    if args.baseline:
+        binary = args.baseline.resolve(strict=True)
+        data["versions"]["prior"] = sha256(binary.read_bytes()).hexdigest()
+        prior_stats = data["sizes"]["prior"] = g.directory(prior)
+        require(g.call(binary,prior,"check")["draft_identity"]==data["expanded_sha256"],
+                "different legacy timing population")
+        with database(root/"full") as db, g.serve(binary,prior,True) as (get,process):
+            prior_stats["reader"] = b.ready(get,n)
+            prior_stats["serving"] = store_size(prior)
+            observed = b.probe(get,n,"prior",g.Lookup(db),samples,reference,data,old,save)
+            prior_stats["loopback_http"] = g.http_timing(get,probes,True)
+            prior_stats["timing"] = b.measure(get,samples,True,observed)
+            prior_stats["reader_peak_kib"] = b.resident(process.pid)
+        shutil.rmtree(prior)
+        save()
     summarize(data,old)
     data["complete"] = True
     save()

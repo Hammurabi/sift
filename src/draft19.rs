@@ -249,11 +249,11 @@ fn withdrawn(db:&Connection)->Result<BTreeSet<i64>> {
     let ids=stmt.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(ids)
 }
-fn metadata(db:&Connection,path:&str)->Result<(u64,String)> {
+pub(crate) fn metadata(db:&Connection,path:&str)->Result<(u64,String)> {
     let (bytes,tag)=db.query_row("SELECT bytes,tag FROM draft_files WHERE file=?",[path],|r|Ok((r.get::<_,i64>(0)?,r.get(1)?)))?;
     Ok((bytes.try_into()?,tag))
 }
-fn validate_file(root:&Path,path:&str,bytes:u64,tag:Option<&str>)->Result<()> {
+pub(crate) fn validate_file(root:&Path,path:&str,bytes:u64,tag:Option<&str>)->Result<()> {
     let file=root.join(path);
     let parent=file.parent().context("missing snapshot directory")?;
     ensure!(root.symlink_metadata()?.is_dir() && parent.parent().unwrap().symlink_metadata()?.is_dir()

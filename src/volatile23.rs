@@ -135,7 +135,7 @@ impl Index {
 
     #[inline]
     fn bucket(key: u64, count: usize) -> usize {
-        ((key >> 32) as usize) & (count - 1)
+        ((key as u128 * count as u128) >> 64) as usize
     }
 
     #[inline]

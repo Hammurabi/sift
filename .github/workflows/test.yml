@@ -51,6 +51,7 @@ jobs:
       - name: Exercise interrupted allocation, WAL pressure and isolated readers
         if: runner.os == 'Linux'
         run: |
+          python3 -I tests/positions23.py ${{ matrix.binary }}
           python3 -I tests/fault21.py ${{ matrix.binary }}
           python3 -I tests/allocation21.py ${{ matrix.binary }}
           python3 -I tests/volume21.py ${{ matrix.binary }}

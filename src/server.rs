@@ -96,7 +96,10 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
         "/api/stats" => {
             let mut stats = store.stats()?;
             stats["query_cache"] = cache.stats();
-            if let Some(reader)=&cache.atlas { stats["atlas_reader"]=reader.status(); }
+            if let Some(reader)=&cache.atlas {
+                if crate::atlas16::exact::enabled() {crate::atlas16::exact::reload(store)?;}
+                stats["atlas_reader"]=reader.status();
+            }
             stats["site_seeds"] = crate::seeds::stats(&store.db)?;
             stats
         }
