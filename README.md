@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.21a-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.25a"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.25a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -22,6 +22,16 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+## 0.25a compressed exact search
+
+**All 224 ranked lists matched 0.22a Exact and 0.23a RAM on the same million pages.** A fresh process returned the same lists with zero partial answers and zero replayed source bytes. Published storage fell **42.1%** from 3,391.55 to **1,963.06 B/page**. The store exceeds the 1,000 B/page ceiling and the earlier 0.21a budget. This branch is experimental.
+
+![Disk use and ordered list agreement on the same million pages](docs/snapshot25.svg)
+
+Use `--balanced --snapshot-swap --exact-phrases` on a **fresh directory** to create a v6 store. Startup rebuilds full positional postings in RAM. At one million pages, the reader reached **5.05 GiB** peak RSS and took **130.4 s** to reopen. The ordinary two-pass HTTP test measured 1,974 requests/s versus 126 for 0.22a on the same runner. Caching of ranked responses was disabled.
+
+[Results, commands and limitations](docs/snapshot25.md) · [Full benchmark](docs/million25.json) · [Independent checks](docs/checks25.json) · [Recovery trials](docs/recovery25.json)
 
 ## 0.21a reliability and scale experiment
 
@@ -178,6 +188,7 @@ The remaining examples assume `sift` is on your `PATH`.
 | Smaller display records | `--token-compression` | Same words and positions. The writer tries a lossless title and excerpt codec. |
 | Full lexical search with shorter excerpts | `--impact` with `SIFT_IMPACT_POSTINGS_BYTES=0` | All indexed positions. Some matching words can fall outside the saved quote. |
 | Select terms by estimated ranking value | `--impact` | A phrase window plus selected occurrences. Some words and phrases may disappear. |
+| Compressed exact snapshots | `--balanced --snapshot-swap --exact-phrases` | Every accepted lexical position. Restart builds the resident search index from the snapshot. [Measured costs](docs/snapshot25.md). |
 | Experimental rolling snapshots | `--balanced --snapshot-swap` | Fresh 0.20a stores share space dynamically. Only selected evidence survives. [Back up before upgrading](docs/snapshot20.md#storage-policy-and-compatibility). |
 | Continuous Atlas search | `--balanced` | The compressed source contains all accepted text and positions. Incremental snapshots accelerate ranked search. |
 | Broad URL discovery | `--discovery` | Full titles, hosts and selected terms. Some pages keep complete postings. |

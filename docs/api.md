@@ -1,5 +1,13 @@
 # Search API
 
+## 0.25a compressed exact snapshots
+
+A new store created with `--balanced --snapshot-swap --exact-phrases` uses format 6. In `GET /api/stats` inspect `atlas_reader.snapshot_version`, `atlas_reader.compressed_positions` and `atlas_reader.resident_positions`. A v6 reader opens from compressed disk data and reconstructs the positional search index in memory. The pinned data estimate and the managed target appear under `resident_bytes_estimate` and `limit_bytes`. The `over_limit` flag compares those two numbers.
+
+For a supported `lexical=true` query, check `engine=atlas-balanced`, `phrase_exact=true` and `partial=false`. Unsupported query shapes can return a warning with `partial=true`. An empty partial response cannot establish absence. `evidence_only=true` requires visible body evidence, so a phrase beyond the excerpt can match ordinary search and fail strict evidence search. See [the exact snapshot contract](snapshot25.md#how-exact-compression-works).
+
+## Service endpoints
+
 The built-in HTTP server binds to loopback by default. The default origin is `http://127.0.0.1:8787`. Run `sift --dir ./sift-data serve` for search alone, or `sift --dir ./sift-data` for search with automatic seeding, live crawling and periodic maintenance. The browser UI uses the same API as an application client. An empty store has no results until documents arrive.
 
 | Request | Result |

@@ -1,0 +1,36 @@
+{
+  "binaries": {
+    "prior": "f2793af5f861b00c98d11ff2999f0288b33ce8a7102b1b57fc43e9ced272853b",
+    "current": "e51d33e499dce78b0baea8f893b68663fa60e32483aedb04202aac67eb7647fe"
+  },
+  "queries_per_mode": 142,
+  "compared": [
+    "v5",
+    "v6",
+    "v6_restarted"
+  ],
+  "full_result_objects": true,
+  "old_rejects_v6": true,
+  "compact_rejects_exact": true,
+  "rounds": {
+    "initial": {
+      "queries": 284,
+      "hits": 837,
+      "nonempty": 145,
+      "results_sha256": "0fcacb61b3b098c300fd7b5923c7f7e2b3a54db663110ed945878773d4bcc71f"
+    },
+    "compacted": {
+      "queries": 284,
+      "hits": 836,
+      "nonempty": 146,
+      "results_sha256": "db4facfeeb56869e1a307891a7bc529d4993481d1a56799fa44e2770c051df61"
+    }
+  },
+  "admission": {
+    "frame_bytes": 815,
+    "tokens": 96048,
+    "resident": 2574,
+    "denied_1mib": true,
+    "opened_32mib": true
+  }
+}
