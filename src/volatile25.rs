@@ -96,11 +96,32 @@ fn visit(raw: &[u8], mut accept: impl FnMut(u32)) {
     }
 }
 
+// A bijection on the first two bytes for any fixed suffix. A one-byte
+// spelling uses a zero second byte. Tokens containing NUL are forbidden.
+// With equal suffixes, the high 16 bits uniquely identify that prefix:
+// multiplication by an odd number modulo 65536 and XOR are reversible.
+// Carry those bits in the bucket number and high slot bits, so a hit
+// only needs to store and compare the remaining bytes. This is exact
+// even for full 64-bit hash collisions between different suffixes.
+#[inline]
+fn quotient(key:&RandomState, word:&[u8]) -> u64 {
+    let prefix=u16::from_be_bytes([word[0],word.get(1).copied().unwrap_or(0)]);
+    let mix=prefix.wrapping_mul(0x9e37);
+    key.hash_one(&word[word.len().min(2)..]) ^ ((mix as u64)<<48)
+}
+
+#[inline]
+fn tag(hash:u64, bits:u32) -> u32 {
+    ((hash<<bits)>>32) as u32
+}
+
 pub(super) struct Index {
     hash: RandomState,
     buckets: Box<[u32]>,
     slots: Box<[u32]>,
     address: u32,
+    bucket_bits: u32,
+    quotient: bool,
     data: Box<[u8]>,
     starts: Box<[[u32;3]]>,
     hints: Box<[u16]>,
@@ -175,11 +196,22 @@ impl Index {
         }
         starts.push([links.len() as u32;3]);
         // Count into hash buckets, then permute directly in linear time.
-        // The full spelling comparison is mandatory even for singleton hits.
-        let Lexicon {hash,arena,table}=chains;
+        // The spelling check includes both the prefix and literal suffix.
+        let Lexicon {hash,arena,mut table}=chains;
         let count=table.len().div_ceil(GROUP).next_power_of_two();
+        let bucket_bits=count.ilog2();
+        // At most 49 bits per gap, plus a header and a word separator.
+        // Decide before writing. The final address mask can only use
+        // fewer bits. Small dictionaries can keep the whole spelling.
+        let bound=arena.len()+7*links.len()+2*table.len();
+        let compact=count>=256 && bucket_bits+u32::try_from(bound)?.leading_zeros()>=16;
         let mut buckets=vec![0u32;count+1];
-        for row in &table {buckets[Self::bucket(row.hash,count)+1]+=1;}
+        // This is the final pass before consuming the hash table. No
+        // probes or resizes of the construction dictionary follow it.
+        for row in table.iter_mut() {
+            if compact {row.hash=quotient(&hash,row.spelling(&arena));}
+            buckets[Self::bucket(row.hash,count)+1]+=1;
+        }
         for i in 1..=count {let prev=buckets[i-1];buckets[i]+=prev;}
         let mut names=vec![Word::<Chain>::default();table.len()];
         for row in table {
@@ -193,17 +225,20 @@ impl Index {
         let mut data=Vec::with_capacity(arena.len()+links.len()*2+names.len()*2);
         for row in &names {
             slots.push(data.len() as u32);
-            data.extend_from_slice(row.spelling(&arena));
+            let name=row.spelling(&arena);
+            data.extend_from_slice(if compact {&name[name.len().min(2)..]} else {name});
             data.push(0);
             emit(row.value,&links,&mut data);
         }
         ensure!(data.len()<u32::MAX as usize,"oversized positional payload");
         slots.push(data.len() as u32);
         let address=u32::MAX>>(data.len() as u32).leading_zeros();
+        ensure!(!compact || bucket_bits+address.leading_zeros()>=16,"short prefix tag");
         for (slot,row) in slots.iter_mut().zip(names) {
-            *slot|=row.hash as u32 & !address;
+            *slot|=tag(row.hash,bucket_bits) & !address;
         }
         Ok((Self{hash,buckets:buckets.into_boxed_slice(),slots:slots.into_boxed_slice(),address,
+            bucket_bits,quotient:compact,
             data:data.into_boxed_slice(),starts:starts.into_boxed_slice(),hints:hints.into_boxed_slice()},lens))
     }
 
@@ -216,11 +251,14 @@ impl Index {
     fn get(&self, term:&str) -> Option<&[u8]> {
         let spelling=term.as_bytes();
         if spelling.is_empty() || spelling.contains(&0) { return None; }
-        let hash=self.hash.hash_one(spelling);
+        let (hash,spelling)=if self.quotient {
+            (quotient(&self.hash,spelling), &spelling[spelling.len().min(2)..])
+        } else {(self.hash.hash_one(spelling),spelling)};
+        let proof=tag(hash,self.bucket_bits);
         let b=Self::bucket(hash,self.buckets.len()-1);
         for i in self.buckets[b] as usize..self.buckets[b+1] as usize {
             let slot=self.slots[i];
-            if (slot^hash as u32) & !self.address != 0 { continue; }
+            if (slot^proof) & !self.address != 0 { continue; }
             let lo=(slot&self.address) as usize;
             let hi=(self.slots[i+1]&self.address) as usize;
             let row=&self.data[lo..hi];
@@ -394,6 +432,37 @@ mod tests {
         assert_eq!(index.lookup("cafes", &lens)?, [(0,vec![1])]);
         assert_eq!(index.lookup("ca", &lens)?, [(0,vec![4])]);
         assert_eq!(index.lookup("catfish", &lens)?, [(0,vec![5])]);
+        Ok(())
+    }
+
+    #[test]
+    fn reversible_prefix_in_bucket_and_slot() -> Result<()> {
+        let hash=RandomState::default();
+        let mut seen=vec![false;1<<16];
+        // Test the threshold exactly. Eight bits in each of the bucket and tag.
+        for a in 1..=255u8 {
+            for b in 0..=255u8 {
+                let word=[a,b];
+                let h=quotient(&hash,if b==0 {&word[..1]} else {&word});
+                let id=(Index::bucket(h,256)<<8) | (tag(h,8)>>24) as usize;
+                assert!(!std::mem::replace(&mut seen[id],true));
+            }
+        }
+        let mut text=(0..4096).map(|i|format!("ab{i}")).collect::<Vec<_>>();
+        text.extend(["b","aa","áé","東京","بغداد"].map(String::from));
+        let src=[Document {text:text.join(" "),..Document::default()}];
+        let (index,lens)=Index::build(&src)?;
+        assert!(index.quotient);
+        for i in 0..4096u32 {
+            assert_eq!(index.lookup(&format!("ab{i}"),&lens)?,[(0,vec![i])]);
+            assert!(index.lookup(&format!("cd{i}"),&lens)?.is_empty());
+        }
+        for word in ["b","aa","ae","東京","بغداد"] {
+            assert_eq!(index.lookup(word,&lens)?.len(),1);
+        }
+        for word in ["a","bb","ba","東","東京語","تغداد","a\0"] {
+            assert!(index.lookup(word,&lens)?.is_empty());
+        }
         Ok(())
     }
 

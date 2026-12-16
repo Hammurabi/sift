@@ -195,6 +195,14 @@ impl View {
         }
         let visible=Visibility::read(db,&next.segments,invalidated,generation)?;
         next.visible=Arc::new(RwLock::new(Arc::new(visible)));
+        // Cold construction has finished. Return free heap pages left by
+        // the large temporary decoding arenas before serving queries.
+        // Keep this process-wide operation off the live refresh path.
+        #[cfg(all(target_os="linux",target_env="gnu"))]
+        if format==Format::Compressed && previous.segments.is_empty() && !next.segments.is_empty() {
+            // SAFETY: glibc accepts zero pad and takes its own arena locks.
+            unsafe { libc::malloc_trim(0); }
+        }
         Ok(next)
     }
 
