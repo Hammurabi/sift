@@ -24,6 +24,8 @@ pub(crate) use rank::{draft_identity,search_draft};
 mod links;
 #[path = "order24.rs"]
 mod order24;
+#[path = "gaps24.rs"]
+mod gaps24;
 
 #[path = "doc20.rs"]
 mod doc20;
@@ -791,7 +793,7 @@ impl Atlas {
         let mut columns=unpack_columns(&input.frame()?,&docs)?;
         let edges=if input.0.len()>32 {
             ensure!(profile==Profile::Balanced,"invalid order plane profile");
-            order24::read(&mut input,n,&mut columns)?
+            order24::read(&mut input,&docs,&mut columns)?
         } else {order24::Order::default()};
         ensure!(input.take(32)?==fingerprint(&columns).as_bytes(),
                 "reconstructed postings differ from writer");

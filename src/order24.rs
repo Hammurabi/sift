@@ -10,6 +10,8 @@ type Plane=Vec<Vec<Edge>>;
 #[derive(Default)]
 pub(super) struct Order {
     pub rows:Plane,
+    pub gaps:gaps24::Gaps,
+    pub gap_bytes:usize,
     pub total_bytes:usize,
     pub moved:usize,
     pub extra_bytes:usize,
@@ -30,13 +32,18 @@ fn alphabet(n:usize, columns:&Columns)->(Vec<&str>,Vec<Vec<u32>>,Vec<usize>) {
     (keys,ids,widths)
 }
 
-pub(super) fn read(input:&mut Input<'_>,n:usize,columns:&mut Columns)->Result<Order> {
+pub(super) fn read(input:&mut Input<'_>,docs:&[Doc],columns:&mut Columns)->Result<Order> {
     let size=input.0.len();
-    ensure!(input.take(4)?==MAGIC24,"unknown adjacency version");
+    let n=docs.len();
+    let tag=input.take(4)?;
+    ensure!(tag==MAGIC24 || tag==b"AG24","unknown adjacency version");
     let (keys,ids,widths)=alphabet(n,columns);
     let measured=links::unpack(input.blob(MAX_RAW)?,&widths)?;
     let extra=input.blob(MAX_RAW)?;
     let rows=links::unpack(extra,&widths)?;
+    let left=input.0.len();
+    let gaps=if tag==b"AG24" {gaps24::read(input,docs)?} else {Vec::new()};
+    let gap_bytes=left-input.0.len();
     let mut total=columns.values().map(Vec::len).sum::<usize>();
     let original=total;
     let mut recovered=Columns::new();
@@ -61,7 +68,7 @@ pub(super) fn read(input:&mut Input<'_>,n:usize,columns:&mut Columns)->Result<Or
         ensure!(columns.insert(key,list).is_none(),"repeated pair column");
     }
     ensure!(rows.iter().flatten().all(|e|e.2<=25*(4<<20)),"invalid adjacency frequency");
-    Ok(Order{rows,total_bytes:size-input.0.len(),moved:total-original,extra_bytes:extra.len()})
+    Ok(Order{rows,gaps,gap_bytes,total_bytes:size-input.0.len(),moved:total-original,extra_bytes:extra.len()})
 }
 
 // Re-encode sparse pair columns as local positions. Preserve every row
@@ -102,17 +109,19 @@ fn relocate(docs:&[Doc],columns:&Columns,keys:&[&str],ids:&[Vec<u32>],widths:&[u
     Ok(packed)
 }
 
-fn extension(moved:&[u8],extra:&[u8])->Vec<u8>{
-    let mut buf=MAGIC24.to_vec();
+fn extension(moved:&[u8],extra:&[u8],wire:&[u8])->Vec<u8>{
+    let mut buf=if wire.is_empty() {MAGIC24} else {b"AG24"}.to_vec();
     blob(&mut buf,moved);
     blob(&mut buf,extra);
+    buf.extend_from_slice(wire);
     buf
 }
 
 // The budget is the actual old file on the same input. Reserve some of
 // the savings for SQLite side files. No prediction can overrule final size.
 pub(super) fn encode(docs:&[Doc],columns:&Columns,score:&mut Vec<u8>,savings:usize,
-                     proposed:&[Vec<Edge>],merge:bool)->Result<(Vec<u8>,Plane)> {
+                     proposed:&[Vec<Edge>],bridges:&[Vec<u8>],merge:bool)
+                     ->Result<(Vec<u8>,Plane,gaps24::Gaps)> {
     if proposed.is_empty() {return Ok(Default::default());}
     let n=docs.len();
     ensure!(proposed.len()==n,"adjacency count mismatch");
@@ -122,15 +131,21 @@ pub(super) fn encode(docs:&[Doc],columns:&Columns,score:&mut Vec<u8>,savings:usi
     // Existing facts follow their stable ID through compaction. No
     // dependence on the original source or inference from a co-occurrence.
     if merge {
-        if moved==[0] && proposed.iter().all(Vec::is_empty) {return Ok(Default::default());}
+        let (wire,selected)=gaps24::best(docs,bridges,usize::MAX)?;
+        if moved==[0] && proposed.iter().all(Vec::is_empty) && wire.is_empty() {
+            return Ok(Default::default());
+        }
         let encoded=links::pack(proposed,&widths)?;
-        return Ok((extension(&moved,&encoded),proposed.to_vec()));
+        return Ok((extension(&moved,&encoded,&wire),proposed.to_vec(),selected));
     }
     let room=before+savings-score.len();
-    let budget=room.saturating_sub((room/10).max(n.div_ceil(4)));
-    let mut best=if moved==[0] {Vec::new()} else {extension(&moved,&[0])};
+    let base=extension(&moved,&[0],&[]);
+    let available=room.saturating_sub(base.len());
+    let budget=room.saturating_sub((available/16).max(n.div_ceil(2)));
+    let (wire,selected)=gaps24::best(docs,bridges,budget.saturating_sub(base.len())*2/5)?;
+    let mut best=if moved==[0] && wire.is_empty() {Vec::new()} else {extension(&moved,&[0],&wire)};
     let mut accepted=if best.is_empty() {Vec::new()} else {vec![vec![];n]};
-    if budget<=best.len()+32 {return Ok((best,accepted));}
+    if budget<=best.len()+32 {return Ok((best,accepted,selected));}
 
     // Favor repeated, top-ranking and independently supported word pairs.
     // The local DF product improves coverage of reusable terms. The two
@@ -145,6 +160,7 @@ pub(super) fn encode(docs:&[Doc],columns:&Columns,score:&mut Vec<u8>,savings:usi
         }
     }
     let mut choices=Vec::new();
+    let keep=(budget*2).clamp(65536,1_000_000);
     let avg=docs.iter().map(|d|d.len as u64).sum::<u64>()/n as u64;
     for (i,events) in proposed.iter().enumerate() {
         for &(a,b,w) in events {
@@ -156,21 +172,25 @@ pub(super) fn encode(docs:&[Doc],columns:&Columns,score:&mut Vec<u8>,savings:usi
             let gain=(u64::from(w)*65536)/(avg+3*u64::from(docs[i].len));
             let score=(1+support as u64)*(1+gain).isqrt();
             choices.push((std::cmp::Reverse(score),i as u32,(a,b,w)));
+            if choices.len()==2*keep {
+                choices.select_nth_unstable(keep);
+                choices.truncate(keep);
+            }
         }
     }
     // Price the encoded winner, shrinking the cut on overshoot. The
     // small integer overhead and entropy tables are part of the charge.
     if !choices.is_empty() {
-        let mut cut=((budget-best.len())*2/3).clamp(1,choices.len());
+        let mut cut=((budget-best.len())*4/9).clamp(1,choices.len());
         let mut minimum=0usize;
         let mut maximum=choices.len()+1;
-        for _ in 0..5 {
+        for _ in 0..7 {
             if cut<choices.len() {choices.select_nth_unstable(cut);}
             let mut rows=vec![Vec::new();n];
             for &(_,i,e) in &choices[..cut] {rows[i as usize].push(e);}
             for row in &mut rows {row.sort_unstable();}
             let extra=links::pack(&rows,&widths)?;
-            let trial=extension(&moved,&extra);
+            let trial=extension(&moved,&extra,&wire);
             let len=trial.len();
             if len<=budget {
                 best=trial; accepted=rows; minimum=cut;
@@ -179,9 +199,10 @@ pub(super) fn encode(docs:&[Doc],columns:&Columns,score:&mut Vec<u8>,savings:usi
             if maximum<=minimum+1 {break;}
             let price=extra.len().max(1);
             let ideal=(cut as u64 * budget.saturating_sub(len-price) as u64 /price as u64) as usize;
-            cut=ideal.clamp(minimum+1,maximum-1);
+            let next=if len>budget {ideal*95/100} else {ideal};
+            cut=if next<=minimum || next>=maximum {(minimum+maximum)/2} else {next};
         }
     }
     ensure!(best.len()<=room,"adjacency exceeds original frame");
-    Ok((best,accepted))
+    Ok((best,accepted,selected))
 }

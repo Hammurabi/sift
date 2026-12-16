@@ -342,6 +342,7 @@ impl Segment {
         let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
         ensure!(atlas.docs.len()==ids.len(),"invalid adjacency ID map");
+        super::gaps24::restore(&mut atlas.docs,&order.gaps)?;
         let pairs=adjacent::Pairs::build(&atlas.columns,ids.len(),order)?;
         let mut segment=Self::new(atlas,ids)?;
         segment.memory+=pairs.bytes();

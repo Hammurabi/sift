@@ -146,9 +146,9 @@ use crate::draft_words::{digest, Capture, Edge};
 pub(crate) fn encode_draft(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<Vec<u8>> {
-    let (pages,columns,complete,pairs)=prepare(docs,digests,signals,None)?;
+    let (pages,columns,complete,pairs,bridges)=prepare(docs,digests,signals,None)?;
     let dict=doc20::dictionary(&columns,pages.len());
-    encode_with(pages,columns,complete,&dict,&pairs,false)
+    encode_with(pages,columns,complete,&dict,&pairs,&bridges,None)
 }
 
 // Select terms, count frequencies, and choose phrase evidence ONCE. Local
@@ -158,7 +158,7 @@ pub(crate) fn encode_shards(
     captured: Capture, digests: &[[u8;32]], signals: &[(f64,f64)],
 ) -> Result<Vec<(usize,Vec<u8>)>> {
     let (docs,leads,projection)=captured.finish(digests)?;
-    let (pages,columns,complete,pairs)=prepare(&docs,digests,signals,Some((&leads,projection)))?;
+    let (pages,columns,complete,pairs,bridges)=prepare(&docs,digests,signals,Some((&leads,projection)))?;
     drop((docs,leads));
     let n=pages.len();
     let bounds=doc20::boundaries(&pages,&columns);
@@ -176,7 +176,8 @@ pub(crate) fn encode_shards(
                 slice.insert(key.clone(),rows[a..b].iter().map(|&(i,w)|(i-start as u32,w)).collect());
             }
         }
-        let bytes=encode_with(local,slice,complete,&dict,if pairs.is_empty(){&[]}else{&pairs[start..end]},false)?;
+        let bytes=encode_with(local,slice,complete,&dict,if pairs.is_empty(){&[]}else{&pairs[start..end]},
+            if bridges.is_empty(){&[]}else{&bridges[start..end]},None)?;
         output.push((end-start,bytes));
         start=end;
     }
@@ -301,7 +302,7 @@ fn cut<'a>(text:&'a str,cap:usize,needs:&[&str])->(&'a str,Vec<(usize,String)>) 
 fn prepare(
     docs: &[store::Document], digests: &[[u8;32]], signals: &[(f64,f64)],
     captured: Option<(&[Box<[u8]>],crate::draft_words::Projection)>,
-) -> Result<(Vec<Doc>,Columns,bool,Vec<Vec<Edge>>)> {
+) -> Result<(Vec<Doc>,Columns,bool,Vec<Vec<Edge>>,gaps24::Gaps)> {
     ensure!((1..=LIMIT).contains(&docs.len()) && digests.len()==docs.len()
             && signals.len()==docs.len(), "invalid Atlas draft extent");
     let (leads,(lens,columns,salient,pairs))=match captured {
@@ -317,6 +318,7 @@ fn prepare(
         else {witnesses(&columns,&lens,tokens)};
     let mut terms=Vec::new();
     let mut pages = Vec::with_capacity(docs.len());
+    let mut bridges=Vec::new();
     let mut bytes = 0usize;
     for (i,d) in docs.iter().enumerate() {
         let decoded;
@@ -346,8 +348,9 @@ fn prepare(
             tier:tier.to_owned(), display:text.to_owned(), quotes,
             timestamp:d.timestamp, digest:digests[i], quality:d.quality, seo, pagerank,
         });
+        if !pairs.is_empty() {bridges.push(gaps24::capture(pages.last().unwrap(),lead)?);}
     }
-    Ok((pages,columns,tokens <= 65_535,pairs))
+    Ok((pages,columns,tokens <= 65_535,pairs,bridges))
 }
 
 // Keep the wire format independently readable by Atlas. The row permutation
@@ -356,11 +359,11 @@ fn prepare(
 #[cfg(test)]
 fn encode(docs: Vec<Doc>, columns: Columns, complete: bool) -> Result<Vec<u8>> {
     let dict=doc20::dictionary(&columns,docs.len());
-    encode_with(docs,columns,complete,&dict,&[],false)
+    encode_with(docs,columns,complete,&dict,&[],&[],None)
 }
 
 fn encode_with(docs: Vec<Doc>, mut columns: Columns, complete: bool,dict:&[u8],
-               proposed:&[Vec<Edge>],merge:bool) -> Result<Vec<u8>> {
+               proposed:&[Vec<Edge>],bridges:&[Vec<u8>],merge:Option<usize>) -> Result<Vec<u8>> {
     ensure!((1..=LIMIT).contains(&docs.len()), "invalid Atlas draft size");
     if complete {
         // Reserved field namespace outside the term alphabet. The claim is
@@ -389,11 +392,17 @@ fn encode_with(docs: Vec<Doc>, mut columns: Columns, complete: bool,dict:&[u8],
     } else {(doc_frame_at(&docs,&order,5,false)?,0)};
     let (mut scores,_)=pack_ordered(&docs,&columns,if large {15} else {5},large)?;
     let ceiling=scores.len()+saved;
-    let (plane,chosen)=order24::encode(&docs,&columns,&mut scores,saved,proposed,merge)?;
-    ensure!(merge || scores.len()+plane.len()<=ceiling,"draft frame budget exceeded");
+    let (plane,chosen,filled)=order24::encode(&docs,&columns,&mut scores,saved,proposed,
+        bridges,merge.is_some())?;
     let mut file = MAGIC.to_vec();
     file.push(Profile::Balanced as u8);
     put(&mut file, docs.len());
+    // A compaction may preserve more facts than a fresh projection. Accept
+    // such a merge only when it fits in the source files it replaces.
+    let baseline=file.len()+pages.len()+ceiling+64;
+    let limit=baseline.max(merge.unwrap_or(0));
+    ensure!(file.len()+pages.len()+scores.len()+plane.len()+64<=limit,
+            "draft frame budget exceeded");
     file.extend(pages);
     file.extend(scores);
     file.extend(plane);
@@ -402,7 +411,7 @@ fn encode_with(docs: Vec<Doc>, mut columns: Columns, complete: bool,dict:&[u8],
     file.extend_from_slice(hash.as_bytes());
     ensure!(file.len() <= MAX_FILE, "oversized Atlas draft");
     let (roundtrip,edges) = Atlas::with_order(&file)?;
-    ensure!(edges.rows==chosen,"adjacency round trip mismatch");
+    ensure!(edges.rows==chosen && edges.gaps==filled,"adjacency round trip mismatch");
     ensure!(roundtrip.docs == docs && roundtrip.columns == columns,
             "draft round trip mismatch");
     Ok(file)
@@ -430,12 +439,17 @@ pub(crate) fn merge_drafts(
     let mut docs = (0..ids.len()).map(|_|Doc::default()).collect::<Vec<_>>();
     let mut vocabulary=Incremental::default();
     let mut adjacent=vec![Vec::<Edge>::new();ids.len()];
+    let mut bridges=vec![Vec::<u8>::new();ids.len()];
+    let mut source_bytes=0usize;
     let mut bytes = 0usize;
     let mut postings = 0usize;
     for (path,map) in parts {
         let translate = map.iter().map(|id| ids.binary_search(id).ok()).collect::<Vec<_>>();
         if translate.iter().all(Option::is_none) { continue; }
-        let (input,mut positions) = Atlas::with_order(&read_file(path,MAX_FILE)?)?;
+        let data=read_file(path,MAX_FILE)?;
+        source_bytes=source_bytes.checked_add(data.len()).context("merge source size")?;
+        let (input,mut positions) = Atlas::with_order(&data)?;
+        drop(data);
         ensure!(input.profile==Profile::Balanced && input.docs.len()==map.len(),
                 "unexpected draft merge source");
         for (i,d) in input.docs.into_iter().enumerate() {
@@ -444,6 +458,7 @@ pub(crate) fn merge_drafts(
                     + d.quotes.iter().map(|(_,q)| q.len()+12).sum::<usize>();
                 ensure!(bytes<=MAX_RAW, "split large draft merge");
                 docs[dst] = d;
+                if !positions.gaps.is_empty() {bridges[dst]=std::mem::take(&mut positions.gaps[i]);}
                 if !positions.rows.is_empty() {adjacent[dst]=std::mem::take(&mut positions.rows[i]);}
             }
         }
@@ -451,7 +466,7 @@ pub(crate) fn merge_drafts(
     }
     let (columns,complete)=vocabulary.finish();
     let dict=doc20::dictionary(&columns,docs.len());
-    Ok((ids,encode_with(docs,columns,complete,&dict,&adjacent,true)?))
+    Ok((ids,encode_with(docs,columns,complete,&dict,&adjacent,&bridges,Some(source_bytes))?))
 }
 
 #[cfg(test)]

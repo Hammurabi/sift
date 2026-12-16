@@ -6,6 +6,9 @@ use super::*;
 const TEXT: usize = 2 << 20;
 const QUOTE: usize = 16_384;
 const WORDS: usize = 1024;
+// Tier 2 remains the legacy full document followed by an explicit digest.
+// Tier 3 commits to the complete body in the display slot instead.
+const VERIFIED_FULL: u8 = 3;
 
 fn host(url: &str) -> &str {
     url.split('/').nth(2).unwrap_or_default()
@@ -74,7 +77,8 @@ fn plane(d: &Doc, field: usize) -> u64 {
     }
 }
 
-fn template_plane(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
+fn template_plane(docs: &[Doc], order: &[usize], seed: &[u8],
+                  mut tiers: Option<&mut [usize]>) -> Result<Vec<u8>> {
     let n = docs.len();
     let mut raw = Vec::new();
     put(&mut raw,n+2);
@@ -91,6 +95,7 @@ fn template_plane(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>>
     for &i in order {
         let d = &docs[i];
         blob(&mut raw,d.lang.as_bytes());
+        if let Some(slots) = tiers.as_deref_mut() { slots[i] = raw.len(); }
         raw.push(match d.tier.as_str() {
             "compact" => 0, "passage" => 1, "full" => 2, _ => bail!("invalid tier"),
         });
@@ -152,7 +157,7 @@ fn template_plane(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>>
 }
 
 fn encode(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
-    frame(&template_plane(docs,order,seed)?,16)
+    frame(&template_plane(docs,order,seed,None)?,16)
 }
 
 // Compete on complete frame lengths including the dictionary. One-row
@@ -163,15 +168,25 @@ pub(super) fn best(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>
     Ok(if predicted.len() < baseline.len() {predicted} else {baseline})
 }
 
-// Price the complete old frame on the exact same rows. The second pass
-// searches for shorter matches in the already built template plane.
-// Both streams decode with the original reader. Only positive savings
-// can fund an extension, since a higher level can produce a larger frame.
+// Price the complete old frame before touching either the tier codes
+// or the digest tail. The template is in compression order but digests
+// always follow original document order. Refuse to infer identity from
+// a retained excerpt, even when it happens to hash to the right value.
 pub(super) fn both(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<(Vec<u8>,Vec<u8>)> {
     let baseline = doc_frame_at(docs,order,18,true)?;
-    let raw = template_plane(docs,order,seed)?;
+    let mut tiers = vec![0;docs.len()];
+    let mut raw = template_plane(docs,order,seed,Some(&mut tiers))?;
     let predicted = frame(&raw,16)?;
     let original = if predicted.len() < baseline.len() {predicted} else {baseline};
+    let mut full = docs.iter().filter(|d|d.tier=="full").peekable();
+    if full.peek().is_some() && full.all(|d| !d.display.is_empty() && d.quotes.is_empty()
+            && crate::draft_words::digest(&d.display)==d.digest) {
+        raw.truncate(raw.len()-32*docs.len());
+        for (i,d) in docs.iter().enumerate() {
+            if d.tier=="full" { raw[tiers[i]]=VERIFIED_FULL; }
+            else { raw.extend(d.digest); }
+        }
+    }
     let alternative = frame(&raw,18)?;
     Ok((original,alternative))
 }
@@ -205,11 +220,15 @@ pub(super) fn decode(mut r: Input<'_>, n: usize) -> Result<Vec<Doc>> {
         }
     }
     let mut left = MAX_RAW;
+    // Ordinals have been validated. Reuse that allocation for digest tags.
+    let mut derive_digest = seen;
     for (j,&i) in order.iter().enumerate() {
         docs[i].lang = r.string(4096)?;
         charge(&mut left,docs[i].lang.len())?;
-        docs[i].tier = match r.byte()? {
-            0 => "compact", 1 => "passage", 2 => "full", _ => bail!("invalid tier"),
+        let tier = r.byte()?;
+        derive_digest[i] = tier==VERIFIED_FULL;
+        docs[i].tier = match tier {
+            0 => "compact", 1 => "passage", 2 | VERIFIED_FULL => "full", _ => bail!("invalid tier"),
         }.to_owned();
         let last = if j == 0 {""} else {docs[order[j-1]].url.as_str()};
         let url = expand(&mut r,last,65536,&mut left)?;
@@ -242,6 +261,8 @@ pub(super) fn decode(mut r: Input<'_>, n: usize) -> Result<Vec<Doc>> {
         d.display = display;
         d.title = title;
         let number = layout.num(1024)?;
+        ensure!(!derive_digest[i] || (number==0 && !d.display.is_empty()),
+                "incomplete display for derived digest");
         charge(&mut left,12*number)?;
         d.quotes.reserve_exact(number);
         let mut end = 0;
@@ -268,7 +289,10 @@ pub(super) fn decode(mut r: Input<'_>, n: usize) -> Result<Vec<Doc>> {
     }
     layout.done()?;
     literals.done()?;
-    for doc in &mut docs { doc.digest = r.take(32)?.try_into()?; }
+    for (doc,derive) in docs.iter_mut().zip(derive_digest) {
+        doc.digest = if derive {crate::draft_words::digest(&doc.display)}
+                     else {r.take(32)?.try_into()?};
+    }
     r.done()?;
     Ok(docs)
 }
@@ -305,6 +329,65 @@ mod tests {
         assert_eq!(original,chosen);
         assert_eq!(Input(&alternate).frame()?,raw);
         assert_eq!(unpack_docs(&Input(&alternate).frame()?,docs.len())?,docs);
+        Ok(())
+    }
+
+    #[test]
+    fn verified_full_digests_follow_document_order() -> Result<()> {
+        let mut docs = [
+            ("full","Café  de\nla place"),
+            ("passage","Retained prefix"),
+            ("full","أهلاً بالعالم"),
+            ("compact",""),
+        ].into_iter().map(|(tier,text)|Doc {
+            tier:tier.into(),len:7,display:text.into(),
+            digest:crate::draft_words::digest(text),..Doc::default()
+        }).collect::<Vec<_>>();
+        let order = [2,3,1,0];
+        let mut tiers = vec![0;docs.len()];
+        let legacy = template_plane(&docs,&order,b"",Some(&mut tiers))?;
+        assert_eq!(unpack_docs(&legacy,docs.len())?,docs);
+        let (original,alternate) = both(&docs,&order,b"")?;
+        assert_eq!(original,best(&docs,&order,b"")?);
+        let mut raw = Input(&alternate).frame()?;
+        assert_eq!(raw.len()+64,legacy.len());
+        assert_eq!(tiers.iter().map(|&i|raw[i]).collect::<Vec<_>>(),[VERIFIED_FULL,1,VERIFIED_FULL,0]);
+        assert_eq!(unpack_docs(&raw,docs.len())?,docs);
+        for end in 0..raw.len() { assert!(unpack_docs(&raw[..end],docs.len()).is_err()); }
+        raw.push(0);
+        assert!(unpack_docs(&raw,docs.len()).is_err());
+        raw.pop();
+        raw[tiers[2]]=2;
+        assert!(unpack_docs(&raw,docs.len()).is_err());
+
+        // A legacy full row can carry a digest supplied independently.
+        // One mismatch keeps every identity explicit in this frame.
+        docs[2].digest[0]^=1;
+        let (_,alternate) = both(&docs,&order,b"")?;
+        let raw = Input(&alternate).frame()?;
+        assert_eq!(raw,template_plane(&docs,&order,b"",None)?);
+        assert_eq!(unpack_docs(&raw,docs.len())?,docs);
+        Ok(())
+    }
+
+    #[test]
+    fn all_full_body_digest_tail_can_be_empty() -> Result<()> {
+        let text="Résumé of the report.";
+        let mut docs=[Doc{tier:"full".into(),len:5,display:text.into(),
+            digest:crate::draft_words::digest(text),..Doc::default()}];
+        let (_,alternate)=both(&docs,&[0],b"")?;
+        let raw=Input(&alternate).frame()?;
+        assert_eq!(raw.len()+32,template_plane(&docs,&[0],b"",None)?.len());
+        assert_eq!(unpack_docs(&raw,1)?,docs);
+        assert!(unpack_docs(&raw[..raw.len()-1],1).is_err());
+        docs[0].quotes.push((200,"tail".into()));
+        let mut tiers=[0];
+        let mut legacy=template_plane(&docs,&[0],b"",Some(&mut tiers))?;
+        let (_,alternate)=both(&docs,&[0],b"")?;
+        assert_eq!(Input(&alternate).frame()?,legacy);
+        legacy[tiers[0]]=VERIFIED_FULL;
+        legacy.truncate(legacy.len()-32);
+        assert!(unpack_docs(&legacy,1).is_err());
         Ok(())
     }
 

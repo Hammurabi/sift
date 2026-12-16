@@ -10,12 +10,13 @@ pub(super) struct Pairs {
     on_disk:usize,
     moved:usize,
     extra:usize,
+    gap_bytes:usize,
 }
 
 impl Pairs {
     pub(super) fn build(columns:&Columns,n:usize,order:super::super::order24::Order)->Result<Self> {
         ensure!(order.rows.is_empty() || order.rows.len()==n,"invalid adjacency extent");
-        let mut out=Self{on_disk:order.total_bytes,moved:order.moved,extra:order.extra_bytes,
+        let mut out=Self{on_disk:order.total_bytes,moved:order.moved,extra:order.extra_bytes,gap_bytes:order.gap_bytes,
             masks:vec![[0;8];n],..Default::default()};
         if order.rows.iter().all(Vec::is_empty) {return Ok(out);}
         let mut local=vec![Vec::<u32>::new();n];
@@ -67,9 +68,9 @@ pub(super) fn combine(a:u64,b:u64)->u64 {
 }
 
 impl Segment {
-    pub(crate) fn adjacency_stats(&self)->[usize;4] {
+    pub(crate) fn adjacency_stats(&self)->[usize;5] {
         let p=&self.pairs;
-        [p.on_disk,p.moved,p.extra,p.postings.len()]
+        [p.on_disk,p.moved,p.extra,p.postings.len(),p.gap_bytes]
     }
 
     fn rank_pair(&self,a:&str,b:&str)->Option<u64> {

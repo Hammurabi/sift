@@ -74,64 +74,131 @@ impl<'a> Pattern<'a> {
 
 type List<'a> = &'a [(u32,u32)];
 
-/// Overlap two adjacent pairs at a shared *occurrence* of their middle
-/// word. The occurrences supporting a left extension and a right extension
-/// are both subsets of the middle word's positions. Their intersection
-/// has weight at least left + right - middle by inclusion-exclusion.
-/// Iterate that inequality, keeping the minimum pair weight as an upper
-/// bound. Each position has the constant weight of its field, so the
-/// argument works across title, URL and body and with repeated terms.
+// Each step ends at word i. Store cursors once per shard, so joining
+// occurrences needs no dictionary lookups or allocation inside a row.
+struct Step<'a> {
+    middle: List<'a>, // word i-1, used only if its count is complete
+    pair: List<'a>,   // i-1,i
+    extra: List<'a>,  // positive local rows without a full pair column
+    triple: List<'a>, // i-2,i-1,i
+}
+
 #[derive(Default)]
-struct Overlap<'a> {
-    pairs: Vec<(List<'a>,List<'a>)>,
-    middle: Vec<List<'a>>,
+struct Overlap<'a>(Vec<Step<'a>>);
+
+// At the shared one- or two-token suffix, starts supporting the left
+// extension and the right extension are subsets of the same occurrences.
+// Their intersection has weight >= left + right - shared. A missing
+// overlap count cannot prove a positive extension. Field weights are
+// constant across each occurrence, including overlapping repeats.
+#[inline]
+fn join(left: u32, right: u32, shared: u32) -> u32 {
+    if shared == u32::MAX || left > shared || right > shared { return 0; }
+    left.saturating_sub(shared-right)
 }
 
 impl<'a> Overlap<'a> {
     fn prepare(hot: &'a Segment, terms: &[String], axes: &mut Vec<List<'a>>) -> Self {
-        let mut plan = Self::default();
-        if hot.mixed || hot.uncertain.contains("^") { return plan; }
-        let mut possible = true;
-        for word in &terms[1..terms.len()-1] {
-            match hot.index.columns.get(word) {
-                Some(list) if !hot.uncertain.contains(word) => plan.middle.push(list),
-                _ => { possible = false; break; }
+        if hot.mixed || hot.uncertain.contains("^") { return Self::default(); }
+        let mut steps = Vec::new();
+        let mut key = String::with_capacity(64);
+        let mut triple: List<'a> = &[];
+        let (mut prev,mut older) = (false,false);
+        for i in 1..terms.len() {
+            key.clear();
+            key.push('^');
+            key.push_str(&terms[i-1]);
+            key.push(' ');
+            key.push_str(&terms[i]);
+            let pair = hot.index.columns.get(&key).unwrap_or_default();
+            let complete = !pair.is_empty() && !hot.uncertain.contains(&key);
+            if complete { axes.push(pair); }
+            // Extend the scratch key in place. A full trigram is also
+            // an independent necessary condition on a longer match.
+            let ending = triple;
+            triple = &[];
+            if terms.len() > 3 && i+1 < terms.len() {
+                key.push(' ');
+                key.push_str(&terms[i+1]);
+                if let Some(list) = hot.index.columns.get(&key) {
+                    if !hot.uncertain.contains(&key) {
+                        axes.push(list);
+                        triple = list;
+                    }
+                }
+            }
+            // Keep gathering filters even if both possible predecessor
+            // prefixes are missing. No later window can bridge that gap.
+            if i>2 && !prev && !older { continue; }
+            let middle = if i==1 || hot.uncertain.contains(&terms[i-1]) { &[][..] }
+                else { hot.index.columns.get(&terms[i-1]).unwrap_or_default() };
+            // A merge can bring together a measured column in one
+            // input and individual positive edges in another.
+            let extra = if complete { &[][..] }
+                else { hot.adjacent(&terms[i-1],&terms[i]) };
+            let possible = ((!pair.is_empty() || !extra.is_empty()) &&
+                            (i==1 || prev && !middle.is_empty())) ||
+                           (!ending.is_empty() && (i==2 || prev || older));
+            older = prev;
+            prev = possible;
+            if possible || older || i==1 {
+                steps.push(Step { middle, pair, extra, triple:ending });
             }
         }
-        // Only a complete column is a necessary condition on every
-        // document. A local adjacency contributes positive proofs only.
-        for pair in terms.windows(2) {
-            let key = format!("^{} {}",pair[0],pair[1]);
-            let listed = hot.index.columns.get(&key).unwrap_or_default();
-            if !listed.is_empty() && !hot.uncertain.contains(&key) {
-                axes.push(listed);
-                if possible { plan.pairs.push((listed,&[])); }
-            } else if possible {
-                // A merge can bring together a measured column in one
-                // input and individual positive edges in another. Each
-                // surviving row still has its original full-source weight.
-                let extra = hot.adjacent(&pair[0],&pair[1]);
-                if listed.is_empty() && extra.is_empty() { possible = false; }
-                else { plan.pairs.push((listed,extra)); }
-            }
-        }
-        if possible { plan } else { Self::default() }
+        if prev { Self(steps) } else { Self::default() }
     }
 
     fn bounds(&mut self, doc: u32) -> Option<(u32,u32)> {
-        if self.pairs.is_empty() { return None; }
-        let mut lower = 0i64;
+        let (mut prev,mut older) = (0,0);
+        let (mut prev_word,mut prev_pair) = (u32::MAX,u32::MAX);
         let mut upper = u32::MAX;
-        for (primary,extra) in &mut self.pairs {
-            let w = seek(primary,doc).or_else(||seek(extra,doc))?;
-            lower += i64::from(w);
-            upper = upper.min(w);
+        for (i,s) in self.0.iter_mut().enumerate() {
+            let word = seek(&mut s.middle,doc).unwrap_or(u32::MAX);
+            let pair = seek(&mut s.pair,doc).or_else(||seek(&mut s.extra,doc)).unwrap_or(0);
+            let triple = seek(&mut s.triple,doc).unwrap_or(0);
+            if pair != 0 { upper = upper.min(pair); }
+            if triple != 0 { upper = upper.min(triple); }
+            let mut lower = if i==0 { pair } else { join(prev,pair,word) };
+            if triple != 0 {
+                // A trigram can add two words through one shared word,
+                // or one word through a shared pair. Even without that
+                // pair's count, either word is a valid upper bound on it.
+                let cap = prev_pair.min(prev_word).min(word);
+                let by_word = if i==1 { triple } else { join(older,triple,prev_word) };
+                lower = lower.max(by_word).max(join(prev,triple,cap));
+            }
+            // Multiple covers may prove the same occurrences. Only the
+            // strongest lower bound counts, never their sum.
+            older = prev;
+            prev = lower;
+            if i>0 && prev==0 && older==0 { return None; }
+            prev_word = word;
+            prev_pair = if pair==0 { u32::MAX } else { pair };
         }
-        for word in &mut self.middle {
-            lower -= i64::from(seek(word,doc)?);
-            if lower <= 0 { return None; }
+        (prev > 0 && prev <= upper).then_some((prev,upper))
+    }
+}
+
+// Reject using any missing visible pair, after checking stored proofs.
+// Defer building the tail until a candidate survives the first test.
+struct Visible {
+    first: u64,
+    tail: Vec<u64>,
+}
+
+impl Visible {
+    fn new(terms: &[String]) -> Self {
+        Self { first:Segment::pair_hash(&terms[0],&terms[1]), tail:Vec::new() }
+    }
+    #[inline]
+    fn possible(&mut self, hot: &Segment, ordinal: usize, terms: &[String]) -> bool {
+        if !hot.may_have(ordinal,self.first) { return false; }
+        if terms.len()==2 { return true; }
+        if self.tail.is_empty() {
+            self.tail.extend(terms[1..].windows(2).map(|p|Segment::pair_hash(&p[0],&p[1])));
+            self.tail.dedup();
         }
-        (lower <= i64::from(upper)).then_some((lower as u32,upper))
+        self.tail.iter().all(|&h|hot.may_have(ordinal,h))
     }
 }
 
@@ -154,7 +221,7 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
     let mut adjacent = if atom.field.is_none() && terms.len() == 2 {
         hot.adjacent(&terms[0],&terms[1])
     } else { &[] };
-    let hash = Segment::pair_hash(&terms[0],&terms[1]);
+    let mut visible = Visible::new(terms);
     for (i,word) in terms.iter().enumerate() {
         if i != 0 && word == &terms[i-1] { continue; }
         if let Some(f) = atom.field {
@@ -175,7 +242,7 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
         } else if word.len()<=128 && !hot.exact_words {
             // A hidden proof need not have an exposed endpoint. Do not
             // filter its row using an index of visible occurrences only.
-            if !overlap.pairs.is_empty() || !adjacent.is_empty() { continue; }
+            if !overlap.0.is_empty() || !adjacent.is_empty() { continue; }
             if let Some(evidence) = &hot.evidence {
                 partial = true;
                 let Some(rows) = evidence.get(word) else {
@@ -201,7 +268,7 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
             }
         }
         let mut proven = 0;
-        if !overlap.pairs.is_empty() {
+        if !overlap.0.is_empty() {
             if let Some((lower,upper)) = overlap.bounds(doc) {
                 if lower == upper {
                     out.push((doc,lower));
@@ -214,7 +281,7 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
         if atom.field.is_none() && d.tier != "full" { partial = true; }
         // This negative filter covers retained text only. A positive
         // bit can never establish adjacency, even on an unclipped page.
-        let freq = if !hot.may_have(doc as usize,hash) {
+        let freq = if !visible.possible(hot,doc as usize,terms) {
             0
         } else if atom.field.is_none() && terms.len()<=3 {
             if needle.is_empty() { needle = format!("\0{}\0",terms.join("\0")); }
@@ -230,10 +297,11 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
         if freq != 0 { out.push((doc,freq)); }
         Ok(())
     };
-    if let [a,b] = axes.as_slice() {
+    if axes.len() >= 2 {
+        let (head,rest) = axes.split_at_mut(2);
         let mut result: Result<()> = Ok(());
-        super::intersect(a,b,|doc,_,_| {
-            result = probe(doc,&mut []);
+        super::intersect(head[0],head[1],|doc,_,_| {
+            result = probe(doc,rest);
             result.is_ok()
         });
         result?;
@@ -344,6 +412,71 @@ mod tests {
         let h=segment(vec![d],columns)?;
         assert_eq!(resolve(Slice::Hot(&h,&[],true),&phrase("alpha beta gamma delta epsilon"),None)?,
             (weights,false));
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_trigrams_require_the_same_middle_pair() -> Result<()> {
+        let mut d=page("unrelated");
+        d.tier="passage".into();
+        let mut e=page("unrelated");
+        e.tier="passage".into();
+        // Both trigrams occur once. Only row 0 is forced to use one
+        // occurrence of "beta gamma". Row 1 could have two separate copies.
+        let columns=Columns::from([
+            ("^alpha beta gamma".into(),vec![(0,5),(1,5)]),
+            ("^beta gamma delta".into(),vec![(0,5),(1,5)]),
+            ("^beta gamma".into(),vec![(0,5),(1,10)]),
+        ]);
+        let mut h=segment(vec![d,e],columns)?;
+        let q=phrase("alpha beta gamma delta");
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&q,None)?,(vec![(0,5)],true));
+        assert_eq!(resolve(Slice::Hot(&h,&[2],true),&q,None)?,(vec![(0,5)],false));
+        h.uncertain.insert("^alpha beta gamma".into());
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&q,None)?,(vec![],true));
+        Ok(())
+    }
+
+    #[test]
+    fn trigram_can_advance_two_positions_through_one_shared_word() -> Result<()> {
+        let mut d=page("unrelated");
+        d.tier="passage".into();
+        let columns=Columns::from([
+            ("^alpha beta gamma".into(),vec![(0,5)]),
+            ("gamma".into(),vec![(0,5)]),
+            ("^gamma delta epsilon".into(),vec![(0,5)]),
+        ]);
+        let h=segment(vec![d],columns)?;
+        let seg=Slice::Hot(&h,&[],true);
+        let mut q=phrase("alpha beta gamma delta epsilon");
+        assert_eq!(resolve(seg,&q,None)?,(vec![(0,5)],false));
+        q.field=Some(1);
+        assert_eq!(resolve(seg,&q,None)?,(vec![],false));
+        Ok(())
+    }
+
+    #[test]
+    fn every_pair_filters_but_only_contiguous_words_prove_a_quote() -> Result<()> {
+        let docs=vec![
+            page("alpha beta north gamma delta"),
+            page("alpha beta north beta gamma delta"),
+            page("alpha beta gamma delta"),
+        ];
+        let columns=Columns::new();
+        let mut pairs=super::super::adjacent::Pairs::build(&columns,3,Default::default())?;
+        let q=phrase("alpha beta gamma delta");
+        for (i,d) in docs.iter().enumerate() {
+            let words=d.display.split_whitespace().collect::<Vec<_>>();
+            for p in words.windows(2) { pairs.record(i,Segment::pair_hash(p[0],p[1])); }
+        }
+        let mut h=segment(docs,columns)?;
+        h.pairs=pairs;
+        let mut filter=Visible::new(&q.terms);
+        assert!(h.may_have(0,filter.first));
+        assert!(!filter.possible(&h,0,&q.terms));
+        assert!(filter.possible(&h,1,&q.terms));
+        assert!(filter.possible(&h,2,&q.terms));
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&q,None)?,(vec![(2,5)],false));
         Ok(())
     }
 
