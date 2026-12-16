@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.21a-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml?query=branch%3Asift-0.23a"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.23a"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.23a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -22,6 +22,25 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+## 0.23a exact phrase experiment
+
+**The optional Linux reader matched all 224 ordered result lists on the same million Common Crawl pages as 0.22a.** It keeps word positions in RAM while the 0.21a rolling store continues to publish updates. The default reader works from disk alone and still misses phrases where the stored text has been clipped.
+
+| Reader | Total disk B/page | Publication peak B/page | Pair hits | Ordered pair lists | Warm ordinary requests/s |
+|---|---:|---:|---:|---:|---:|
+| 0.21a archived | 748.84 | 805.48 | 70/131 | 2/16 | 952 |
+| 0.22a archived | 3,391.55 | 3,448.18 | 131/131 | 16/16 | 155 |
+| 0.23a disk only | 748.39 | 804.99 | 71/131 | 2/16 | 1,131 |
+| 0.23a RAM positions | 748.49 | 804.99 | 131/131 | 16/16 | 1,979 |
+
+The archived totals are published sizes. Both 0.23a totals include the live SQLite side files. The two new readers used the same durable store at 748.36 B/page when closed. The long-running RAM reader used 96 KiB more shared memory on disk than a fresh 0.21a reader opening the new files. Its entire directory still came in 354,609 bytes below the archived 0.21a total.
+
+**Recovery requires the original source.** The RAM reader reached 5,296 MiB peak RSS during search, about 643 MiB above the same-host 0.21a reader. A fresh process answered with explicitly partial coverage after 4.72 seconds. Replaying the original inputs brought back full coverage in 7 minutes 38 seconds. All 224 lists matched again. The service does not fetch these inputs automatically. Any locally retained archive costs additional storage.
+
+**Release checks failed.** On this host 0.21a served 977 warm ordinary requests/s. The RAM reader was faster on that test, but its first ordinary pass was slower and some small-corpus timings regressed. Import took 29.79 minutes against 20.55 in a separate 0.21a job. The disk reader missed phrase targets, and the RAM reader missed two same-file size checks. This branch remains experimental.
+
+[Full measurements](docs/snapshot23.md) · [Run and recover](docs/positions23.md) · [Reproduce](docs/replay23.md) · [Release checks](docs/gates23.json)
 
 ## 0.21a reliability and scale experiment
 
