@@ -1,0 +1,110 @@
+{
+  "versions": [
+    "097be6bbe5271bffc6d2221436b19c81b0d334c1bcc9d8339c8eecbe8b1b4f22",
+    "91b2f8f4f290f0ae04148befc85f33ee3f8590fc76aae952fb126c903170d380",
+    "adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104"
+  ],
+  "fixture_sha256": "27cbdee65f41ac299e840586c270712cb741006bb89484f17757fc25390771ca",
+  "original": {
+    "pages": 9000,
+    "queries": 480,
+    "changed": [
+      39,
+      74,
+      79,
+      104,
+      114,
+      189,
+      199,
+      229,
+      279,
+      314,
+      319,
+      344,
+      354,
+      429,
+      439,
+      469
+    ],
+    "non_phrase_identical": 384,
+    "prior": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 448,
+      "identical_lists": 40,
+      "returned": 472
+    },
+    "prior_strict": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 447,
+      "identical_lists": 39,
+      "returned": 472
+    },
+    "candidate": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 473,
+      "identical_lists": 45,
+      "returned": 477
+    },
+    "candidate_strict": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 472,
+      "identical_lists": 44,
+      "returned": 477
+    }
+  },
+  "after_removals": {
+    "pages": 8994,
+    "queries": 480,
+    "changed": [
+      39,
+      74,
+      79,
+      104,
+      114,
+      189,
+      199,
+      229,
+      279,
+      314,
+      319,
+      344,
+      354,
+      429,
+      439,
+      469
+    ],
+    "non_phrase_identical": 384,
+    "prior": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 448,
+      "identical_lists": 40,
+      "returned": 472
+    },
+    "prior_strict": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 447,
+      "identical_lists": 39,
+      "returned": 472
+    },
+    "candidate": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 473,
+      "identical_lists": 45,
+      "returned": 477
+    },
+    "candidate_strict": {
+      "queries": 48,
+      "reference_hits": 478,
+      "shared_hits": 472,
+      "identical_lists": 44,
+      "returned": 477
+    }
+  }
+}

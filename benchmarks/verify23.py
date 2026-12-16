@@ -374,6 +374,43 @@ def verify(report, label, data, paired, refs, version):
                 add("coverage.aggregate."+key, data.get("agreement", {}).get(key), dict(totals))
 
 
+def recovery(report, path, live, refs):
+    add = report.add
+    if not path.exists():
+        add("file",None,True)
+        return
+    row = read(path)
+    add("file",True,True)
+    add("complete",row.get("complete"),True)
+    for k in ("versions","expanded_sha256","revision","suite","target"):
+        add("same_as_live."+k,row.get(k),live.get(k))
+    n = live["target"]
+    for k in ("first_partial_search_s","first_exact_s","health_s","complete_coverage_s",
+              "pending_reader_peak_kib","recovery_reader_peak_kib","reader_peak_kib",
+              "download_and_inflate_s","replay_s","replay_peak_kib","driver_peak_kib","source_bytes"):
+        add(k,row.get(k),0,">")
+    add("startup.partial",row.get("before_replay",{}).get("unverified_pages"),n)
+    add("startup.empty",row.get("before_replay",{}).get("documents"),0)
+    add("startup.exact",row.get("before_replay",{}).get("exact_phrases"),False)
+    add("ready.reader",reader_ok(row.get("restored",{}),n),True)
+    downloads = row.get("downloads",[])
+    objects = ([a["uncompressed_sha256"] for a in live["objects"] if a.get("indexed")]
+               if n==1_000_000 else [live["original_sha256"]])
+    add("source_hashes",[d["uncompressed_sha256"] for d in downloads],objects)
+    add("source_volume",sum(d["source_bytes"] for d in downloads),row.get("source_bytes"))
+    add("steady_growth",all(a["verified"]<=b["verified"] for a,b in zip(downloads,downloads[1:])),True)
+    add("verified",downloads[-1]["verified"] if downloads else None,n)
+    add("recovery_store",row.get("at_coverage",{}).get("directory_bytes"),
+        live["sizes"]["current"]["directory_bytes"],"<=")
+    add("peak_storage",row.get("storage_monitor",{}).get("sampled_peak_bytes"),n*1000,"<")
+    for group, ref in refs["by_identity"][live["expanded_sha256"]].items():
+        result = row.get("audit",{}).get(group) or row.get("long_phrases",{}).get(group,{})
+        add("queries."+group,result.get("query_sha256"),ref["query_sha256"])
+        add("ranking."+group,result.get("current",{}).get("ordered_sha256"),ref["ordered_sha256"])
+        add("coverage."+group,result.get("current",{}).get("partial"),[])
+    add("exact",row.get("all_ordered_lists_exact"),True)
+
+
 def decision(folder):
     reports = {}
     evidence = {}
@@ -401,6 +438,13 @@ def decision(folder):
             verify(report, label, row, evidence.get(label.removesuffix("ram"), {}), refs, version)
         except (KeyError, TypeError, IndexError, AttributeError, ValueError, ArithmeticError) as error:
             report.add("structure", False, True, note=f"{type(error).__name__}: {error}")
+    for label, parent in (("cold23-frozen","frozen23ram"),("cold23-global-million","million23ram")):
+        path = folder / (label+".json")
+        report = reports[path.name] = Report()
+        try:
+            recovery(report,path,evidence.get(parent,{}),refs)
+        except (KeyError, TypeError, IndexError, AttributeError, ValueError, ArithmeticError, OSError) as error:
+            report.add("structure",False,True,note=f"{type(error).__name__}: {error}")
     results = {name: report.done() for name, report in reports.items()}
     statuses = [s["passed"] for s in results.values()]
     return dict(passed=False if False in statuses else None if None in statuses else True,
@@ -415,7 +459,7 @@ def decision(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-dir", type=Path, default=DOCS, help="directory with the seven workflow JSONs")
+    parser.add_argument("--input-dir", type=Path, default=DOCS, help="directory with the replay and recovery JSON files")
     parser.add_argument("--strict", action="store_true", help="exit 1 for failed or unknown required checks")
     args = parser.parse_args()
     result = decision(args.input_dir)

@@ -28,13 +28,17 @@ def probes():
         a, f"{a} AND {b}", f"{a} OR {b}", f"{a} -{b}", f'"{a} {b}"')]
 
 
-def populate(base):
+def fixture():
     rng = random.Random(2608)
     def row(i):
         tokens = rng.choices(WORDS, weights=[1/(j+1) for j in range(len(WORDS))],
                              k=34+i%23)
         return capture(str(i), f"Field trip {i}\n" + " ".join(tokens))
-    buf = b"".join(row(i) for i in range(9000))
+    return b"".join(row(i) for i in range(9000))
+
+
+def populate(base):
+    buf = fixture()
     result = json.loads(subprocess.check_output(
         [*base, "--ram-bootstrap", "--staged", "import", "-", "--format", "wet"],
         input=buf, env=runtime["ENV"], timeout=180))
