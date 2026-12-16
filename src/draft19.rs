@@ -582,6 +582,15 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
                 }
             }
             if replacing.is_empty() {break;}
+            // Avoid carrying the preceding edit's checkpointed WAL through
+            // the maximum-overlap part of explicit compaction. Do not wait
+            // for a pinned reader, or count freed space before it is freed.
+            if elastic && compact {
+                let prior:i64=db.query_row("PRAGMA busy_timeout",[],|row|row.get(0))?;
+                db.busy_timeout(std::time::Duration::ZERO)?;
+                let _=db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+                db.busy_timeout(std::time::Duration::from_millis(prior.max(0) as u64))?;
+            }
         }
         let name:String=db.query_row("SELECT 'gen-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
         let job=Job{bucket:if append {-1} else if tail {-3} else {-2},name,full:!append};

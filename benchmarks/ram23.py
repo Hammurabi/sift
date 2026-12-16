@@ -325,6 +325,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate",type=Path)
     parser.add_argument("--baseline",type=Path)
+    parser.add_argument("--cold",type=Path)
     parser.add_argument("previous",type=Path)
     parser.add_argument("--suite",required=True,choices=["frozen","global-million"])
     parser.add_argument("--workspace",type=Path,required=True)
@@ -421,13 +422,31 @@ def main():
             prior_stats["loopback_http"] = g.http_timing(get,probes,True)
             prior_stats["timing"] = b.measure(get,samples,True,observed)
             prior_stats["reader_peak_kib"] = b.resident(process.pid)
-        shutil.rmtree(prior)
         save()
     summarize(data,old)
     data["complete"] = True
     save()
     print("Verified",args.suite,data["published_bytes_per_page"],data["peak_bytes_per_page"],
           data["checks"],flush=True)
+    if args.cold and args.baseline:
+        # Only the benchmark control retains the original unedited v4 files.
+        # All candidate processes have exited. Refetch the original sources.
+        import cold23
+        binary = engines["current"]
+        report = g.call(binary,prior,"check")
+        require(report["draft_identity"]==data["expanded_sha256"],"cold identity mismatch")
+        archives = ([row for row in data["objects"] if row.get("indexed")] if global_run else
+                    [dict(object=b.OBJECT,uncompressed_sha256=data["original_sha256"])])
+        cold = dict(complete=False,suite=args.suite,target=n,versions=data["versions"],
+                    revision=data["revision"],ram_positions_mib=CAP,expanded_sha256=data["expanded_sha256"],
+                    audit=data["audit"],long_phrases=data["long_phrases"],before=store_size(prior))
+        def save_cold():
+            save_file(args.cold,cold)
+        save_cold()
+        with database(root/"full") as db:
+            cold23.recover(binary,prior,n,archives,report,cold,old,save_cold,g.Lookup(db),samples,reference,probes)
+    if args.baseline:
+        shutil.rmtree(prior)
 
 
 if __name__ == "__main__":

@@ -48,8 +48,14 @@ fn ring(positions: &[u32]) -> u64 {
 fn intersect(starts: &mut Positions, other: &[(u32, Vec<u32>)], offset: u32) {
     let mut pending = other;
     starts.retain_mut(|(doc, candidates)| {
-        if pending.first().is_some_and(|row| row.0 < *doc) {
+        // Merge dense lists in order. With a sparse anchor prefer binary
+        // search across long gaps instead of walking every intervening ID.
+        if pending.len() >= 16 && pending[15].0 < *doc {
             pending = &pending[pending.partition_point(|row| row.0 < *doc)..];
+        } else {
+            while pending.first().is_some_and(|row| row.0 < *doc) {
+                pending = &pending[1..];
+            }
         }
         let Some((id, row)) = pending.first() else { return false };
         if *id != *doc { return false; }
@@ -92,12 +98,16 @@ fn frequencies(
         let word = &atom.terms[i];
         let mut end = i+1;
         while end < atom.terms.len() && atom.terms[end] == *word { end += 1; }
-        let size = if i == 0 && end == atom.terms.len() { 0 } else { cost(word)? };
+        // The volatile index verifies every spelling and never emits an
+        // empty posting. A zero extent proves this term is absent.
+        let size = if i == 0 && end == atom.terms.len() { 1 } else {
+            let bytes = cost(word)?;
+            if bytes == 0 { return Ok(Vec::new()); }
+            bytes
+        };
         order.push((size, u32::try_from(i)?, end-i, word));
         i = end;
     }
-    // Encoded extent is a local rarity estimate only. A missing term
-    // must be confirmed by an actual dictionary lookup.
     order.sort_unstable_by_key(|&(size, offset, _, _)| (size, offset));
     let mut starts = Vec::new();
     for (j, (_, offset, count, word)) in order.into_iter().enumerate() {
@@ -181,11 +191,11 @@ fn trim(best: &mut Vec<Point>) -> Option<Point> {
 }
 
 // Keep posting decompression separate from result caching. The posting pool
-// contains only the unmasked, unranked local ordinals and frequencies, plus
-// a conservative envelope for each contiguous block. No URL, snippet, live
+// contains only unmasked local ordinals and frequencies grouped by term
+// impact, plus conservative block envelopes. No URL, snippet, live
 // document count or ranked answer is cached. Weak pointers identify immutable
 // source runs even if a replacement reuses all its numerical document IDs.
-const BLOCK: usize = 32;
+const BLOCK: usize = 16;
 struct Decoded {
     owner: Weak<Shard>,
     rows: Box<[(u32,u32)]>,
@@ -208,6 +218,16 @@ struct Pool {
     bytes:usize,
 }
 
+impl Pool {
+    fn remove(&mut self, key: &str) {
+        if self.entries.remove(key).is_some() {
+            if let Some(i) = self.order.iter().position(|(k,_)| k == key) {
+                if let Some((_,n)) = self.order.remove(i) { self.bytes -= n; }
+            }
+        }
+    }
+}
+
 #[inline]
 fn penalty(len:u32, avg:f64) -> f64 {
     1.2 * (0.25 + 0.75 * len as f64 / avg)
@@ -223,6 +243,43 @@ fn ceiling(bound:f64, scale:f64, idf:f64) -> f64 {
     idf * (2.2 * x / (1.0 + x)) * 1.000000001
 }
 
+// Group each shard's postings into descending bands of tf/penalty, in
+// linear time. Bucket boundaries affect locality only. The suffix maxima
+// are exact and include every later block, even across a bucket boundary.
+// A changed average only modifies the common multiplier used by ceiling().
+fn impacts(rows: &mut [(u32,u32)], lens: &[u32], mean: f64,
+           scratch: &mut Vec<(f64, u32, u32, usize)>) -> Box<[f64]> {
+    if rows.len() < BLOCK { return Box::default(); }
+    const BANDS: usize = 32;
+    let mut offsets = [0usize; BANDS];
+    scratch.clear();
+    for &(d,w) in rows.iter() {
+        let x = (w as f64 / 5.0) / penalty(lens[d as usize], mean);
+        let band = ((x * BANDS as f64 / (1.0+x)) as usize).min(BANDS-1);
+        offsets[band] += 1;
+        scratch.push((x,d,w,band));
+    }
+    let mut start = 0;
+    for offset in offsets.iter_mut().rev() {
+        let count = *offset;
+        *offset = start;
+        start += count;
+    }
+    let mut bounds = vec![0.0f64; rows.len().div_ceil(BLOCK)];
+    for &(x,d,w,band) in scratch.iter() {
+        let i = offsets[band];
+        offsets[band] += 1;
+        rows[i] = (d,w);
+        bounds[i/BLOCK] = bounds[i/BLOCK].max(x);
+    }
+    let mut suffix = 0.0f64;
+    for bound in bounds.iter_mut().rev() {
+        suffix = suffix.max(*bound);
+        *bound = suffix;
+    }
+    bounds.into_boxed_slice()
+}
+
 fn posting(segments:&[Arc<Shard>], atom:&Atom, mean:f64) -> Result<Option<Arc<Column>>> {
     static POOL: OnceLock<Mutex<Pool>> = OnceLock::new();
     let limit=(crate::memory::atlas_bytes()/16).min(64<<20);
@@ -234,19 +291,41 @@ fn posting(segments:&[Arc<Shard>], atom:&Atom, mean:f64) -> Result<Option<Arc<Co
     for term in &atom.terms { key.push('\0');key.push_str(term); }
     let pool=POOL.get_or_init(Default::default);
     let prior=pool.lock().unwrap_or_else(|e|e.into_inner()).entries.get(&key).cloned();
-    if let Some(col)=prior {
-        if col.valid(segments) {return Ok(Some(col));}
+    let mut previous = Vec::new();
+    let mut mean = mean;
+    if let Some(col) = prior {
+        if col.valid(segments) { return Ok(Some(col)); }
+        // An append or retirement can leave most immutable runs intact.
+        // Transfer their owned buffers only when no other reader has the
+        // old column. A concurrent reader keeps its independent snapshot.
+        let mut state = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if state.entries.get(&key).is_some_and(|v| Arc::ptr_eq(v, &col)) {
+            state.remove(&key);
+        }
+        drop(state);
+        if let Ok(old) = Arc::try_unwrap(col) {
+            previous = old.spans;
+            // Keep a single reference mean for all reused and new bounds.
+            // Scoring and live IDF always use the current frame.
+            mean = old.mean;
+        }
     }
+    let mut previous = previous.into_iter();
     let mut size=256+2*key.capacity()+segments.len()*(std::mem::size_of::<Decoded>()+64);
     if size>limit {return Ok(None);}
     let mut spans=Vec::with_capacity(segments.len());
+    let mut scratch=Vec::new();
     for seg in segments {
-        let rows=column(seg,&[],atom)?.into_boxed_slice();
-        let bounds=if rows.len()>=2*BLOCK {
-            rows.chunks(BLOCK).map(|part| part.iter().fold(0f64,|m,&(d,w)| {
-                m.max((w as f64/5.0)/penalty(seg.lens[d as usize],mean))
-            })).collect::<Vec<_>>().into_boxed_slice()
-        } else { Box::default() };
+        // Reconciliation preserves order and appends new runs. Even an
+        // unexpected reorder only loses reuse, never correctness.
+        if let Some(span) = previous.find(|s| std::ptr::eq(s.owner.as_ptr(), Arc::as_ptr(seg))) {
+            size += span.rows.len() * 8 + span.bounds.len() * 8;
+            if size > limit { return Ok(None); }
+            spans.push(span);
+            continue;
+        }
+        let mut rows=column(seg,&[],atom)?.into_boxed_slice();
+        let bounds=impacts(&mut rows,&seg.lens,mean,&mut scratch);
         size+=rows.len()*8+bounds.len()*8;
         if size>limit {return Ok(None);}
         spans.push(Decoded{owner:Arc::downgrade(seg),rows,bounds});
@@ -254,11 +333,7 @@ fn posting(segments:&[Arc<Shard>], atom:&Atom, mean:f64) -> Result<Option<Arc<Co
     let result=Arc::new(Column{spans,mean});
     let mut state=pool.lock().unwrap_or_else(|e|e.into_inner());
     // Another request may have installed this key while we decoded it.
-    if state.entries.remove(&key).is_some() {
-        if let Some(i)=state.order.iter().position(|(k,_)|*k==key) {
-            if let Some((_,n))=state.order.remove(i){state.bytes-=n;}
-        }
-    }
+    state.remove(&key);
     while state.bytes>limit-size || state.entries.len()>=1024 {
         let Some((old,n))=state.order.pop_front() else { break; };
         state.entries.remove(&old);
@@ -290,7 +365,9 @@ fn single(segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, avg:f64, col:&Colu
     for (i,(s,span)) in segments.iter().zip(&col.spans).enumerate() {
         let mask=&masks[i];
         for (block,rows) in span.rows.chunks(BLOCK).enumerate() {
-            if floor>0.0 && !span.bounds.is_empty() && ceiling(span.bounds[block],scale,idf)<floor {continue;}
+            // The bound covers this block AND the entire remaining suffix.
+            // A strict comparison preserves every possible stable-ID tie.
+            if floor>0.0 && !span.bounds.is_empty() && ceiling(span.bounds[block],scale,idf)<floor {break;}
             for &(doc,w) in rows {
                 let d=doc as usize;
                 if !mask.is_empty() && mask[d/8]&(1<<(d%8))!=0 {continue;}
@@ -299,7 +376,12 @@ fn single(segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, avg:f64, col:&Colu
                 let p=Point{id:s.ids[d],score,segment:i,doc};
                 if tail.is_some_and(|b|cmp(&p,&b)!=Ordering::Less){continue;}
                 best.push(p);
-                if best.len()==2*WINDOW { tail=trim(&mut best); }
+                if best.len()==2*WINDOW {
+                    tail=trim(&mut best);
+                    // The lexical window precedes boosting in 0.22a. No
+                    // later score below its boundary can enter the window.
+                    if let Some(last)=tail { floor=floor.max(last.score); }
+                }
             }
             // Metadata multipliers lie in [1,1.20]. Once k documents reach
             // lexical score X, any document below X/1.201 cannot win. Its
@@ -440,17 +522,26 @@ pub(super) fn search(
     let mut verified = 0;
     for p in points.iter().skip(if q.evidence_only { 0 } else { q.offset }) {
         if !q.evidence_only && hits.len() == limit { break; }
-        let d = segments[p.segment].document(p.doc)?;
-        let (proof, snippet) = super::super::excerpt(&d, &plan, &anchors,
-            q.evidence || q.evidence_only, q.evidence_only, false);
+        let shard=&segments[p.segment];
+        let ordinal=p.doc as usize;
+        let d=&shard.docs[ordinal];
+        let display=shard.display(ordinal)?;
+        let range=display.lead.range(&display.text,&anchors);
+        // No disjoint quotes exist in this view. The complete retained
+        // source span is always checked by the same literal verifier.
+        let proof=if q.evidence || q.evidence_only {
+            super::super::evidence::inspect(&plan,range.clone(),&d.title,&d.url,&display.text,
+                &d.tier,blake3::Hash::from(d.digest).to_hex().to_string(),q.evidence_only)
+        } else {None};
         if q.evidence_only {
             if proof.is_none() { continue; }
             verified += 1;
             if verified > end { break; }
             if verified <= q.offset { continue; }
         }
+        let snippet=crate::passage::render(&display.text,range);
         hits.push(Hit {
-            id: p.id, url: d.url, title: d.title, lang: d.lang, tier: d.tier,
+            id: p.id, url: d.url.clone(), title: d.title.clone(), lang: d.lang.clone(), tier: d.tier.clone(),
             timestamp: d.timestamp, score: p.score, seo: d.seo, pagerank: d.pagerank,
             snippet, evidence: proof, source_group: None,
         });
@@ -472,6 +563,16 @@ mod tests {
 
     fn atom(words: &str, field: Option<u32>) -> Atom {
         Atom { terms: words.split_whitespace().map(str::to_owned).collect(), field, prefix: false }
+    }
+
+    #[test]
+    fn missing_extent_skips_all_position_decoding() -> Result<()> {
+        let q = atom("the missing word", None);
+        let rows = frequencies(&q, &[], 12,
+            |word| Ok(if word == "missing" { 0 } else { 42 }),
+            |_| bail!("unexpected position lookup"))?;
+        assert!(rows.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -545,7 +646,7 @@ mod tests {
                     doc: *doc, positions: pos.clone()
                 }).collect())
             })?;
-            let actual = frequencies(&q, &[], 16, |_| Ok(random() as usize), |word| {
+            let actual = frequencies(&q, &[], 16, |_| Ok(1 + random() as usize), |word| {
                 Ok(terms[word].clone())
             })?;
             assert_eq!(actual, expected, "{q:?}");
@@ -569,6 +670,84 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn suffix_envelopes_cover_every_later_row() {
+        let lens = (0..4099).map(|i| (i*191)%3001+1).collect::<Vec<u32>>();
+        let mut rows = (0..lens.len() as u32).map(|i|(i,(i*37)%233+2)).collect::<Rows>();
+        let original = rows.clone();
+        let bounds = impacts(&mut rows,&lens,523.0,&mut Vec::new());
+        assert!(bounds.windows(2).all(|p|p[0]>=p[1]));
+        for avg in [5.0f64,523.0,1701.0] {
+            let mut max = 0.0f64;
+            for (i,&(doc,w)) in rows.iter().enumerate().rev() {
+                max = max.max(packed::saturation(w,penalty(lens[doc as usize],avg)));
+                assert!(max <= ceiling(bounds[i/BLOCK],(avg/523.0).max(1.0),1.0));
+            }
+        }
+        rows.sort_unstable();
+        assert_eq!(rows,original);
+    }
+
+    #[test]
+    fn warm_append_retire_and_mask_match_full_lexical_window() -> Result<()> {
+        use super::super::{Doc,volatile};
+        fn shard(first: i64, size: usize, pad: usize) -> Result<Arc<Shard>> {
+            let source = (0..size).map(|i| store::Document {
+                text: "warmprobe ".repeat((i*7)%23) + &"filler ".repeat(1+pad+i%19),
+                ..store::Document::default()
+            }).collect::<Vec<_>>();
+            let (index,lens) = volatile::Index::build(&source)?;
+            let docs = (0..size).map(|i|Doc { quality:(i%11) as f64/10.0,
+                    timestamp:i64::MAX, seo:(i%2) as f64, pagerank:(i%3) as f64/2.0,
+                    ..Doc::default() }).collect();
+            Ok(Arc::new(Shard {ids:(first..first+size as i64).collect(),
+                lens,docs,index,display:vec![Box::default();size],bytes:0,_grant:Default::default()}))
+        }
+        let query = atom("warmprobe",None);
+        let mut segments = vec![shard(1,2700,1)?];
+        let mut masks = vec![Vec::new()];
+        for stage in 0..5 {
+            match stage {
+                1 => {segments.push(shard(3001,1237,170)?); masks.push(Vec::new());}
+                2 => {masks[0] = vec![0b01110101;2700usize.div_ceil(8)];}
+                3 => {segments.remove(0); masks.remove(0);}
+                4 => {segments[0]=shard(3001,1237,2)?; masks[0]=vec![0x55;1237usize.div_ceil(8)];}
+                _ => {}
+            }
+            let mut docs=0u64;
+            let mut tokens=0u64;
+            let mut hits=Vec::new();
+            for (i,s) in segments.iter().enumerate() {
+                let mask=&masks[i];
+                for (d,&n) in s.lens.iter().enumerate() {
+                    if mask.is_empty() || mask[d/8]&(1<<(d%8))==0 {
+                        docs+=1;
+                        tokens+=u64::from(n);
+                    }
+                }
+                for (d,w) in column(s,mask,&query)? { hits.push((i,d,w)); }
+            }
+            let idf=packed::inverse_frequency(docs,hits.len() as u64);
+            let avg=tokens as f64/docs as f64;
+            let mut full:Vec<Point>=hits.iter().map(|&(i,d,w)| {
+                let s=&segments[i];
+                Point{segment:i,doc:d,id:s.ids[d as usize],
+                    score:idf*packed::saturation(w,penalty(s.lens[d as usize],avg))}
+            }).collect();
+            full.sort_unstable_by(cmp);
+            full.truncate(WINDOW);
+            for wanted in [1,11,101,WINDOW] {
+                let expected=finish(&segments,full.clone(),wanted);
+                let (actual,count)=rank(&segments,&masks,docs,tokens,
+                    std::slice::from_ref(&query),&Expr::Atom(0),wanted)?;
+                assert_eq!(count,full.len());
+                let ids=|points:&[Point]|points.iter().map(|p|(p.id,p.score.to_bits())).collect::<Vec<_>>();
+                assert_eq!(ids(&actual),ids(&expected),"stage {stage}, wanted {wanted}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -147,29 +147,33 @@ def main():
         source=g.Lookup(db)
         with g.serve(engines["full"],root/"full",False) as (get,proc):
             b.probe(get,n,"full",source,samples,reference,data,old,save)
-        r.release()
-        data["swap_before_kib"]=swap()
-        with b.monitor(store,.05) as usage:
-            started=time.monotonic()
-            with r.serve(binary,store) as (get,proc):
-                data["health_s"]=time.monotonic()-started
-                row=search(get,samples["phrases"][0])
-                data["first_partial_search_s"]=time.monotonic()-started
-                require(row["partial"] and row["unverified_pages"]==n and not row["phrase_exact"]
-                        and not row["results"], "empty proof cache reported an exact answer")
-                data["before_replay"]=get()["atlas_reader"]
-                data["pending_reader_peak_kib"]=b.resident(proc.pid)
-                save()
-                rebuild(binary,store,get,proc,archives,data,save,started)
-                verified=r.exact_get(get)
-                t=time.monotonic()
-                search(verified,samples["phrases"][0])
-                data["first_exact_query_ms"]=1000*(time.monotonic()-t)
-                data["first_exact_s"]=time.monotonic()-started
-                b.probe(verified,n,"current",source,samples,reference,data,old,save)
-                data["loopback_http"]=g.http_timing(verified,probes,True)
-                data["reader_peak_kib"]=b.resident(proc.pid)
-        data["storage_monitor"]=usage
+        recover(binary,store,n,archives,report,data,old,save,source,samples,reference,probes)
+
+
+def recover(binary,store,n,archives,report,data,old,save,source,samples,reference,probes):
+    r.release()
+    data["swap_before_kib"]=swap()
+    with b.monitor(store,.05) as usage:
+        started=time.monotonic()
+        with r.serve(binary,store) as (get,proc):
+            data["health_s"]=time.monotonic()-started
+            row=search(get,samples["phrases"][0])
+            data["first_partial_search_s"]=time.monotonic()-started
+            require(row["partial"] and row["unverified_pages"]==n and not row["phrase_exact"]
+                    and not row["results"], "empty proof cache reported an exact answer")
+            data["before_replay"]=get()["atlas_reader"]
+            data["pending_reader_peak_kib"]=b.resident(proc.pid)
+            save()
+            rebuild(binary,store,get,proc,archives,data,save,started)
+            verified=r.exact_get(get)
+            t=time.monotonic()
+            search(verified,samples["phrases"][0])
+            data["first_exact_query_ms"]=1000*(time.monotonic()-t)
+            data["first_exact_s"]=time.monotonic()-started
+            b.probe(verified,n,"current",source,samples,reference,data,old,save)
+            data["loopback_http"]=g.http_timing(verified,probes,True)
+            data["reader_peak_kib"]=b.resident(proc.pid)
+    data["storage_monitor"]=usage
     after = g.call(binary,store,"check")
     require(after["integrity"]=="ok" and after["draft_identity"]==report["draft_identity"],"changed snapshot")
     data["after"]=r.store_size(store)

@@ -207,17 +207,19 @@ jobs:
           chmod +x prior/sift
           free -m
           swapon --show
-          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite frozen --workspace "$RUNNER_TEMP/ram-original" --output "$RUNNER_TEMP/frozen23ram.json"
+          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite frozen --workspace "$RUNNER_TEMP/ram-original" --output "$RUNNER_TEMP/frozen23ram.json" --cold "$RUNNER_TEMP/cold23-frozen.json"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: ram23-frozen
-          path: ${{ runner.temp }}/frozen23ram.json
+          path: |
+            ${{ runner.temp }}/frozen23ram.json
+            ${{ runner.temp }}/cold23-frozen.json
           retention-days: 30
       - name: Stream 50 verified windows into one live RAM reader
         if: success() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         run: |
-          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json"
+          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json" --cold "$RUNNER_TEMP/cold23-global-million.json"
       - uses: actions/upload-artifact@v5
         if: always() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         with:
@@ -225,4 +227,5 @@ jobs:
           path: |
             ${{ runner.temp }}/global23ram.json
             ${{ runner.temp }}/million23ram.json
+            ${{ runner.temp }}/cold23-global-million.json
           retention-days: 30

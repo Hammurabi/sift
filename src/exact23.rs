@@ -7,11 +7,12 @@ use crate::{draft19, draft_words, live, query::Search, store::{self, Document, S
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json,Value};
-use std::collections::{BTreeMap,BTreeSet,HashSet};
+use std::collections::{BTreeMap,BTreeSet,HashMap,HashSet};
 use std::path::{Path,PathBuf};
 use std::sync::{Arc,Mutex,OnceLock,RwLock};
 
 #[path="volatile23.rs"] mod volatile;
+#[path="lead23.rs"] mod lead;
 #[path="score23.rs"] mod score;
 #[path="channel23.rs"] mod channel;
 
@@ -25,12 +26,49 @@ struct Shard {
     _grant:crate::volume::Grant,
 }
 
+// A display entry knows only the source and its character offsets. No
+// term, query, proof, snippet, or ranked response survives in this pool.
+// Weak identity prevents both stale hits and pinning retired postings.
+struct Display {
+    text:String,
+    lead:lead::Lead,
+    _owner:std::sync::Weak<Shard>,
+}
+
+#[derive(Default)]
+struct Displays {
+    entries:HashMap<(usize,usize),Arc<Display>>,
+    order:std::collections::VecDeque<((usize,usize),usize)>,
+    bytes:usize,
+}
+
 impl Shard {
-    fn document(&self,doc:u32)->Result<Doc> {
-        let i=doc as usize;
-        let mut d=self.docs.get(i).context("invalid positional ordinal")?.clone();
-        if !self.display[i].is_empty() {d.display=store::unpack(&self.display[i])?;}
-        Ok(d)
+    fn display(self:&Arc<Self>,i:usize)->Result<Arc<Display>> {
+        static CACHE:OnceLock<Mutex<Displays>>=OnceLock::new();
+        let limit=(crate::memory::display_cache()*8).min(crate::memory::atlas_bytes()/32);
+        let key=(Arc::as_ptr(self) as usize,i);
+        let cache=CACHE.get_or_init(Default::default);
+        if limit>0 {
+            if let Some(hit)=cache.lock().unwrap().entries.get(&key).cloned() {return Ok(hit);}
+        }
+        let text=if self.display[i].is_empty(){self.docs[i].display.clone()}
+                 else {store::unpack(&self.display[i])?};
+        let lead=lead::Lead::new(&text);
+        let charge=text.capacity()+lead.bytes()+std::mem::size_of::<Display>()+256;
+        let item=Arc::new(Display{text,lead,_owner:Arc::downgrade(self)});
+        if charge<=limit {
+            let mut cache=cache.lock().unwrap();
+            if let Some(hit)=cache.entries.get(&key) {return Ok(hit.clone());}
+            while cache.bytes>limit-charge || cache.entries.len()>=8192 {
+                let Some((old,n))=cache.order.pop_front() else {break;};
+                cache.entries.remove(&old);
+                cache.bytes-=n;
+            }
+            cache.entries.insert(key,item.clone());
+            cache.order.push_back((key,charge));
+            cache.bytes+=charge;
+        }
+        Ok(item)
     }
 }
 
