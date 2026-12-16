@@ -432,7 +432,21 @@ fn client() -> Result<&'static Client> {
     Ok(HTTP.get_or_init(|| c))
 }
 
-fn post<T: DeserializeOwned>(url: Url, key: &str, payload: Value) -> Result<T> {
+// The blocking model client must be created and used outside a Tokio
+// runtime. Only a configured model call needs this handoff. CLI calls
+// and the ordinary local lexical reader keep their synchronous path.
+fn post<T: DeserializeOwned + Send>(url: Url, key: &str, payload: Value) -> Result<T> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| {
+            std::thread::Builder::new().name("sift-model".into())
+                .spawn_scoped(scope, move || blocking_post(url, key, payload))?
+                .join().map_err(|_| anyhow!("model client worker stopped"))?
+        });
+    }
+    blocking_post(url, key, payload)
+}
+
+fn blocking_post<T: DeserializeOwned>(url: Url, key: &str, payload: Value) -> Result<T> {
     let mut request = client()?.post(url).json(&payload);
     if let Some(secret) = setting(key)? {
         ensure!(secret.len() <= 8192, "invalid model credential length");

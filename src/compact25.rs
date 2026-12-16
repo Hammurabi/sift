@@ -66,7 +66,7 @@ impl Shard {
         if limit>0 {
             if let Some(hit)=cache.lock().unwrap().entries.get(&key).cloned() {return Ok(hit);}
         }
-        let text=self.display.text(i)?;
+        let text=self.display.text(i, &self.docs[i].title)?;
         let lead=lead::Lead::new(&text);
         let charge=text.capacity()+lead.bytes()+std::mem::size_of::<Display>()+256;
         let item=Arc::new(Display{text,lead,_owner:Arc::downgrade(self)});
@@ -248,7 +248,15 @@ fn pack(pages:&[Page],vocabulary:usize)->Result<Vec<u8>> {
     ensure!(size<=MAX_BYTES,"split large compressed tape");
     let mut out=TAG.to_vec();
     for size in [n,vocabulary.min(tokens),tokens,size] {out.extend_from_slice(&(size as u32).to_le_bytes());}
-    out.extend(frame(&metadata,if n<256 {5} else {12})?);
+    // Numeric planes and URL prefixes benefit from a deeper parse. Keep
+    // the shorter encoding of the same bytes, including the frame length.
+    // Small edits and the much larger body stay on the original path.
+    let mut meta=frame(&metadata,if n<256 {5} else {12})?;
+    if n>=256 {
+        let alternative=frame(&metadata,18)?;
+        if alternative.len()<meta.len() {meta=alternative;}
+    }
+    out.extend(meta);
     out.extend(frame(&body,if n<256 {5} else {16})?);
     out.extend_from_slice(blake3::hash(&out).as_bytes());
     ensure!(out.len()<=MAX_FILE,"split oversized compressed range");
@@ -460,6 +468,10 @@ impl Shard {
 
 pub(crate) fn search(disks:&[Arc<Disk>],masks:&[Vec<u8>],docs:u64,tokens:u64,q:&Search)->Result<Value>{
     score::search(disks,masks,docs,tokens,q)
+}
+
+pub(crate) fn search_http(disks:&[Arc<Disk>],masks:&[Vec<u8>],docs:u64,tokens:u64,q:&Search)->Result<String>{
+    score::search_http(disks,masks,docs,tokens,q)
 }
 
 pub(crate) fn identity(path:&Path,ids:Vec<i64>)->Result<Vec<(i64,String,[u8;32],i64)>> {

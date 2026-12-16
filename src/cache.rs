@@ -148,12 +148,9 @@ impl Cache {
     pub(crate) fn search(&self, db: &Connection, options: &Search, bypass: bool) -> Result<String> {
         let start = Instant::now();
         if let Some(reader)=&self.atlas {
-            if let Some(mut page)=reader.lookup(db,options)? {
+            if let Some(body)=reader.lookup_http(db,options)? {
                 self.metrics.bypasses.fetch_add(1,Relaxed);
-                page["cached"]=json!(false);
-                // Write UTF-8 bytes directly. Value's Display adapter would
-                // route every fragment of every hit through fmt::Formatter.
-                return Ok(serde_json::to_string(&page)?);
+                return Ok(body);
             }
         }
         let eligible = self.metrics.limit > 0 && !bypass && db.is_autocommit()

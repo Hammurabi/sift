@@ -6,7 +6,7 @@ use crate::matcher::{self, Atom, Expr};
 use crate::query::{Candidate, Hit, Plan, Search, MAX_LIMIT, MAX_OFFSET, WINDOW};
 use crate::{packed, store};
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap,HashMap,VecDeque};
 use std::sync::{Arc,Weak,OnceLock,Mutex};
@@ -713,13 +713,52 @@ fn rank(
     Ok((finish(segments,best,wanted),count))
 }
 
+// Build one result for both interfaces. HTTP writes the typed hits straight
+// to the JSON buffer, bypassing a map and a second string copy for each hit.
+#[derive(serde::Serialize)]
+struct Page<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached: Option<bool>,
+    engine: &'static str,
+    exact_phrases: bool,
+    compressed_positions: bool,
+    phrase_exact: bool,
+    partial: bool,
+    query: &'a str,
+    results: Vec<Hit>,
+    limit: usize,
+    offset: usize,
+    candidates: usize,
+    has_more: bool,
+    window_limited: bool,
+    semantic: bool,
+    reranked: bool,
+    explore: bool,
+    warnings: Vec<&'static str>,
+    elapsed_ms: f64,
+}
+
 pub(super) fn search(
+    segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, tokens:u64, q:&Search,
+) -> Result<Value> {
+    Ok(serde_json::to_value(evaluate(segments,masks,docs,tokens,q)?)?)
+}
+
+pub(super) fn search_http(
+    segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, tokens:u64, q:&Search,
+) -> Result<String> {
+    let mut page=evaluate(segments,masks,docs,tokens,q)?;
+    page.cached=Some(false);
+    Ok(serde_json::to_string(&page)?)
+}
+
+fn evaluate<'a>(
     segments: &[Arc<Shard>],
     masks: &[Vec<u8>],
     docs: u64,
     tokens: u64,
-    q: &Search,
-) -> Result<Value> {
+    q: &'a Search,
+) -> Result<Page<'a>> {
     let start = Instant::now();
     let limit = if q.limit == 0 { 10 } else { q.limit };
     ensure!(limit <= MAX_LIMIT && q.offset <= MAX_OFFSET, "limit <= 100 and offset <= 1000");
@@ -789,14 +828,14 @@ pub(super) fn search(
         }
         break (hits,count,more);
     };
-    Ok(json!({
-        "engine":"atlas-balanced", "exact_phrases":true, "compressed_positions":true,
-        "phrase_exact":warnings.is_empty(),
-        "partial":!warnings.is_empty(), "query":q.q, "results":hits, "limit":limit,
-        "offset":q.offset, "candidates":count, "has_more":more && end<=MAX_OFFSET,
-        "window_limited":more && end>MAX_OFFSET, "semantic":false, "reranked":false,
-        "explore":false, "warnings":warnings, "elapsed_ms":start.elapsed().as_secs_f64()*1000.0
-    }))
+    Ok(Page {
+        cached:None, engine:"atlas-balanced", exact_phrases:true, compressed_positions:true,
+        phrase_exact:warnings.is_empty(), partial:!warnings.is_empty(),
+        query:&q.q, results:hits, limit, offset:q.offset, candidates:count,
+        has_more:more && end<=MAX_OFFSET, window_limited:more && end>MAX_OFFSET,
+        semantic:false, reranked:false, explore:false, warnings,
+        elapsed_ms:start.elapsed().as_secs_f64()*1000.0,
+    })
 }
 
 #[cfg(test)]
@@ -984,6 +1023,15 @@ mod tests {
         let tokens=shard.lens.iter().map(|&n|n as u64).sum::<u64>();
         let query=Search{q:"sunrise".into(),offset:2,limit:3,lexical:true,evidence_only:true,..Default::default()};
         let page=search(std::slice::from_ref(&shard),&[vec![]],180,tokens,&query)?;
+        // Compare both wire representations including proof fields and scores.
+        assert!(page.get("cached").is_none());
+        let body=search_http(std::slice::from_ref(&shard),&[vec![]],180,tokens,&query)?;
+        let mut wire:Value=serde_json::from_str(&body)?;
+        let mut expected:Value=serde_json::from_str(&serde_json::to_string(&page)?)?;
+        assert_eq!(wire.as_object_mut().unwrap().remove("cached"),Some(Value::Bool(false)));
+        wire["elapsed_ms"]=Value::Null;
+        expected["elapsed_ms"]=Value::Null;
+        assert_eq!(wire,expected);
         assert_eq!(page["results"][0]["id"],138);
         assert_eq!(page["results"][2]["id"],140);
         assert_eq!(page["has_more"],true);

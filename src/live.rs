@@ -948,10 +948,28 @@ impl Reader {
         Ok(Some(reader))
     }
 
-    pub(crate) fn lookup(&self,db:&Connection,q:&Search)->Result<Option<Value>> {
+    fn pin(&self)->Arc<View> {
         // The writer only swaps an Arc here. A failed try_read would turn
         // a nanosecond collision into a scan of all unpublished documents.
-        let current=self.view.read().unwrap().clone();
+        self.view.read().unwrap().clone()
+    }
+
+    pub(crate) fn lookup_http(&self,db:&Connection,q:&Search)->Result<Option<String>> {
+        let current=self.pin();
+        if let Some(ref draft)=current.draft {
+            if let Some(body)=draft.compressed_http(db,q)? {return Ok(Some(body));}
+        }
+        // Keep the same publication pinned for all older formats.
+        let Some(mut page)=Self::lookup_page(&current,db,q)? else {return Ok(None)};
+        page["cached"]=json!(false);
+        Ok(Some(serde_json::to_string(&page)?))
+    }
+
+    pub(crate) fn lookup(&self,db:&Connection,q:&Search)->Result<Option<Value>> {
+        Self::lookup_page(&self.pin(),db,q)
+    }
+
+    fn lookup_page(current:&View,db:&Connection,q:&Search)->Result<Option<Value>> {
         if let Some(ref draft)=current.draft {return Ok(Some(draft.search(db,q)?));}
         if current.count==0 {
             if draft19::enabled(db)? { anyhow::bail!("snapshot reader is opening"); }

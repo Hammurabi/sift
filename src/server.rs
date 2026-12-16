@@ -10,89 +10,74 @@ use crate::{
 use anyhow::{anyhow, ensure, Result};
 use serde_json::json;
 use std::{
-    cell::Cell,
-    io::Write, net::{IpAddr, SocketAddr}, path::Path,
+    convert::Infallible,
+    net::{IpAddr, SocketAddr, TcpListener}, path::Path, rc::Rc, time::Duration,
     sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex}, thread, time::Instant,
 };
-use tiny_http::{Header, Method, Request, Response, Server};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    body::{Bytes, Incoming}, header, http::request::Parts, Method,
+    server::conn::http1, service::service_fn, Request, Response,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::{runtime::Builder, task::LocalSet};
+
+type Reply = Response<Full<Bytes>>;
 
 const HOME: &str = include_str!("index.html");
 const MAX_JSON: usize = 64 * 1024;
 
-fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str())
-}
-
-// Each worker writes one response at a time. Reuse only empty capacity,
-// and release oversized allocations after a large research or UI response.
-thread_local! {
-    static FRAME: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-}
-
-fn send(req: Request, status: u16, content_type: &str, body: String) {
-    let mut frame = FRAME.with(Cell::take);
-    frame.reserve(body.len() + 768);
-    let mut resp = Response::from_data(body.into_bytes()).with_status_code(status);
-    for (k,v) in [
-        ("Content-Type",content_type),("Cache-Control","no-store"),
-        ("Referrer-Policy","no-referrer"),("X-Content-Type-Options","nosniff"),
-        ("Content-Security-Policy","default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
-    ] {
-        resp.add_header(Header::from_bytes(k.as_bytes(),v.as_bytes()).unwrap());
-    }
+// Hyper owns HTTP framing, connection reuse and message boundaries. Keep
+// the body as a single owned buffer, including UTF-8 JSON and the static UI.
+fn send(status: u16, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
+    let mut reply = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     if status == 401 {
-        resp.add_header(Header::from_bytes(b"WWW-Authenticate".as_slice(), b"Bearer".as_slice()).unwrap());
+        reply = reply.header(header::WWW_AUTHENTICATE, "Bearer");
     }
-    // Encode the complete response before writing to the socket. This keeps
-    // headers and small results in one write on persistent connections.
-    if resp.raw_print(&mut frame, req.http_version().clone(), req.headers(),
-                      req.method() == &Method::Head, None).is_ok() {
-        let mut writer = req.into_writer();
-        let _ = writer.write_all(&frame).and_then(|_| writer.flush());
-    }
-    if frame.capacity() <= 16 * 1024 {
-        frame.clear();
-        FRAME.with(|slot| slot.set(frame));
-    }
+    reply.body(Full::new(body.into())).expect("static response headers")
 }
 
 fn target(uri: &str) -> (&str, &str) {
     uri.split_once('?').unwrap_or((uri, ""))
 }
 
-fn route(store: &Store, cache: &Cache, req: &mut Request) -> Result<String> {
+async fn route(store: &Store, cache: &Cache, req: &Parts, mut incoming: Incoming) -> Result<String> {
     let mut s = Search::default();
-    let bypass = req.headers().iter().any(|h| h.field.equiv("Cache-Control")
-        && h.value.as_str().split(',').any(|v| {
+    let bypass = req.headers.get_all(header::CACHE_CONTROL).iter().any(|value| {
+        value.to_str().map_or(true, |v| v.split(',').any(|v| {
             let v = v.trim();
             v.eq_ignore_ascii_case("no-cache") || v.eq_ignore_ascii_case("no-store")
                 || v.eq_ignore_ascii_case("max-age=0")
-        }));
-    let body = if req.method() == &Method::Post {
-        ensure!(
-            header(req, "Content-Type")
-                .unwrap_or_default()
-                .split(';')
-                .next()
-                == Some("application/json"),
-            "expected application/json"
-        );
-        let bytes = req
-            .body_length()
-            .ok_or_else(|| anyhow!("Content-Length required"))?;
+        }))
+    });
+    let body = if req.method == Method::POST {
+        let mime = req.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+        ensure!(mime.unwrap_or_default().split(';').next() == Some("application/json"),
+                "expected application/json");
+        let bytes: usize = req.headers.get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()).ok_or_else(|| anyhow!("Content-Length required"))?.parse()?;
         ensure!(bytes <= MAX_JSON, "request too large");
-        let mut body = vec![0; bytes];
-        req.as_reader().read_exact(&mut body)?;
+        let mut body = Vec::with_capacity(bytes);
+        while let Some(frame) = incoming.frame().await {
+            let frame = frame?;
+            if let Some(data) = frame.data_ref() {
+                ensure!(data.len() <= bytes-body.len(), "request too large");
+                body.extend_from_slice(data);
+            }
+        }
+        ensure!(body.len() == bytes, "incomplete request");
         Some(body)
     } else {
         None
     };
-    // The only mutable request access is reading a POST. After that,
-    // both path and encoded parameters can borrow the request itself.
-    let (path, params) = target(req.url());
+    let (path, params) = target(req.uri.path_and_query().map_or("", |v| v.as_str()));
     if let Some(body) = body {
         if path != "/api/search" {
             return Ok(serde_json::to_string(&research::post(&store.db, cache, bypass, path, &body)?)?);
@@ -246,11 +231,11 @@ impl Policy {
         })
     }
 
-    fn authorize(&self, req: &Request) -> bool {
+    fn authorize(&self, req: &Parts) -> bool {
         let Some(token) = self.token else { return true };
-        let mut headers = req.headers().iter().filter(|h| h.field.equiv("Authorization"));
-        let Some(auth) = headers.next() else { return false };
-        headers.next().is_none() && auth.value.as_str().split_once(' ').is_some_and(|(kind, key)| {
+        let mut headers = req.headers.get_all(header::AUTHORIZATION).iter();
+        let Some(auth) = headers.next().and_then(|v| v.to_str().ok()) else { return false };
+        headers.next().is_none() && auth.split_once(' ').is_some_and(|(kind, key)| {
             kind.eq_ignore_ascii_case("Bearer") && blake3::hash(key.as_bytes()) == token
         })
     }
@@ -278,40 +263,39 @@ impl Policy {
         origin.is_none_or(|o| o.strip_prefix("http://").is_some_and(|v| v.eq_ignore_ascii_case(host)))
     }
 
-    fn allows(&self, req: &Request) -> bool {
-        let Some(peer) = req.remote_addr() else { return false };
-        let mut host = None;
-        let mut origin = None;
-        for h in req.headers() {
-            let v = h.value.as_str();
-            if h.field.equiv("Host") {
-                if host.replace(v).is_some() { return false; }
-            } else if h.field.equiv("Origin") {
-                if origin.replace(v).is_some() { return false; }
-            } else if h.field.equiv("Sec-Fetch-Site") && v.eq_ignore_ascii_case("cross-site") {
-                return false;
-            }
-        }
-        host.is_some_and(|name| self.accepts(peer.ip(), name, origin))
+    fn allows(&self, peer: IpAddr, req: &Parts) -> bool {
+        // Accept only origin-form targets and unambiguous host/origin values.
+        if req.uri.authority().is_some() || req.uri.scheme().is_some() { return false; }
+        let mut hosts = req.headers.get_all(header::HOST).iter();
+        let Some(host) = hosts.next().and_then(|v| v.to_str().ok()) else { return false };
+        let mut origins = req.headers.get_all(header::ORIGIN).iter();
+        let Ok(origin) = origins.next().map(|v| v.to_str()).transpose() else { return false };
+        if hosts.next().is_some() || origins.next().is_some() { return false; }
+        if req.headers.get_all("sec-fetch-site").iter().any(|v| {
+            v.as_bytes().eq_ignore_ascii_case(b"cross-site")
+        }) { return false; }
+        self.accepts(peer, host, origin)
     }
 }
 
-fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
+async fn handle(store: &Store, cache: &Cache, request: Request<Incoming>, policy: &Policy,
+                peer: IpAddr) -> Reply {
     const JSON: &str = "application/json; charset=utf-8";
-    if !policy.allows(&req) {
-        return send(req, 403, JSON, json!({"error":"untrusted peer, host or origin"}).to_string());
+    let (req, body) = request.into_parts();
+    if !policy.allows(peer, &req) {
+        return send(403, JSON, json!({"error":"untrusted peer, host or origin"}).to_string());
     }
-    if req.url().len() > 8192 {
+    let uri = req.uri.path_and_query().map_or("", |v| v.as_str());
+    if uri.len() > 8192 {
         return send(
-            req,
             414,
             JSON,
             json!({"error":"request too long"}).to_string(),
         );
     }
-    let (path, _) = target(req.url());
-    if path == "/" && req.method() == &Method::Get {
-        return send(req, 200, "text/html; charset=utf-8", HOME.to_string());
+    let (path, _) = target(uri);
+    if path == "/" && req.method == Method::GET {
+        return send(200, "text/html; charset=utf-8", HOME);
     }
     let read = matches!(path, "/api/search" | "/api/stats" | "/api/suggest" | "/health"
         | "/api/document" | "/api/news" | "/api/trending" | "/api/changes" | "/api/metrics");
@@ -319,15 +303,13 @@ fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
         | "/api/batch" | "/api/similar" | "/api/verify" | "/api/explain");
     if !read && !post {
         return send(
-            req,
             404,
             JSON,
             json!({"error":"unknown endpoint"}).to_string(),
         );
     }
-    if !(read && req.method() == &Method::Get || post && req.method() == &Method::Post) {
+    if !(read && req.method == Method::GET || post && req.method == Method::POST) {
         return send(
-            req,
             405,
             JSON,
             json!({"error":"method not allowed"}).to_string(),
@@ -337,15 +319,15 @@ fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
         policy.requests.fetch_add(1, Relaxed);
         if !policy.authorize(&req) {
             policy.denied.fetch_add(1, Relaxed);
-            return send(req, 401, JSON, json!({"error":"bearer key required"}).to_string());
+            return send(401, JSON, json!({"error":"bearer key required"}).to_string());
         }
         if !policy.admit() {
             policy.limited.fetch_add(1, Relaxed);
-            return send(req, 429, JSON, json!({"error":"API rate limit reached"}).to_string());
+            return send(429, JSON, json!({"error":"API rate limit reached"}).to_string());
         }
     }
     if path == "/api/metrics" {
-        return send(req, 200, JSON, json!({
+        return send(200, JSON, json!({
             "uptime_s":policy.started.elapsed().as_secs(),
             "requests":policy.requests.load(Relaxed),
             "unauthorized":policy.denied.load(Relaxed),
@@ -353,9 +335,9 @@ fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
             "rpm_limit":policy.rpm, "query_cache":cache.stats(),
         }).to_string());
     }
-    match route(store, cache, &mut req) {
-        Ok(value) => send(req, 200, JSON, value),
-        Err(err) => send(req, 400, JSON, json!({"error":err.to_string()}).to_string()),
+    match route(store, cache, &req, body).await {
+        Ok(value) => send(200, JSON, value),
+        Err(err) => send(400, JSON, json!({"error":err.to_string()}).to_string()),
     }
 }
 
@@ -383,7 +365,8 @@ pub fn listen_with_access(
     let readers = (0..workers)
         .map(|_| Store::reader(dir))
         .collect::<Result<Vec<_>>>()?;
-    let server = Arc::new(Server::http(addr).map_err(|e| anyhow!("{e}"))?);
+    let socket = TcpListener::bind(addr)?;
+    socket.set_nonblocking(true)?;
     eprintln!("SIFT / http://{} / {workers} workers", policy.direct[0]);
     if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
         eprintln!("LAN search uses plain HTTP. Use a trusted network only.");
@@ -393,14 +376,47 @@ pub fn listen_with_access(
     cache.atlas = crate::live::Reader::follow(&readers[0])?;
     let cache = Arc::new(cache);
     let mut joins = Vec::new();
+    // Each worker accepts directly from one shared kernel listen queue.
+    // A connection stays on the accepting worker with its SQLite reader.
+    // Idle keep-alive sockets yield to the other connections on that worker.
+    let mut prepared = Vec::with_capacity(workers);
     for store in readers {
-        let server = server.clone();
+        let runtime = Builder::new_current_thread().enable_io().enable_time().build()?;
+        let listener = {
+            let _guard = runtime.enter();
+            tokio::net::TcpListener::from_std(socket.try_clone()?)?
+        };
+        prepared.push((runtime, listener, store));
+    }
+    for (runtime, listener, store) in prepared {
         let policy = policy.clone();
         let cache = cache.clone();
         joins.push(thread::spawn(move || {
-            for request in server.incoming_requests() {
-                handle(&store, &cache, request, &policy);
-            }
+            let store = Rc::new(store);
+            LocalSet::new().block_on(&runtime, async move {
+                loop {
+                    let (stream, peer) = match listener.accept().await {
+                        Ok(pair) => pair,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
+                    let _ = stream.set_nodelay(true);
+                    let policy = policy.clone();
+                    let cache = cache.clone();
+                    let store = store.clone();
+                    tokio::task::spawn_local(async move {
+                        let service = service_fn(|request| async {
+                            Ok::<_, Infallible>(handle(&store, &cache, request, &policy, peer.ip()).await)
+                        });
+                        let _ = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(30))
+                            .serve_connection(TokioIo::new(stream), service).await;
+                    });
+                }
+            });
         }));
     }
     Ok(joins)
@@ -416,6 +432,26 @@ mod tests {
         assert_eq!(target("/api/search?"), ("/api/search", ""));
         assert_eq!(target("/api/search?q=lake?%3F+bay&lexical=true"),
                    ("/api/search", "q=lake?%3F+bay&lexical=true"));
+    }
+
+    #[test]
+    fn ambiguous_request_headers_are_refused() -> Result<()> {
+        let addr: SocketAddr = "127.0.0.1:8787".parse()?;
+        let mut policy = Policy::new(addr, Access::default())?;
+        policy.token = Some(blake3::hash(b"test"));
+        let (mut parts,_) = Request::builder().uri("/api/search?q=a")
+            .header(header::HOST, "127.0.0.1:8787")
+            .header(header::ORIGIN, "http://127.0.0.1:8787")
+            .header(header::AUTHORIZATION, "Bearer test").body(())?.into_parts();
+        assert!(policy.allows(addr.ip(), &parts) && policy.authorize(&parts));
+        parts.headers.append(header::AUTHORIZATION, "Bearer test".parse()?);
+        assert!(!policy.authorize(&parts));
+        parts.headers.append(header::ORIGIN, "http://127.0.0.1:8787".parse()?);
+        assert!(!policy.allows(addr.ip(), &parts));
+        parts.headers.remove(header::ORIGIN);
+        parts.headers.append(header::HOST, "127.0.0.1:8787".parse()?);
+        assert!(!policy.allows(addr.ip(), &parts));
+        Ok(())
     }
 
     #[test]

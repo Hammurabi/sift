@@ -201,14 +201,24 @@ impl View {
     pub(crate) fn generation(&self)->i64 {self.generation}
 
     pub(crate) fn search(&self,db:&Connection,q:&Search)->Result<Value> {
-        let clock=|| -> Result<i64> {
-            Ok(db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?
-                .query_row([],|r|r.get(0))?)
-        };
-        let score=|visible:&Visibility| match self.format {
+        self.with_visibility(db,|visible| match self.format {
             Format::Projected=>atlas16::search_draft(&self.memory,&visible.masks,visible.documents,visible.tokens,q),
             Format::Positional=>atlas16::exact::search(&self.disk,&visible.masks,visible.documents,visible.tokens,q),
             Format::Compressed=>atlas16::compact25::search(&self.compressed,&visible.masks,visible.documents,visible.tokens,q),
+        })
+    }
+
+    pub(crate) fn compressed_http(&self,db:&Connection,q:&Search)->Result<Option<String>> {
+        if self.format!=Format::Compressed {return Ok(None);}
+        self.with_visibility(db,|visible| atlas16::compact25::search_http(
+            &self.compressed,&visible.masks,visible.documents,visible.tokens,q
+        )).map(Some)
+    }
+
+    fn with_visibility<T>(&self,db:&Connection,score:impl Fn(&Visibility)->Result<T>)->Result<T> {
+        let clock=|| -> Result<i64> {
+            Ok(db.prepare_cached("SELECT invalidated FROM atlas_clock WHERE id=1")?
+                .query_row([],|r|r.get(0))?)
         };
         // Keep the steady-state query free of SQLite body reads. A withdrawal
         // concurrent with ranking forces a fresh, transaction-pinned rerank.
