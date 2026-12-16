@@ -37,6 +37,20 @@ BASELINE21 = "833d677bd2400ab67ba7f60d5d7d609f9005a26c"
 GROUPS = ("ordinary", "strict", "terms", "phrases")
 LONG = (4, 8, 12)
 BATCH = g.BATCH
+# Between successful archived 0.21a and 0.23a runs, fixed before scoring.
+EPOCH = 1797379200  # 2026-12-16 00:00 UTC
+
+
+def reader_env(root, epoch=EPOCH):
+    return g.RUNTIME["ENV"] | {"LD_PRELOAD": str(root/"clock24.so"), "SIFT_BENCHMARK_EPOCH": str(epoch)}
+
+
+def prepare_clock(root):
+    source = Path(__file__).with_name("clock24.c")
+    subprocess.run(["cc", "-O2", "-fPIC", "-shared", source, "-o", root/"clock24.so", "-ldl"], check=True)
+    subprocess.run([sys.executable, "-I", "-c",
+        f"import time; t=time.monotonic(); time.sleep(.025); assert time.time()=={EPOCH} and time.monotonic()>t"],
+        env=reader_env(root), check=True)
 
 
 def previous(cohort):
@@ -235,15 +249,18 @@ def probe(get, n, name, source, samples, reference, result, old, save):
             reference[mode] = hits
             query_hash = sha256(json.dumps(queries).encode()).hexdigest()
             target[mode] = dict(full=profile, query_sha256=query_hash)
+            save()
             prior = expected[mode]
-            require(query_hash == prior["query_sha256"] and profile["ordered_sha256"] == prior["ordered_sha256"]
-                    and len(queries) == prior["queries"] and sum(map(len,hits)) == prior["baseline_hits"],
-                    f"0.22a {mode} probes or positional answer changed")
+            # Preserve the remaining diagnostic measurements if the
+            # control drifts, but reject this report before completion.
+            if (query_hash != prior["query_sha256"] or profile["ordered_sha256"] != prior["ordered_sha256"]
+                    or len(queries) != prior["queries"] or sum(map(len,hits)) != prior["baseline_hits"]):
+                result.setdefault("reference_drift", []).append("0.22a "+mode)
             if mode in GROUPS:
                 oldgroup = old["audit"][mode]
-                require(oldgroup["query_sha256"] == query_hash and
-                        oldgroup.get("engines", oldgroup)["full"]["ordered_sha256"] == profile["ordered_sha256"],
-                        f"0.21a {mode} probes or positional answer changed")
+                if (oldgroup["query_sha256"] != query_hash or
+                        oldgroup.get("engines", oldgroup)["full"]["ordered_sha256"] != profile["ordered_sha256"]):
+                    result.setdefault("reference_drift", []).append("0.21a "+mode)
         else:
             require(profile["atlas_queries"] == len(queries), "candidate fallback")
             agreement = compare(reference[mode], hits)
@@ -276,6 +293,17 @@ def audit(root, engines, result, old, probes, save):
         source = g.Lookup(db)
         # Each engine gets a separate directory. Do not overlap reader processes.
         # g.serve waits for process exit before we start the following reader.
+        # A separate positional pass demonstrates the effect of the
+        # clock on the original failed run. Never use it to pick queries,
+        # a timing sample, or the epoch of the measured comparison.
+        if n == 1_000_000:
+            failed_epoch = 1797397020  # 04:57 UTC, first unpinned attempt
+            with g.serve(engines["full"], root/"full", False,
+                         reader_env=reader_env(root, failed_epoch)) as (get, _):
+                _, diag = rankings(get, probes, source)
+            result["clock_diagnostic"] = dict(epoch=failed_epoch,
+                query_sha256=sha256(json.dumps(probes).encode()).hexdigest(), **diag)
+            save()
         for name in ("full", "prior", "current", "restart"):
             role = "current" if name == "restart" else name
             binary, store = engines[role], root/role
@@ -284,7 +312,7 @@ def audit(root, engines, result, old, probes, save):
             if name == "restart":
                 stats.update(g.directory(store), source_replayed_bytes=0)
             t0 = time.monotonic()
-            with g.serve(binary, store, snapshot) as (get, process):
+            with g.serve(binary, store, snapshot, reader_env=reader_env(root)) as (get, process):
                 if snapshot:
                     stats["reader"] = ready(get, n)
                     stats["serving"] = g.directory(store)
@@ -336,7 +364,7 @@ def updates(root, candidate, probes, n):
         patch = Path(tmp)/"edit.jsonl"
         patch.write_text(json.dumps(dict(url=url, timestamp=ts+1, title="Iridescent morning",
             text="Luminous aurora and zircolumina light the northern sky.", quality=.9, lang="en")) + "\n")
-        with g.serve(candidate, store, True) as (get, _):
+        with g.serve(candidate, store, True, reader_env=reader_env(root)) as (get, _):
             ready(get, n)
             require(not search(get, marker)["results"], "marker existed before edit")
             query = next(q for q in probes if (rows := search(get, q)["results"])
@@ -460,6 +488,8 @@ def finish(root, engines, data, old, probes, save):
                       (b if field=="peak_bytes" else b["current"])[field]]
             data["checks"]["all_batches_"+field+"_no_growth"] = not failed
             data.setdefault("larger_batches", {})[field] = failed
+    save()
+    require(not data.get("reference_drift"), "changed probes or rankings " + str(data.get("reference_drift")))
     data["complete"] = True
     save()
 
@@ -523,7 +553,8 @@ def main():
         require(not args.output.exists() and not root.exists(), "use a fresh private workspace and output")
         root.mkdir(parents=True)
         objects = []
-    data = dict(revision=revision, baseline_revision=PREVIOUS, versions=versions,
+    prepare_clock(root)
+    data = dict(reader_epoch=EPOCH, revision=revision, baseline_revision=PREVIOUS, versions=versions,
                 baseline21=BASELINE21, control22=CONTROL22, compared_with=old["revision"], suite=args.suite, complete=False, merge_eligible=False,
                 objects=objects, ram_mib=4096, flags=WRITE)
 
