@@ -151,7 +151,9 @@ impl Cache {
             if let Some(mut page)=reader.lookup(db,options)? {
                 self.metrics.bypasses.fetch_add(1,Relaxed);
                 page["cached"]=json!(false);
-                return Ok(page.to_string());
+                // Write UTF-8 bytes directly. Value's Display adapter would
+                // route every fragment of every hit through fmt::Formatter.
+                return Ok(serde_json::to_string(&page)?);
             }
         }
         let eligible = self.metrics.limit > 0 && !bypass && db.is_autocommit()
@@ -165,7 +167,7 @@ impl Cache {
             self.metrics.bypasses.fetch_add(1, Relaxed);
             let mut reply = query::search(db, options)?;
             reply["cached"] = json!(false);
-            return Ok(reply.to_string());
+            return Ok(serde_json::to_string(&reply)?);
         }
         let key = *blake3::hash(&serde_json::to_vec(options)?).as_bytes();
         // Hits share a prefix, but assemble their own reply outside the lock.

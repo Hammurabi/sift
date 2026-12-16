@@ -239,6 +239,8 @@ impl View {
             "tokens":visible.tokens,"segments":self.segments.len(),"disk":self.format.is_exact(),
             "snapshot_version":self.format as i64,"exact_phrases":self.format.is_exact(),
             "compressed_positions":self.format==Format::Compressed,
+            "positional_bytes":self.compressed.iter().map(|s|s.positional_bytes()).sum::<usize>(),
+            "excerpt_bytes":self.compressed.iter().map(|s|s.excerpt_bytes()).sum::<usize>(),
             "resident_positions":self.format==Format::Compressed,
             "grammar_segments":self.disk.iter().filter(|d|d.uses_grammar()).count(),
             "routing_groups":self.segments.len(),"resident_bytes_estimate":bytes,

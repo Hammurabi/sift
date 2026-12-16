@@ -204,6 +204,97 @@ struct Decoded {
 struct Column {
     spans: Vec<Decoded>,
     mean: f64,
+    bands: Option<Bands>,
+}
+
+// Pack immutable raw frequencies across ranges into coarse impact bands.
+// The two ordinals still address the original document. No rank, live
+// frequency, lexical score, boost or answer is saved. Within a band rows
+// have arbitrary order. The full-precision ranker resolves every tie.
+const CELLS:usize = 256;
+#[derive(Clone,Copy,Default)]
+struct Occurrence { segment:u16, doc:u16, length:u32, weight:u32 }
+struct Bands {
+    rows:Box<[Occurrence]>,
+    // Cumulative count in cells >= i. Short lists use a plain scan.
+    counts:Box<[u32]>,
+}
+
+impl Bands {
+    fn build(segments:&[Arc<Shard>], spans:&[Decoded], mean:f64,
+             size:&mut usize, limit:usize)->Option<Self> {
+        let n=spans.iter().map(|s|s.rows.len()).sum::<usize>();
+        let cells=if n>=128 { CELLS } else { 0 };
+        let bytes=n.checked_mul(std::mem::size_of::<Occurrence>())?.checked_add(4*cells+64)?;
+        // Limit optional duplication to a small fraction per column. Large
+        // columns still have the independent per-range suffix envelopes.
+        if segments.len()>65536 || bytes>limit/8 || bytes>limit-*size
+            || segments.iter().any(|s|s.ids.len()>65536) {return None;}
+        let mut offsets=[0u32;CELLS];
+        let cell=|length:u32,w:u32| {
+            let tf=w as f64/5.0;
+            ((CELLS as f64 * tf / (tf + penalty(length,mean))) as usize).min(CELLS-1)
+        };
+        let mut counts=vec![0u32;cells];
+        if cells>0 {
+            for (s,span) in segments.iter().zip(spans) {
+                for &(doc,w) in &span.rows {counts[cell(s.lens[doc as usize],w)]+=1;}
+            }
+            let mut cursor=0;
+            for i in (0..cells).rev() {
+                offsets[i]=cursor;
+                cursor+=counts[i];
+                counts[i]=cursor;
+            }
+        }
+        let mut rows=vec![Occurrence::default();n];
+        for (i,(s,span)) in segments.iter().zip(spans).enumerate() {
+            for &(doc,weight) in &span.rows {
+                let length=s.lens[doc as usize];
+                let b=if cells>0 {cell(length,weight)} else {0};
+                let j=offsets[b] as usize;
+                offsets[b]+=1;
+                rows[j]=Occurrence{segment:i as u16,doc:doc as u16,length,weight};
+            }
+        }
+        *size+=bytes;
+        Some(Self {rows:rows.into_boxed_slice(),counts:counts.into_boxed_slice()})
+    }
+
+    fn prefix(&self, wanted:usize)->&[Occurrence] {
+        let count=self.rows.len();
+        if self.counts.is_empty() || count<=wanted {return &self.rows;}
+        // For a common live mean the BM25 factor is proportional to
+        // x=tf/(tf+penalty). If k documents occupy cells >= b, their
+        // minimum x is b/CELLS. A document below b/1.201 cannot reach
+        // the boosted top k, since boosts lie in [1,1.20]. Independently,
+        // anything below the WINDOW-th lexical bin cannot be promoted.
+        // Retain an extra cell for rounding in both strict comparisons.
+        let band=|k:usize|self.counts.partition_point(|&n|n as usize>=k).saturating_sub(1);
+        let cut=(band(wanted)*1000/1201).max(band(WINDOW)).saturating_sub(1);
+        &self.rows[..self.counts[cut] as usize]
+    }
+
+    fn rank(&self,segments:&[Arc<Shard>],docs:u64,avg:f64,wanted:usize)
+        ->Result<(Vec<Point>,usize)> {
+        let count=self.rows.len();
+        ensure!(count as u64<=docs,"overlapping exact runs");
+        let idf=packed::inverse_frequency(docs,count as u64);
+        let prefix=self.prefix(wanted);
+        let mut best=Vec::with_capacity(prefix.len().min(2*WINDOW));
+        let mut tail=None;
+        for r in prefix {
+            let segment=r.segment as usize;
+            let doc=r.doc as u32;
+            let score=idf*packed::saturation(r.weight,penalty(r.length,avg));
+            let p=Point{id:segments[segment].ids[doc as usize],score,segment,doc};
+            if tail.is_some_and(|b|cmp(&p,&b)!=Ordering::Less){continue;}
+            best.push(p);
+            if best.len()==2*WINDOW {tail=trim(&mut best);}
+        }
+        trim(&mut best);
+        Ok((best,count.min(WINDOW)))
+    }
 }
 impl Column {
     fn valid(&self, segments:&[Arc<Shard>]) -> bool {
@@ -330,7 +421,8 @@ fn posting(segments:&[Arc<Shard>], atom:&Atom, mean:f64) -> Result<Option<Arc<Co
         if size>limit {return Ok(None);}
         spans.push(Decoded{owner:Arc::downgrade(seg),rows,bounds});
     }
-    let result=Arc::new(Column{spans,mean});
+    let bands=Bands::build(segments,&spans,mean,&mut size,limit);
+    let result=Arc::new(Column{spans,mean,bands});
     let mut state=pool.lock().unwrap_or_else(|e|e.into_inner());
     // Another request may have installed this key while we decoded it.
     state.remove(&key);
@@ -349,6 +441,11 @@ fn posting(segments:&[Arc<Shard>], atom:&Atom, mean:f64) -> Result<Option<Arc<Co
 // frequency. Recompute it and the exact BM25 normalization on every call.
 fn single(segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, avg:f64, col:&Column,
           wanted:usize) -> Result<(Vec<Point>,usize)> {
+    if col.mean==avg && masks.iter().all(Vec::is_empty) {
+        if let Some(bands)=&col.bands {
+            return bands.rank(segments,docs,avg,wanted);
+        }
+    }
     let mut count=0usize;
     for (span,mask) in col.spans.iter().zip(masks) {
         count+=if mask.is_empty() {span.rows.len()} else {
@@ -453,6 +550,9 @@ fn flat<const N:usize>(segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, avg:f
         let Some(col)=posting(segments,atom,avg)? else {return Ok(None);};
         let mut df=0u64;
         let mut bytes=256+col.spans.capacity()*(std::mem::size_of::<Decoded>()+64);
+        if let Some(b)=&col.bands {
+            bytes+=b.rows.len()*std::mem::size_of::<Occurrence>() + b.counts.len()*4+64;
+        }
         for (span,mask) in col.spans.iter().zip(masks) {
             bytes+=8*(span.rows.len()+span.bounds.len());
             let live=if mask.is_empty() {span.rows.len()} else {
@@ -630,46 +730,65 @@ pub(super) fn search(
         && (q.lexical || (std::env::var_os("SIFT_EMBED_URL").is_none()
             && std::env::var_os("SIFT_RERANK_URL").is_none()));
     let mut warnings = Vec::new();
-    let wanted=if q.evidence_only {WINDOW} else {end+1};
-    let (points,count) = match &plan.expression {
-        Some(expr) if supported => rank(segments, masks, docs, tokens, &plan.atoms()?, expr, wanted)?,
-        _ => {
-            warnings.push("This query requires capabilities absent from the exact lexical snapshot.");
-            (Vec::new(),0)
-        }
-    };
+    // The same lexical WINDOW precedes boosting on every pass. A short,
+    // exact boosted prefix is sufficient for strict pages as soon as the
+    // (offset + limit + 1)-th proof is present. If necessary evaluate the
+    // complete window again, discarding all provisional hits so even a
+    // change of the freshness clock cannot mix two orderings.
+    let mut wanted=if q.evidence_only {
+        if matches!(plan.expression.as_ref(),Some(Expr::Atom(0))) {
+            (3*(end+1)).min(WINDOW)
+        } else {WINDOW}
+    } else {end+1};
+    let expression=plan.expression.as_ref().filter(|_|supported);
+    if expression.is_none() {
+        warnings.push("This query requires capabilities absent from the exact lexical snapshot.");
+    }
+    let atoms=if expression.is_some() {plan.atoms()?} else {Vec::new()};
     let mut anchors = plan.terms.clone();
     if q.arabic { anchors.extend(plan.literals.iter().map(|l| l.text.to_lowercase())); }
     anchors.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut hits = Vec::with_capacity(limit);
-    let mut verified = 0;
-    for p in points.iter().skip(if q.evidence_only { 0 } else { q.offset }) {
-        if !q.evidence_only && hits.len() == limit { break; }
-        let shard=&segments[p.segment];
-        let ordinal=p.doc as usize;
-        let d=&shard.docs[ordinal];
-        let display=shard.display(ordinal)?;
-        let range=display.lead.range(&display.text,&anchors);
-        // No disjoint quotes exist in this view. The complete retained
-        // source span is always checked by the same literal verifier.
-        let proof=if q.evidence || q.evidence_only {
-            super::super::evidence::inspect(&plan,range.clone(),&d.title,&d.url,&display.text,
-                &d.tier,blake3::Hash::from(d.digest).to_hex().to_string(),q.evidence_only)
-        } else {None};
-        if q.evidence_only {
-            if proof.is_none() { continue; }
-            verified += 1;
-            if verified > end { break; }
-            if verified <= q.offset { continue; }
+    let (hits,count,more)=loop {
+        let (points,count)=match expression {
+            Some(expr)=>rank(segments,masks,docs,tokens,&atoms,expr,wanted)?,
+            None=>(Vec::new(),0),
+        };
+        let mut hits = Vec::with_capacity(limit);
+        let mut verified = 0;
+        for p in points.iter().skip(if q.evidence_only { 0 } else { q.offset }) {
+            if !q.evidence_only && hits.len() == limit { break; }
+            let shard=&segments[p.segment];
+            let ordinal=p.doc as usize;
+            let d=&shard.docs[ordinal];
+            if q.evidence_only && !matches!(d.tier.as_str(),"full"|"passage") {continue;}
+            let display=shard.display(ordinal)?;
+            let range=display.lead.range(&display.text,&anchors);
+            // No disjoint quotes exist in this view. The complete retained
+            // source span is always checked by the same literal verifier.
+            let proof=if q.evidence || q.evidence_only {
+                super::super::evidence::inspect(&plan,range.clone(),&d.title,&d.url,&display.text,
+                    &d.tier,blake3::Hash::from(d.digest).to_hex().to_string(),q.evidence_only)
+            } else {None};
+            if q.evidence_only {
+                if proof.is_none() { continue; }
+                verified += 1;
+                if verified > end { break; }
+                if verified <= q.offset { continue; }
+            }
+            let snippet=crate::passage::render(&display.text,range);
+            hits.push(Hit {
+                id: p.id, url: d.url.clone(), title: d.title.clone(), lang: d.lang.clone(), tier: d.tier.clone(),
+                timestamp: d.timestamp, score: p.score, seo: d.seo, pagerank: d.pagerank,
+                snippet, evidence: proof, source_group: None,
+            });
         }
-        let snippet=crate::passage::render(&display.text,range);
-        hits.push(Hit {
-            id: p.id, url: d.url.clone(), title: d.title.clone(), lang: d.lang.clone(), tier: d.tier.clone(),
-            timestamp: d.timestamp, score: p.score, seo: d.seo, pagerank: d.pagerank,
-            snippet, evidence: proof, source_group: None,
-        });
-    }
-    let more = if q.evidence_only { verified > end } else { points.len() > end };
+        let more = if q.evidence_only { verified > end } else { points.len() > end };
+        if q.evidence_only && !more && wanted<WINDOW && points.len()<count {
+            wanted=WINDOW;
+            continue;
+        }
+        break (hits,count,more);
+    };
     Ok(json!({
         "engine":"atlas-balanced", "exact_phrases":true, "compressed_positions":true,
         "phrase_exact":warnings.is_empty(),
@@ -815,6 +934,67 @@ mod tests {
     }
 
     #[test]
+    fn band_prefix_retains_lexical_and_boosted_cutoff_ties() {
+        for n in [129, 1101, 4096, 30000] {
+            let mut rows=Vec::new();
+            let mut counts=vec![0u32;CELLS];
+            for i in 0..n {
+                // Many ties, plus values immediately inside band boundaries.
+                let b=if i%7==0 {252} else {(i*113+47)%CELLS};
+                counts[b]+=1;
+                rows.push(Occurrence {segment:0,doc:i as u16,length:b as u32,weight:5});
+            }
+            rows.sort_unstable_by_key(|r|std::cmp::Reverse(r.length));
+            for i in (0..CELLS-1).rev() {counts[i]+=counts[i+1];}
+            let col=Bands{rows:rows.into_boxed_slice(),counts:counts.into_boxed_slice()};
+            let eval=|slice:&[Occurrence],k:usize| {
+                let mut scores=slice.iter().map(|r|Point {
+                    id:(n-r.doc as usize) as i64,segment:0,doc:r.doc as u32,
+                    score:(r.length as f64 + if r.doc%2==0 {0.0} else {0.999999999}) / CELLS as f64
+                }).collect::<Vec<_>>();
+                scores.sort_unstable_by(cmp);
+                scores.truncate(WINDOW);
+                for p in &mut scores {
+                    if p.doc%3!=0 {p.score*=1.20;}
+                }
+                scores.sort_unstable_by(cmp);
+                scores.iter().take(k).map(|p|(p.id,p.score.to_bits())).collect::<Vec<_>>()
+            };
+            for k in [1,11,40,100,WINDOW] {
+                assert_eq!(eval(col.prefix(k),k),eval(&col.rows,k),"n={n} k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn strict_page_expands_past_non_evident_high_scores()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let path=dir.path().join("atlas.sft");
+        let raw=(0..180).map(|i|store::Document {
+            url:format!("https://example.test/{i}"),quality:if i<135 {0.2} else {0.9},
+            timestamp:i64::MAX,
+            text:if i<135 {"sunrise ".repeat(200)} else {"sunrise ".to_owned()+&"generic ".repeat(199)},
+            ..Default::default()
+        }).collect::<Vec<_>>();
+        let digests=raw.iter().map(|d|crate::draft_words::digest(&d.text)).collect::<Vec<_>>();
+        let bytes=super::super::encode(&raw,&digests,&vec![(0.0,0.0);raw.len()])?;
+        let hash=blake3::hash(&bytes).to_hex().to_string();
+        std::fs::write(&path,&bytes)?;
+        let shard=Arc::new(Shard::open(&path,(1..=180).collect(),&hash,&mut Default::default())?);
+        let tokens=shard.lens.iter().map(|&n|n as u64).sum::<u64>();
+        let query=Search{q:"sunrise".into(),offset:2,limit:3,lexical:true,evidence_only:true,..Default::default()};
+        let page=search(std::slice::from_ref(&shard),&[vec![]],180,tokens,&query)?;
+        assert_eq!(page["results"][0]["id"],138);
+        assert_eq!(page["results"][2]["id"],140);
+        assert_eq!(page["has_more"],true);
+        assert_eq!(page["partial"],false);
+        let last=search(&[shard],&[vec![]],180,tokens,&Search{offset:43,..query})?;
+        assert_eq!(last["results"].as_array().unwrap().len(),2);
+        assert_eq!(last["has_more"],false);
+        Ok(())
+    }
+
+    #[test]
     fn warm_append_retire_and_mask_match_full_lexical_window() -> Result<()> {
         use super::super::{Doc,volatile};
         fn shard(first: i64, size: usize, pad: usize) -> Result<Arc<Shard>> {
@@ -827,7 +1007,7 @@ mod tests {
                     timestamp:i64::MAX, seo:(i%2) as f64, pagerank:(i%3) as f64/2.0,
                     ..Doc::default() }).collect();
             Ok(Arc::new(Shard {ids:(first..first+size as i64).collect(),
-                lens,docs,index,display:vec![Box::default();size],bytes:0,_grant:Default::default()}))
+                lens,docs,index,display:Default::default(),bytes:0,_grant:Default::default()}))
         }
         let query = atom("warmprobe",None);
         let mut segments = vec![shard(1,2700,1)?];
@@ -893,7 +1073,7 @@ mod tests {
                 timestamp:i64::MAX,seo:(i%2) as f64,pagerank:(i%3) as f64/2.0,
                 ..Doc::default()}).collect();
             Ok(Arc::new(Shard{ids:(first..first+n as i64).collect(),docs,lens,index,
-                display:vec![Box::default();n],bytes:0,_grant:Default::default()}))
+                display:Default::default(),bytes:0,_grant:Default::default()}))
         }
         use crate::matcher::Expr::{And,Atom as A,Not,Or};
         let a=atom("stone",None);

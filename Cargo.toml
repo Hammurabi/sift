@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.25.0-alpha.1"
+version = "0.26.0-alpha.1"
 edition = "2021"
 description = "Local-first web search, from a compressed WET stream to ranked evidence"
 repository = "https://github.com/Hammurabi/sift"
@@ -13,6 +13,9 @@ blake3 = "1"
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1"
+foldhash = "0.2"
+hashbrown = { version = "0.16", default-features = false }
+memchr = "2"
 quick-xml = "0.38"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "brotli", "deflate", "json"] }
 ring = "0.17"

@@ -35,6 +35,18 @@ pub(crate) fn dictionary_key(raw: &[u8]) -> Result<Cow<'_, str>> {
 thread_local! {
     // Keep the connection and tokenizer private to the calling thread.
     static SCRATCH: Cell<Option<Unicode61>> = const { Cell::new(None) };
+    static WORD_BUFFER: Cell<WordBuffer> = const {
+        Cell::new(WordBuffer { text: String::new(), lengths: Vec::new() })
+    };
+}
+
+// SQLite may reuse the folded bytes immediately after each callback. Save
+// them contiguously, with exact byte lengths so even embedded delimiters
+// cannot invent or merge a token. The longest repaired key is 32,771 bytes.
+#[derive(Default)]
+struct WordBuffer {
+    text: String,
+    lengths: Vec<u16>,
 }
 
 // Invoke the tokenizer that backs the positional index directly. Inserting a
@@ -91,6 +103,18 @@ impl Unicode61 {
         ensure!(rc == ffi::SQLITE_OK, "unicode61 tokenization failed ({rc})");
         Ok(words)
     }
+
+    fn tokenize_flat(&mut self, text: &str, out: &mut WordBuffer) -> Result<()> {
+        let tokenize = self.methods.xTokenize.context("missing unicode61 tokenizer")?;
+        // SAFETY: FTS5_TOKENIZE_DOCUMENT is synchronous and only collect_flat
+        // accesses the exclusively borrowed output until xTokenize returns.
+        let rc = unsafe {
+            tokenize(self.handle, ptr::from_mut(out).cast(), 4,
+                     text.as_ptr().cast(), text.len().try_into()?, Some(collect_flat))
+        };
+        ensure!(rc == ffi::SQLITE_OK, "unicode61 tokenization failed ({rc})");
+        Ok(())
+    }
 }
 
 impl Drop for Unicode61 {
@@ -114,6 +138,22 @@ unsafe extern "C" fn collect_token(ctx: *mut c_void, _: c_int, term: *const c_ch
         let raw = unsafe { std::slice::from_raw_parts(term.cast::<u8>(), (len as usize).min(32_768)) };
         let Ok(key) = dictionary_key(raw) else { return ffi::SQLITE_ERROR; };
         unsafe { (*ctx.cast::<Vec<String>>()).push(key.into_owned()); }
+        ffi::SQLITE_OK
+    }).unwrap_or(ffi::SQLITE_ERROR)
+}
+
+unsafe extern "C" fn collect_flat(ctx: *mut c_void, _: c_int, term: *const c_char,
+                                 len: c_int, _: c_int, _: c_int) -> c_int {
+    if term.is_null() || len <= 0 { return ffi::SQLITE_ERROR; }
+    std::panic::catch_unwind(|| {
+        // SAFETY: tokenize_flat supplies the live WordBuffer. The folded
+        // term belongs to FTS5 and is readable for this callback only.
+        let raw = unsafe { std::slice::from_raw_parts(term.cast::<u8>(), (len as usize).min(32_768)) };
+        let Ok(key) = dictionary_key(raw) else { return ffi::SQLITE_ERROR; };
+        let Ok(length) = u16::try_from(key.len()) else { return ffi::SQLITE_ERROR; };
+        let out = unsafe { &mut *ctx.cast::<WordBuffer>() };
+        out.text.push_str(&key);
+        out.lengths.push(length);
         ffi::SQLITE_OK
     }).unwrap_or(ffi::SQLITE_ERROR)
 }
@@ -160,6 +200,58 @@ pub(crate) fn stream_words(text: &str) -> Result<Vec<String>> {
         let words = tokenizer.tokenize(text)?;
         slot.set(Some(tokenizer));
         Ok(words)
+    })
+}
+
+/// Visit the stream_words sequence with transient borrows. The visitor runs
+/// entirely in Rust, after returning the SQLite tokenizer to its slot. It
+/// can safely trigger nested tokenization while the outer buffer is in use.
+pub(crate) fn visit_words(text: &str, mut visit: impl FnMut(&str)) -> Result<()> {
+    ensure!(text.len() <= 2 << 20, "oversized token field");
+    if text.is_empty() { return Ok(()); }
+    WORD_BUFFER.with(|slot| {
+        let mut buf = slot.take();
+        if text.is_ascii() {
+            // Folding the whole field once also handles arbitrarily long
+            // words. Skip all remaining bytes of a truncated word.
+            buf.text.push_str(text);
+            buf.text.make_ascii_lowercase();
+            let mut start = 0;
+            for (i, byte) in buf.text.bytes().enumerate() {
+                if !byte.is_ascii_alphanumeric() {
+                    if start < i { visit(&buf.text[start..i.min(start + 32_768)]); }
+                    start = i + 1;
+                }
+            }
+            if start < text.len() {
+                visit(&buf.text[start..text.len().min(start + 32_768)]);
+            }
+        } else {
+            buf.text.reserve(text.len());
+            buf.lengths.reserve(text.len() / 6);
+            SCRATCH.with(|tokenizers| -> Result<()> {
+                let mut tokenizer = match tokenizers.take() {
+                    Some(t) => t,
+                    None => Unicode61::new()?,
+                };
+                tokenizer.tokenize_flat(text, &mut buf)?;
+                tokenizers.set(Some(tokenizer));
+                Ok(())
+            })?;
+            let mut start = 0;
+            for &len in &buf.lengths {
+                let end = start + usize::from(len);
+                visit(&buf.text[start..end]);
+                start = end;
+            }
+        }
+        // Avoid pinning a rare, very large document on every worker.
+        if buf.text.capacity() <= 128 << 10 && buf.lengths.capacity() <= 32 << 10 {
+            buf.text.clear();
+            buf.lengths.clear();
+            slot.set(buf);
+        }
+        Ok(())
     })
 }
 
@@ -340,6 +432,9 @@ mod tests {
             }
             db.execute("INSERT INTO atoms(atoms) VALUES('delete-all')", [])?;
             assert_eq!(stream_words(text)?, expected);
+            let mut visited = Vec::new();
+            visit_words(text, |word| visited.push(word.to_owned()))?;
+            assert_eq!(visited, expected);
             Ok(())
         };
         for width in 32_764..=32_770 {
@@ -357,6 +452,38 @@ mod tests {
             }
             compare(&text)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn visitor_matches_ascii_caps_random_fields_and_nested_calls() -> Result<()> {
+        let compare = |s: &str| -> Result<()> {
+            let mut got = Vec::new();
+            visit_words(s, |word| got.push(word.to_owned()))?;
+            assert_eq!(got, stream_words(s)?);
+            Ok(())
+        };
+        compare("")?;
+        compare("___.,\0-\nABC_\tX4y.Z\0\0q9")?;
+        for n in [32_767, 32_768, 32_769, 70_000] {
+            compare(&format!("A {} z9 {}", "B".repeat(n), "F".repeat(n)))?;
+        }
+        let mut seed = 2137u32;
+        for _ in 0..128 {
+            let text = (0..1024).map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                char::from((seed >> 25) as u8)
+            }).collect::<String>();
+            compare(&text)?;
+        }
+        let mut outer = Vec::new();
+        visit_words("Café Ω Ω بغداد", |word| {
+            compare("東京 Å_B\0C").unwrap();
+            compare("Title 123").unwrap();
+            outer.push(word.to_owned());
+        })?;
+        assert_eq!(outer, stream_words("Café Ω Ω بغداد")?);
+        assert!(visit_words(&"A".repeat((2 << 20) + 1), |_| panic!("oversized input")).is_err());
         Ok(())
     }
 

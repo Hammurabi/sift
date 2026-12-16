@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{anyhow, ensure, Result};
 use serde_json::json;
 use std::{
+    cell::Cell,
     io::Write, net::{IpAddr, SocketAddr}, path::Path,
     sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex}, thread, time::Instant,
 };
@@ -18,15 +19,22 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const HOME: &str = include_str!("index.html");
 const MAX_JSON: usize = 64 * 1024;
 
-fn header(req: &Request, name: &'static str) -> Option<String> {
+fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
     req.headers()
         .iter()
         .find(|h| h.field.equiv(name))
-        .map(|h| h.value.to_string())
+        .map(|h| h.value.as_str())
+}
+
+// Each worker writes one response at a time. Reuse only empty capacity,
+// and release oversized allocations after a large research or UI response.
+thread_local! {
+    static FRAME: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
 }
 
 fn send(req: Request, status: u16, content_type: &str, body: String) {
-    let mut frame = Vec::with_capacity(body.len() + 768);
+    let mut frame = FRAME.with(Cell::take);
+    frame.reserve(body.len() + 768);
     let mut resp = Response::from_data(body.into_bytes()).with_status_code(status);
     for (k,v) in [
         ("Content-Type",content_type),("Cache-Control","no-store"),
@@ -45,9 +53,17 @@ fn send(req: Request, status: u16, content_type: &str, body: String) {
         let mut writer = req.into_writer();
         let _ = writer.write_all(&frame).and_then(|_| writer.flush());
     }
+    if frame.capacity() <= 16 * 1024 {
+        frame.clear();
+        FRAME.with(|slot| slot.set(frame));
+    }
 }
 
-fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &str) -> Result<String> {
+fn target(uri: &str) -> (&str, &str) {
+    uri.split_once('?').unwrap_or((uri, ""))
+}
+
+fn route(store: &Store, cache: &Cache, req: &mut Request) -> Result<String> {
     let mut s = Search::default();
     let bypass = req.headers().iter().any(|h| h.field.equiv("Cache-Control")
         && h.value.as_str().split(',').any(|v| {
@@ -55,7 +71,7 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
             v.eq_ignore_ascii_case("no-cache") || v.eq_ignore_ascii_case("no-store")
                 || v.eq_ignore_ascii_case("max-age=0")
         }));
-    if req.method() == &Method::Post {
+    let body = if req.method() == &Method::Post {
         ensure!(
             header(req, "Content-Type")
                 .unwrap_or_default()
@@ -70,8 +86,16 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
         ensure!(bytes <= MAX_JSON, "request too large");
         let mut body = vec![0; bytes];
         req.as_reader().read_exact(&mut body)?;
+        Some(body)
+    } else {
+        None
+    };
+    // The only mutable request access is reading a POST. After that,
+    // both path and encoded parameters can borrow the request itself.
+    let (path, params) = target(req.url());
+    if let Some(body) = body {
         if path != "/api/search" {
-            return Ok(research::post(&store.db, cache, bypass, path, &body)?.to_string());
+            return Ok(serde_json::to_string(&research::post(&store.db, cache, bypass, path, &body)?)?);
         }
         s = serde_json::from_slice(&body)?;
     } else {
@@ -82,7 +106,7 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
                 "lang" => s.lang = v.into_owned(),
                 "limit" => s.limit = v.parse()?,
                 "offset" => s.offset = v.parse()?,
-                "category" => s.category = v.to_string(),
+                "category" => s.category = v.into_owned(),
                 "arabic" => s.arabic = v.parse()?,
                 "evidence" => s.evidence = v.parse()?,
                 "evidence_only" => s.evidence_only = v.parse()?,
@@ -111,7 +135,7 @@ fn route(store: &Store, cache: &Cache, req: &mut Request, path: &str, params: &s
         }
         _ => research::get(&store.db, path, s, params)?,
     };
-    Ok(result.to_string())
+    Ok(serde_json::to_string(&result)?)
 }
 
 /// Direct installs bind a single private address. A bridged container has
@@ -285,8 +309,7 @@ fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
             json!({"error":"request too long"}).to_string(),
         );
     }
-    let uri = req.url().to_owned();
-    let (path, params) = uri.split_once('?').unwrap_or((&uri, ""));
+    let (path, _) = target(req.url());
     if path == "/" && req.method() == &Method::Get {
         return send(req, 200, "text/html; charset=utf-8", HOME.to_string());
     }
@@ -330,7 +353,7 @@ fn handle(store: &Store, cache: &Cache, mut req: Request, policy: &Policy) {
             "rpm_limit":policy.rpm, "query_cache":cache.stats(),
         }).to_string());
     }
-    match route(store, cache, &mut req, path, params) {
+    match route(store, cache, &mut req) {
         Ok(value) => send(req, 200, JSON, value),
         Err(err) => send(req, 400, JSON, json!({"error":err.to_string()}).to_string()),
     }
@@ -386,6 +409,14 @@ pub fn listen_with_access(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_target_keeps_query_bytes_until_form_decoding() {
+        assert_eq!(target("/health"), ("/health", ""));
+        assert_eq!(target("/api/search?"), ("/api/search", ""));
+        assert_eq!(target("/api/search?q=lake?%3F+bay&lexical=true"),
+                   ("/api/search", "q=lake?%3F+bay&lexical=true"));
+    }
 
     #[test]
     fn private_bind_requires_opt_in_and_ignores_other_hosts() -> Result<()> {

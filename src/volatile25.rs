@@ -1,15 +1,13 @@
-//! Complete unicode61 postings held exclusively by a live reader.
-//! Construction uses one link per occurrence, with field restarts and
-//! sparse document hints as in the 0.22a encoder. Only a packed vocabulary,
-//! spelling bytes and the original adaptive gap streams survive the build.
-//! Nothing here accepts a path or writes an auxiliary file.
-use super::Doc;
-use crate::{posting::{self, Posting}, tokenize};
+//! Volatile index for the v6 snapshot. Body, title and URL occupy three
+//! consecutive intervals per document. A posting needs just a monotone
+//! ordinal on this tape. No term by document matrix is built or stored.
+//! A 64-token directory maps back to the original field and position.
+use super::{Doc,lexicon::{Lexicon, Word}};
+use crate::tokenize;
 #[cfg(test)]
 use crate::store::Document;
-use std::borrow::Cow;
 use anyhow::{ensure, Result};
-use std::collections::{hash_map::{Entry, RandomState}, HashMap};
+use foldhash::fast::RandomState;
 use std::hash::BuildHasher;
 use std::mem::size_of;
 
@@ -21,155 +19,192 @@ const MAX_TOKENS: usize = 1 << 24;
 const MAX_WORDS: usize = 2_000_000;
 const GROUP: usize = 12;
 
-/// The low bits address the concatenated spelling and posting bytes.
-/// The remaining high bits reject most misses before touching that buffer.
-/// Every successful lookup still compares the complete spelling.
+#[derive(Default,Clone,Copy)]
+struct Chain {
+    first: u32,
+    last: u32,
+    count: u32,
+    log_sum: u32,
+}
+
+/// Each gap g >= 1 has a k-bit residue of g-1 and a positive quotient q.
+/// Encode q using a zero prefix, a stop bit and the remaining binary digits.
+/// The number of bits is 1 + k + 2*floor(log2(q)). Using log gap statistics
+/// rather than an arithmetic mean keeps rare large jumps from dominating k.
+/// No estimation error affects any reconstructed ordinal.
+fn emit(chain: Chain, links: &[u32], out: &mut Vec<u8>) {
+    if chain.count == 1 {
+        out.extend_from_slice(&chain.first.to_le_bytes()[..3]);
+        return;
+    }
+    let start = out.len();
+    let k = (chain.log_sum / chain.count).saturating_sub(1);
+    out.push(k as u8);
+    let low = (1u32<<k)-1;
+    let mut word = 0u64;
+    let mut bits = 0;
+    let mut base = 0;
+    let mut pos = chain.first;
+    while pos != END {
+        let gap = pos-base;
+        let q = 1 + (gap>>k);
+        let b = q.ilog2();
+        let rest = (((q ^ (1<<b)) as u64)<<k) | (gap & low) as u64;
+        word |= ((rest << 1) | 1) << (bits+b);
+        bits += 1+k+2*b;
+        // At most 49 coded bits per gap and fewer than 8 pending bits.
+        let n = (bits>>3) as usize;
+        out.extend_from_slice(&word.to_le_bytes()[..n]);
+        bits &= 7;
+        word >>= n*8;
+        base = pos+1;
+        pos = links[pos as usize];
+    }
+    if bits != 0 { out.push(word as u8); }
+    while out.len()-start < 4 { out.push(0); }
+}
+
+/// All data is constructed in this module. Padding consists only of zeros,
+/// which cannot begin a complete code. Read up to eight bytes at a time.
+#[inline]
+fn visit(raw: &[u8], mut accept: impl FnMut(u32)) {
+    if raw.len() == 3 {
+        accept(u32::from_le_bytes([raw[0],raw[1],raw[2],0]));
+        return;
+    }
+    let k = u32::from(raw[0]);
+    let bytes = &raw[1..];
+    let mut cursor = 0usize;
+    let mut base = 0;
+    while cursor < bytes.len()*8 {
+        let rest = &bytes[cursor>>3..];
+        let word = if let Some(chunk) = rest.first_chunk::<8>() {
+            u64::from_le_bytes(*chunk)
+        } else {
+            let mut tail = [0u8;8];
+            tail[..rest.len()].copy_from_slice(rest);
+            u64::from_le_bytes(tail)
+        } >> (cursor&7);
+        if word == 0 { break; }
+        let b = word.trailing_zeros();
+        let high = 1u32 << (k+b);
+        let suffix = (word >> (b+1)) as u32 & (high-1);
+        let pos = base + (high-(1<<k)) + suffix;
+        accept(pos);
+        base = pos+1;
+        cursor += (1+k+2*b) as usize;
+    }
+}
+
 pub(super) struct Index {
     hash: RandomState,
     buckets: Box<[u32]>,
     slots: Box<[u32]>,
     address: u32,
     data: Box<[u8]>,
-    docs: usize,
+    starts: Box<[[u32;3]]>,
+    hints: Box<[u16]>,
 }
 
 impl Index {
-    // Recreate the body across the prefix boundary with no position gap.
-    // The suffix already contains the canonical spellings, including
-    // SQLite's length cap. Never feed it back through the tokenizer.
+    #[cfg(test)]
     pub(super) fn restore(docs: &[Doc], tails: &[Vec<u8>]) -> Result<(Self, Vec<u32>)> {
+        Self::restore_sized(docs,tails,0,0)
+    }
+
+    pub(super) fn restore_sized(docs: &[Doc], tails: &[Vec<u8>], words:usize, tokens:usize) -> Result<(Self, Vec<u32>)> {
         ensure!(docs.len() == tails.len(), "positional prefix/suffix count mismatch");
         Self::assemble(docs.iter().zip(tails).map(|(d,tail)| {
             (d.display.as_str(), d.title.as_str(), d.url.as_str(), tail.as_slice())
-        }))
+        }),words,tokens)
     }
 
     #[cfg(test)]
     pub(super) fn build(docs: &[Document]) -> Result<(Self, Vec<u32>)> {
         Self::assemble(docs.iter().map(|d| {
             (d.text.as_str(), d.title.as_str(), d.url.as_str(), &[][..])
-        }))
+        }),0,0)
     }
 
-    fn assemble<'a>(docs: impl ExactSizeIterator<Item=(&'a str,&'a str,&'a str,&'a [u8])>)
-        -> Result<(Self, Vec<u32>)>
-    {
-        let n = docs.len();
-        ensure!(n > 0, "empty positional shard");
-        ensure!(n <= MAX_DOCS, "split large positional shard");
-        // The suffix is contiguous and lives through the entire build.
-        // Borrow it instead of allocating one String per occurrence.
-        let mut chains = HashMap::<Cow<'a,str>, (u32, u32)>::new();
-        let mut next = Vec::<u32>::new();
-        let mut starts = Vec::with_capacity(n);
-        let mut lens = Vec::with_capacity(n);
-        let mut hints = Vec::<u16>::new();
-        for (doc, (display,title,url,tail)) in docs.enumerate() {
-            let mut fields = [0u32; 3];
-            for (f, text) in [display, title, url].into_iter().enumerate() {
-                fields[f] = next.len() as u32;
-                let words = tokenize::stream_words(text)?;
-                ensure!(words.len() <= MAX_TOKENS - next.len(), "split large positional tape");
-                let remaining = MAX_TOKENS - next.len() - words.len();
-                let mut add = |word: Cow<'a,str>| {
-                    let at = next.len() as u32;
-                    next.push(END);
-                    match chains.entry(word) {
-                        Entry::Vacant(slot) => { slot.insert((at, at)); }
-                        Entry::Occupied(mut slot) => {
-                            let tail = &mut slot.get_mut().1;
-                            next[*tail as usize] = at;
-                            *tail = at;
-                        }
+    fn assemble<'a>(docs: impl ExactSizeIterator<Item=(&'a str,&'a str,&'a str,&'a [u8])>,
+                    words:usize,tokens:usize) -> Result<(Self, Vec<u32>)> {
+        let n=docs.len();
+        ensure!(n>0 && n<=MAX_DOCS && words<=MAX_WORDS && tokens<=MAX_TOKENS,"invalid positional extent");
+        let mut chains=Lexicon::<Chain>::new(words);
+        let mut links=Vec::<u32>::with_capacity(tokens);
+        let mut starts=Vec::with_capacity(n+1);
+        let mut lens=Vec::with_capacity(n);
+        let mut hints=Vec::<u16>::with_capacity(tokens.div_ceil(STRIDE));
+        for (doc,(display,title,url,tail)) in docs.enumerate() {
+            let mut fields=[0u32;3];
+            for (f,text) in [display,title,url].into_iter().enumerate() {
+                fields[f]=links.len() as u32;
+                let mut add=|s:&[u8]| {
+                    let at=links.len() as u32;
+                    links.push(END);
+                    let chain=chains.intern(s);
+                    if chain.count==0 {
+                        chain.first=at;
+                        chain.log_sum=(at+1).ilog2();
+                    } else {
+                        links[chain.last as usize]=at;
+                        chain.log_sum+=(at-chain.last).ilog2();
                     }
+                    chain.last=at;
+                    chain.count+=1;
                 };
-                for word in words { add(Cow::Owned(word)); }
+                tokenize::visit_words(text,|s| add(s.as_bytes()))?;
                 if f==0 && !tail.is_empty() {
-                    let suffix = std::str::from_utf8(tail)?;
-                    // The final scalar of a clipped 32 KiB SQLite token
-                    // can require up to three UTF-8 continuation bytes.
-                    for (i,word) in suffix.split(' ').enumerate() {
-                        ensure!(i < remaining, "split large positional tape");
-                        ensure!(!word.is_empty() && word.len() <= 32771 && !word.as_bytes().contains(&0),
-                                "invalid compact positional word");
-                        add(Cow::Borrowed(word));
+                    std::str::from_utf8(tail)?;
+                    for word in memchr::memchr_iter(b' ',tail).chain(std::iter::once(tail.len())).scan(0,|start,end| {
+                        let w=&tail[*start..end];
+                        *start=end+1;
+                        Some(w)
+                    }) {
+                        ensure!(!word.is_empty() && word.len()<=32771 && !word.contains(&0),"invalid compact positional word");
+                        add(word);
                     }
                 }
-                ensure!(chains.len() <= MAX_WORDS, "split large positional vocabulary");
+                ensure!(links.len()<=MAX_TOKENS && chains.len()<=MAX_WORDS,"split large positional tape");
             }
-            let length = next.len() as u32 - fields[0];
-            ensure!(length > 0, "empty positional document");
+            let length=links.len() as u32-fields[0];
+            ensure!(length>0,"empty positional document");
             lens.push(length);
             starts.push(fields);
-            // The first document in each 64-token block is sufficient.
-            // From there every offset needs at most 63 forward steps.
-            hints.resize(next.len().div_ceil(STRIDE), doc as u16);
+            hints.resize(links.len().div_ceil(STRIDE),doc as u16);
         }
-
-        // Sorting by the upper hash bits makes each bucket a contiguous
-        // run. Low bits are independent rejection tags in the slot array.
-        let hash = RandomState::new();
-        let count = chains.len().div_ceil(GROUP).next_power_of_two();
-        let mut names = chains.into_iter().map(|(word, (head, _))| {
-            (hash.hash_one(&*word), word, head)
-        }).collect::<Vec<_>>();
-        names.sort_unstable_by_key(|row| row.0);
-        let mut buckets = vec![0u32; count + 1];
-        let mut slots = Vec::<u32>::with_capacity(names.len()+1);
-        let mut data = Vec::with_capacity(next.len());
-        // Retain the largest per-document scratch vectors for the next
-        // term. Singleton terms dominate the long tail of a web capture.
-        let mut rows = Vec::<Posting>::new();
-        for (key, word, first) in &names {
-            let mut at = *first;
-            let mut used = 0;
-            while at != END {
-                let mut doc = hints[at as usize / STRIDE] as usize;
-                while doc+1 < starts.len() && starts[doc+1][0] <= at { doc += 1; }
-                let bounds = starts[doc];
-                let end = bounds[0] + lens[doc];
-                if used == rows.len() {
-                    rows.push(Posting { doc: 0, positions: Vec::new() });
-                }
-                let row = &mut rows[used];
-                row.doc = doc as u32;
-                row.positions.clear();
-                used += 1;
-                // Coincident boundaries are empty fields. Selecting the
-                // last matching start never joins a body to its title.
-                while at < end {
-                    let f = usize::from(at >= bounds[1]) + usize::from(at >= bounds[2]);
-                    row.positions.push(((f as u32) << FIELD) | (at - bounds[f]));
-                    at = next[at as usize];
-                }
-            }
-            let raw = posting::encode_ordered(&rows[..used], &lens)?;
-            ensure!(!word.is_empty() && !word.as_bytes().contains(&0), "invalid positional spelling");
-            ensure!(data.len() as u64 + word.len() as u64 + 1 + raw.len() as u64 <= u32::MAX as u64,
-                    "split large positional payload");
-            buckets[Self::bucket(*key, count) + 1] += 1;
+        starts.push([links.len() as u32;3]);
+        // Count into hash buckets, then permute directly in linear time.
+        // The full spelling comparison is mandatory even for singleton hits.
+        let Lexicon {hash,arena,table}=chains;
+        let count=table.len().div_ceil(GROUP).next_power_of_two();
+        let mut buckets=vec![0u32;count+1];
+        for row in &table {buckets[Self::bucket(row.hash,count)+1]+=1;}
+        for i in 1..=count {let prev=buckets[i-1];buckets[i]+=prev;}
+        let mut names=vec![Word::<Chain>::default();table.len()];
+        for row in table {
+            let end=&mut buckets[Self::bucket(row.hash,count)+1];
+            *end-=1;
+            names[*end as usize]=row;
+        }
+        buckets.copy_within(1..,0);
+        buckets[count]=names.len() as u32;
+        let mut slots=Vec::with_capacity(names.len()+1);
+        let mut data=Vec::with_capacity(arena.len()+links.len()*2+names.len()*2);
+        for row in &names {
             slots.push(data.len() as u32);
-            data.extend_from_slice(word.as_bytes());
+            data.extend_from_slice(row.spelling(&arena));
             data.push(0);
-            data.extend_from_slice(&raw);
+            emit(row.value,&links,&mut data);
         }
+        ensure!(data.len()<u32::MAX as usize,"oversized positional payload");
         slots.push(data.len() as u32);
-        let address = u32::MAX >> (data.len() as u32).leading_zeros();
-        for (slot, (key, _, _)) in slots.iter_mut().zip(names) {
-            *slot |= key as u32 & !address;
+        let address=u32::MAX>>(data.len() as u32).leading_zeros();
+        for (slot,row) in slots.iter_mut().zip(names) {
+            *slot|=row.hash as u32 & !address;
         }
-        for i in 1..buckets.len() {
-            let previous = buckets[i-1];
-            buckets[i] += previous;
-        }
-        Ok((Self {
-            hash,
-            buckets: buckets.into_boxed_slice(),
-            slots: slots.into_boxed_slice(),
-            address,
-            data: data.into_boxed_slice(),
-            docs: n,
-        }, lens))
+        Ok((Self{hash,buckets:buckets.into_boxed_slice(),slots:slots.into_boxed_slice(),address,
+            data:data.into_boxed_slice(),starts:starts.into_boxed_slice(),hints:hints.into_boxed_slice()},lens))
     }
 
     #[inline]
@@ -178,57 +213,104 @@ impl Index {
     }
 
     #[inline]
-    fn get(&self, term: &str) -> Option<&[u8]> {
-        // NUL is the unique spelling delimiter. Reject arbitrary callers
-        // trying to use posting bytes as a suffix of the lookup key.
-        let spelling = term.as_bytes();
+    fn get(&self, term:&str) -> Option<&[u8]> {
+        let spelling=term.as_bytes();
         if spelling.is_empty() || spelling.contains(&0) { return None; }
-        let hash = self.hash.hash_one(term);
-        let bucket = Self::bucket(hash, self.buckets.len()-1);
-        let start = self.buckets[bucket] as usize;
-        let end = self.buckets[bucket+1] as usize;
-        for i in start..end {
-            let slot = self.slots[i];
-            if (slot ^ hash as u32) & !self.address != 0 { continue; }
-            let lo = (slot & self.address) as usize;
-            let hi = (self.slots[i+1] & self.address) as usize;
-            let row = &self.data[lo..hi];
-            if row.get(spelling.len()) == Some(&0) && row.starts_with(spelling) {
+        let hash=self.hash.hash_one(spelling);
+        let b=Self::bucket(hash,self.buckets.len()-1);
+        for i in self.buckets[b] as usize..self.buckets[b+1] as usize {
+            let slot=self.slots[i];
+            if (slot^hash as u32) & !self.address != 0 { continue; }
+            let lo=(slot&self.address) as usize;
+            let hi=(self.slots[i+1]&self.address) as usize;
+            let row=&self.data[lo..hi];
+            if row.get(spelling.len())==Some(&0) && row.starts_with(spelling) {
                 return Some(&row[spelling.len()+1..]);
             }
         }
         None
     }
 
-    pub(super) fn length(&self, term: &str) -> usize {
-        self.get(term).map_or(0, |raw| raw.len())
+    pub(super) fn length(&self, term:&str)->usize {self.get(term).map_or(0,|s|s.len())}
+
+    #[inline]
+    fn positions(&self,raw:&[u8],mut hit:impl FnMut(u32,u32,u32)) {
+        visit(raw,|pos| {
+            let mut d=self.hints[pos as usize/STRIDE] as usize;
+            while self.starts[d+1][0]<=pos {d+=1;}
+            let start=self.starts[d];
+            let f=usize::from(pos>=start[1])+usize::from(pos>=start[2]);
+            hit(d as u32,f as u32,pos-start[f]);
+        });
     }
 
-    pub(super) fn lookup(&self, term: &str, lens: &[u32]) -> Result<Vec<(u32, Vec<u32>)>> {
-        ensure!(lens.len() == self.docs, "positional shard length mismatch");
-        let Some(raw) = self.get(term) else { return Ok(Vec::new()); };
-        let posts = posting::decode(raw, self.docs)?;
-        Ok(posts.into_iter().map(|p| (p.doc, p.positions)).collect())
+    pub(super) fn lookup(&self,term:&str,lens:&[u32])->Result<Vec<(u32,Vec<u32>)>> {
+        ensure!(lens.len()+1==self.starts.len(),"positional shard length mismatch");
+        let mut rows=Vec::<(u32,Vec<u32>)>::new();
+        if let Some(raw)=self.get(term) {
+            self.positions(raw,|doc,f,p| {
+                let v=(f<<FIELD)|p;
+                if let Some(row)=rows.last_mut().filter(|r|r.0==doc) {row.1.push(v);}
+                else {rows.push((doc,vec![v]));}
+            });
+        }
+        Ok(rows)
     }
 
-    pub(super) fn frequencies(&self, term: &str, lens: &[u32], field: Option<u32>)
-        -> Result<Vec<(u32, u32)>>
-    {
-        ensure!(lens.len() == self.docs && field.is_none_or(|f| f < 3),
-                "invalid positional frequency request");
-        let Some(raw) = self.get(term) else { return Ok(Vec::new()); };
-        posting::frequencies(raw, self.docs, field)
+    pub(super) fn frequencies(&self,term:&str,lens:&[u32],field:Option<u32>)->Result<Vec<(u32,u32)>> {
+        ensure!(lens.len()+1==self.starts.len() && field.is_none_or(|f|f<3),"invalid positional frequency request");
+        let mut rows=Vec::<(u32,u32)>::new();
+        if let Some(raw)=self.get(term) {
+            self.positions(raw,|doc,f,_| {
+                if field.is_some_and(|keep|keep!=f) {return;}
+                let weight=[5,25,2][f as usize];
+                if let Some(row)=rows.last_mut().filter(|r|r.0==doc) {row.1+=weight;}
+                else {rows.push((doc,weight));}
+            });
+        }
+        Ok(rows)
     }
 
-    pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>() + 4 * (self.buckets.len() + self.slots.len()) + self.data.len()
+    pub(super) fn bytes(&self)->usize {
+        size_of::<Self>()+4*(self.buckets.len()+self.slots.len())+self.data.len()
+            +self.starts.len()*12+self.hints.len()*2
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn absolute_gaps_resist_bursts_and_power_boundaries() {
+        let mut links=vec![END;1<<20];
+        let mut seed=42u32;
+        for n in 1..=600 {
+            let mut offsets=Vec::<u32>::new();
+            let mut chain=Chain::default();
+            let mut at=0u32;
+            for j in 0..n {
+                seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let gap=match j%7 {
+                    0=>seed%3,1=>seed%10000,2=>1<<(seed%14),3=>0,_=>seed%51
+                };
+                at+=gap;
+                if at>=links.len() as u32 {break;}
+                if j==0 {chain.first=at;} else {links[chain.last as usize]=at;}
+                chain.log_sum+=(gap+1).ilog2();
+                chain.count+=1;
+                chain.last=at;
+                links[at as usize]=END;
+                offsets.push(at);
+                at+=1;
+            }
+            let mut bytes=Vec::new();
+            emit(chain,&links,&mut bytes);
+            let mut recovered=Vec::new();
+            visit(&bytes,|p|recovered.push(p));
+            assert_eq!(recovered,offsets);
+        }
+    }
 
     #[test]
     fn recovered_suffix_matches_full_input_in_each_field() -> Result<()> {

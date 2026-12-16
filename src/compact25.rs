@@ -12,6 +12,8 @@ use std::io::Read;
 use std::path::{Path,PathBuf};
 use std::sync::{Arc,Mutex,OnceLock};
 
+#[path="lexicon26.rs"] mod lexicon;
+#[path="literals26.rs"] mod literals;
 #[path="volatile25.rs"] mod volatile;
 #[path="lead25.rs"] mod lead;
 #[path="score25.rs"] mod score;
@@ -33,7 +35,7 @@ pub(crate) struct Shard {
     ids:Vec<i64>,
     docs:Vec<Doc>,
     lens:Vec<u32>,
-    display:Vec<Box<[u8]>>,
+    display:literals::Literals,
     index:volatile::Index,
     bytes:usize,
     _grant:crate::volume::Grant,
@@ -64,8 +66,7 @@ impl Shard {
         if limit>0 {
             if let Some(hit)=cache.lock().unwrap().entries.get(&key).cloned() {return Ok(hit);}
         }
-        let text=if self.display[i].is_empty(){self.docs[i].display.clone()}
-                 else {store::unpack(&self.display[i])?};
+        let text=self.display.text(i)?;
         let lead=lead::Lead::new(&text);
         let charge=text.capacity()+lead.bytes()+std::mem::size_of::<Display>()+256;
         let item=Arc::new(Display{text,lead,_owner:Arc::downgrade(self)});
@@ -126,33 +127,43 @@ fn identity_map(ids:&[i64])->Result<()> {
 // There is a single alphabet per range at activation. Compute its exact
 // size during capture to guarantee the published run fits the decoder.
 fn capture(d:&store::Document,digest:[u8;32],signals:(f64,f64),
-           words:&mut HashSet<String>)->Result<Page> {
+           words:&mut lexicon::Lexicon<()>)->Result<Page> {
     ensure!(draft_words::digest(&d.text)==digest,"compressed source identity mismatch");
     let (tier,display)=super::retained(d);
-    let body=tokenize::stream_words(&d.text)?;
-    let title=tokenize::stream_words(&d.title)?;
-    let url=tokenize::stream_words(&d.url)?;
-    let len=body.len()+title.len()+url.len();
-    ensure!(len>0 && len<=4<<20,"invalid compressed page length");
+    let mut len=0usize;
+    let complete=display.len()==d.text.len();
+    let mut tail=Vec::with_capacity(if complete {0} else {d.text.len()});
+    let mut invalid=false;
+    tokenize::visit_words(&d.text,|w| {
+        len+=1;
+        words.intern(w.as_bytes());
+        if !complete {
+            invalid |= w.is_empty() || w.len()>32771 || w.as_bytes().contains(&b' ') || w.as_bytes().contains(&0);
+            if !tail.is_empty() {tail.push(b' ');}
+            tail.extend_from_slice(w.as_bytes());
+        }
+    })?;
+    ensure!(!invalid,"invalid normalized word");
+    // Compare the clipped prefix token by token with real word boundaries.
+    // If the clip splits a token we retain the whole body, just as in v6.
     let mut whole=false;
-    let skip=if display.len()==d.text.len() {body.len()}
-        else if display.is_empty() {0}
-        else {
-            let lead=tokenize::stream_words(display)?;
-            if body.starts_with(&lead) {lead.len()} else {whole=true;0}
-        };
-    let mut tail=Vec::with_capacity(d.text.len()-if whole {0} else {display.len()});
-    for w in &body[skip..] {
-        ensure!(!w.is_empty() && w.len()<=32771 && !w.as_bytes().contains(&b' ')
-                && !w.as_bytes().contains(&0),"invalid normalized word");
-        if !tail.is_empty() {tail.push(b' ');}
-        tail.extend_from_slice(w.as_bytes());
+    if !complete && !display.is_empty() {
+        let mut start=0;
+        tokenize::visit_words(display,|w| {
+            if whole {return;}
+            let end=start+w.len();
+            if tail.get(start..end)!=Some(w.as_bytes()) || (end<tail.len() && tail[end]!=b' ') {
+                whole=true;
+            } else {start=(end+1).min(tail.len());}
+        })?;
+        if !whole && start!=0 {tail.drain(..start);}
     }
     ensure!(tail.len()<=8<<20,"oversized normalized page");
-    for w in body.into_iter().chain(title).chain(url) {
-        words.insert(w);
-        ensure!(words.len()<=MAX_WORDS,"split large compressed vocabulary");
+    for field in [&d.title,&d.url] {
+        tokenize::visit_words(field,|w| {words.intern(w.as_bytes());len+=1;})?;
     }
+    ensure!(len>0 && len<=4<<20,"invalid compressed page length");
+    ensure!(words.len()<=MAX_WORDS,"split large compressed vocabulary");
     let (seo,pagerank)=signals;
     let doc=Doc{url:d.url.clone(),title:d.title.clone(),lang:d.lang.clone(),
         tier:tier.to_owned(),timestamp:d.timestamp,quality:d.quality,seo,pagerank,
@@ -165,7 +176,7 @@ pub(crate) fn encode(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64
     ensure!((1..=MAX_ROWS).contains(&source.len()) && digests.len()==source.len()
         && signals.len()==source.len(),"split invalid compressed extent");
     let mut rows=Vec::with_capacity(source.len());
-    let mut words=HashSet::new();
+    let mut words=lexicon::Lexicon::new(source.len()*60);
     let (mut bytes,mut tokens)=(0,0);
     for ((d,&digest),&scores) in source.iter().zip(digests).zip(signals) {
         let page=capture(d,digest,scores,&mut words)?;
@@ -398,8 +409,8 @@ impl Shard {
         identity_map(&ids)?;
         let data=read_file(path,MAX_FILE)?;
         ensure!(blake3::hash(&data).to_hex().as_str()==expected,"compressed manifest mismatch");
+        let extent=Extent::parse(&data,ids.len())?;
         if crate::volume::reader_limit()!=0 {
-            let extent=Extent::parse(&data,ids.len())?;
             grant.resize(extent.build_estimate(data.len() as u64))?;
         }
         let pages=decode(&data,ids.len())?;
@@ -416,28 +427,20 @@ impl Shard {
             docs.push(page.doc);
             tails.push(page.tail);
         }
-        let (index,lens)=volatile::Index::restore(&docs,&tails)?;
+        let (index,lens)=volatile::Index::restore_sized(&docs,&tails,extent.words,extent.tokens)?;
         drop(tails);
         ensure!(docs.iter().zip(&lens).all(|(d,&n)|d.len==n),"restored token count differs");
         for (i,text) in literals {docs[i].display=text;}
-        let mut display=Vec::with_capacity(docs.len());
-        let mut bytes=index.bytes()+std::mem::size_of::<Self>()+8*ids.capacity()+4*lens.capacity()
-            +std::mem::size_of::<Doc>()*docs.capacity()
-            +std::mem::size_of::<Box<[u8]>>()*display.capacity();
-        for d in &mut docs {
-            let stored=if d.display.len()>320 {
-                let packed=store::pack(&d.display)?;
-                d.display=String::new();
-                packed
-            } else {Vec::new()};
-            bytes+=d.url.capacity()+d.lang.capacity()+d.title.capacity()+d.tier.capacity()
-                +d.display.capacity()+stored.len();
-            display.push(stored.into_boxed_slice());
-        }
+        let display=literals::Literals::build(&mut docs)?;
+        let bytes=index.bytes()+std::mem::size_of::<Self>()+8*ids.capacity()+4*lens.capacity()
+            +std::mem::size_of::<Doc>()*docs.capacity()+display.bytes()
+            +docs.iter().map(|d|d.url.capacity()+d.lang.capacity()+d.title.capacity()+d.tier.capacity()).sum::<usize>();
         Ok(Self{ids,docs,lens,index,display,bytes,_grant:Default::default()})
     }
 
     pub(crate) fn draft_ids(&self)->&[i64] {&self.ids}
+    pub(crate) fn positional_bytes(&self)->usize {self.index.bytes()}
+    pub(crate) fn excerpt_bytes(&self)->usize {self.display.bytes()}
     pub(crate) fn memory_bytes(&self)->usize {self.bytes}
     pub(crate) fn mask_draft(&self,dead:&BTreeSet<i64>)->(Vec<u8>,u64,u64) {
         let mut mask=Vec::new();
