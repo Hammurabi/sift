@@ -173,6 +173,12 @@ fn capture(d:&store::Document,digest:[u8;32],signals:(f64,f64),
 
 pub(crate) fn encode(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64,f64)])
     ->Result<Vec<u8>> {
+    let (rows,count)=prepare_pages(source,digests,signals)?;
+    pack(&rows,count)
+}
+
+fn prepare_pages(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64,f64)])
+    ->Result<(Vec<Page>,usize)> {
     ensure!((1..=MAX_ROWS).contains(&source.len()) && digests.len()==source.len()
         && signals.len()==source.len(),"split invalid compressed extent");
     let mut rows=Vec::with_capacity(source.len());
@@ -185,12 +191,14 @@ pub(crate) fn encode(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64
         ensure!(bytes<=MAX_BYTES && tokens<=MAX_TOKENS,"split large compressed range");
         rows.push(page);
     }
-    let count=words.len();
-    drop(words);
-    pack(&rows,count)
+    Ok((rows,words.len()))
 }
 
 fn pack(pages:&[Page],vocabulary:usize)->Result<Vec<u8>> {
+    pack_range(pages,vocabulary,&mut [])
+}
+
+fn pack_range(pages:&[Page],vocabulary:usize,originals:&mut [store::Document])->Result<Vec<u8>> {
     let n=pages.len();
     let tokens=pages.iter().map(|p|p.doc.len as usize).sum::<usize>();
     ensure!((1..=MAX_ROWS).contains(&n) && tokens<=MAX_TOKENS
@@ -204,7 +212,10 @@ fn pack(pages:&[Page],vocabulary:usize)->Result<Vec<u8>> {
     });
     let mut metadata=Vec::new();
     let mut literals=Vec::new();
-    let mut body=Vec::new();
+    let body_bytes=pages.iter().map(|p|p.doc.display.len()+p.tail.len()
+        +usize::from(!p.tail.is_empty())+1).sum::<usize>();
+    ensure!(body_bytes<=MAX_BYTES,"split large compressed tape");
+    let mut body=Vec::with_capacity(body_bytes);
     let mut hashes=Vec::new();
     for &i in &order {
         let p=&pages[i];
@@ -246,6 +257,15 @@ fn pack(pages:&[Page],vocabulary:usize)->Result<Vec<u8>> {
     metadata.extend_from_slice(&hashes);
     let size=metadata.len()+body.len();
     ensure!(size<=MAX_BYTES,"split large compressed tape");
+    // All range splitting decisions are complete. The retained Pages
+    // still verify every byte after packing, so the owned input window
+    // can release its original text before allocating Zstd workspaces.
+    drop((literals,hashes,order));
+    for raw in originals {
+        raw.text=String::new();
+        raw.links=Vec::new();
+        raw.description=String::new();
+    }
     let mut out=TAG.to_vec();
     for size in [n,vocabulary.min(tokens),tokens,size] {out.extend_from_slice(&(size as u32).to_le_bytes());}
     // Numeric planes and URL prefixes benefit from a deeper parse. Keep
@@ -256,11 +276,14 @@ fn pack(pages:&[Page],vocabulary:usize)->Result<Vec<u8>> {
         let alternative=frame(&metadata,18)?;
         if alternative.len()<meta.len() {meta=alternative;}
     }
+    drop(metadata);
     out.extend(meta);
     out.extend(frame(&body,if n<256 {5} else {16})?);
     out.extend_from_slice(blake3::hash(&out).as_bytes());
-    ensure!(out.len()<=MAX_FILE,"split oversized compressed range");
-    drop((metadata,literals,hashes,body));
+    // Two frames of at most 96 MiB raw in total fit the 512 MiB file
+    // bound. Any unexpected codec failure after release aborts the batch.
+    ensure!(out.len()<=MAX_FILE,"oversized compressed range");
+    drop(body);
     // Verify the decoded representation, including every normalized suffix
     // byte, before any data or manifest is eligible for publication.
     ensure!(decode(&out,n)?==pages,"compressed round trip mismatch");
@@ -349,67 +372,78 @@ pub(crate) fn encoder_workers()->usize {
     crate::live::workers().min(parallel).min(allowance)
 }
 
-// Only the new capture window is materialized. Determine boundaries before
-// dispatch. Joining in input order keeps IDs and tie breaks deterministic.
+// Use the original boundaries, but start the largest jobs first. Workers
+// take another range as soon as they finish. Publication order is restored
+// by ordinal, independent of completion order or worker count.
 pub(crate) fn shards(source:Vec<store::Document>,digests:&[[u8;32]],signals:&[(f64,f64)])
     ->Result<(Vec<(usize,Vec<u8>)>,usize)> {
-    build_ranges(&source,digests,signals,ROWS,encoder_workers())
+    build_ranges(source,digests,signals,ROWS,encoder_workers())
 }
 
-fn build_ranges(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64,f64)],
+fn build_ranges(mut source:Vec<store::Document>,digests:&[[u8;32]],signals:&[(f64,f64)],
                 rows:usize,workers:usize)->Result<(Vec<(usize,Vec<u8>)>,usize)> {
-    ensure!(!source.is_empty() && source.len()==digests.len() && source.len()==signals.len(),
-        "invalid compressed publication");
+    ensure!(!source.is_empty() && source.len()==digests.len() && source.len()==signals.len()
+        && rows>0 && workers>0,"invalid compressed publication");
     let width=source.len().div_ceil(source.len().div_ceil(rows));
     let mut ranges=Vec::new();
-    let mut out=Vec::new();
     let mut at=0;
-    while at<source.len() {
-        let mut end=at;
-        let mut size=0;
-        for d in source[at..].iter().take(width) {
+    let mut pending=source.as_mut_slice();
+    while !pending.is_empty() {
+        let (mut n,mut size)=(0,0);
+        for d in pending.iter().take(width) {
             let bytes=d.text.len()+d.title.len()+d.url.len();
-            if end>at && size+bytes>48<<20 {break;}
+            if n>0 && size+bytes>48<<20 {break;}
             size+=bytes;
-            end+=1;
+            n+=1;
         }
-        ranges.push(at..end);
-        at=end;
+        let (batch,rest)=pending.split_at_mut(n);
+        ranges.push((size,at,batch));
+        pending=rest;
+        at+=n;
     }
-    let compile=|range:&std::ops::Range<usize>|->Result<Vec<(usize,Vec<u8>)>> {
-        let mut at=range.start;
+    let workers=workers.min(ranges.len());
+    ranges.sort_unstable_by_key(|&(size,at,_)|(size,std::cmp::Reverse(at)));
+    let ranges=Mutex::new(ranges);
+    let compile=|| -> Result<Vec<(usize,usize,Vec<u8>)>> {
         let mut parts=Vec::new();
-        while at<range.end {
-            let mut end=range.end;
-            loop {
-                match encode(&source[at..end],&digests[at..end],&signals[at..end]) {
-                    Ok(data)=>{parts.push((end-at,data));break;}
-                    Err(e) if end-at>1 && e.to_string().starts_with("split ")=>{end=at+(end-at)/2;}
-                    Err(e)=>return Err(e),
+        loop {
+            let task=ranges.lock().unwrap().pop();
+            let Some((_,base,docs))=task else {break};
+            let mut start=0;
+            while start<docs.len() {
+                let mut end=docs.len();
+                loop {
+                    let ids=base+start..base+end;
+                    let batch=&mut docs[start..end];
+                    let packed=prepare_pages(batch,&digests[ids.clone()],&signals[ids])
+                        .and_then(|(pages,n)|pack_range(&pages,n,batch));
+                    match packed {
+                        Ok(data)=>{parts.push((base+start,end-start,data));break;}
+                        Err(e) if end-start>1 && e.to_string().starts_with("split ")=>{
+                            end=start+(end-start)/2;
+                        }
+                        Err(e)=>return Err(e),
+                    }
                 }
+                start=end;
             }
-            at=end;
         }
         Ok(parts)
     };
-    for block in ranges.chunks(workers) {
-        if block.len()==1 {out.extend(compile(&block[0])?);continue;}
-        std::thread::scope(|scope|->Result<()> {
-            let mut handles=Vec::new();
-            for range in &block[1..] {
-                let f=&compile;
-                handles.push(std::thread::Builder::new().spawn_scoped(scope,move ||f(range))?);
-            }
-            let first=compile(&block[0]);
-            let remaining=handles.into_iter().map(|h|h.join()).collect::<Vec<_>>();
-            out.extend(first?);
-            for joined in remaining {
-                out.extend(joined.map_err(|_|anyhow::anyhow!("compressed writer failed"))??);
-            }
-            Ok(())
-        })?;
-    }
-    Ok((out,workers.min(ranges.len())))
+    std::thread::scope(|scope| {
+        let mut handles=Vec::new();
+        for _ in 1..workers {
+            handles.push(std::thread::Builder::new().spawn_scoped(scope,&compile)?);
+        }
+        let first=compile();
+        let remaining=handles.into_iter().map(|h|h.join()).collect::<Vec<_>>();
+        let mut out=first?;
+        for joined in remaining {
+            out.extend(joined.map_err(|_|anyhow::anyhow!("compressed writer failed"))??);
+        }
+        out.sort_unstable_by_key(|r|r.0);
+        Ok((out.into_iter().map(|(_,n,data)|(n,data)).collect(),workers))
+    })
 }
 
 impl Shard {
@@ -493,10 +527,14 @@ mod wire_tests {
         }).collect::<Vec<_>>();
         let hashes=rows.iter().map(|d|draft_words::digest(&d.text)).collect::<Vec<_>>();
         let signals=vec![(0.1,0.2);rows.len()];
-        let (one,_)=build_ranges(&rows,&hashes,&signals,7,1)?;
-        let (many,n)=build_ranges(&rows,&hashes,&signals,7,3)?;
+        let (one,_)=build_ranges(rows.clone(),&hashes,&signals,7,1)?;
+        let (many,n)=build_ranges(rows.clone(),&hashes,&signals,7,3)?;
         assert_eq!(n,3);
         assert_eq!(one,many);
+        for (i,(n,data)) in one.iter().enumerate() {
+            let range=i*7..i*7+n;
+            assert_eq!(data,&encode(&rows[range.clone()],&hashes[range.clone()],&signals[range])?);
+        }
         assert_eq!(one.iter().map(|p|p.0).sum::<usize>(),rows.len());
         Ok(())
     }

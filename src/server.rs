@@ -359,11 +359,13 @@ pub fn listen(dir: &Path, addr: SocketAddr, workers: usize) -> Result<Vec<thread
 
 // A Windows socket must have one owner for completion notifications.
 // Distribute accepted streams to bounded per-worker queues before the
-// socket enters a runtime. Unix workers accept directly from the kernel.
-#[cfg(windows)]
-type Pending = tokio::sync::mpsc::Receiver<(std::net::TcpStream, SocketAddr)>;
+// socket enters a runtime. A single-CPU host benefits from the same
+// arrangement: only one acceptor wakes up for an incoming request.
+enum Pending {
+    Queue(tokio::sync::mpsc::Receiver<(std::net::TcpStream, SocketAddr)>),
+    Direct(tokio::net::TcpListener),
+}
 
-#[cfg(windows)]
 fn distribute(socket: TcpListener, senders: Vec<tokio::sync::mpsc::Sender<(std::net::TcpStream, SocketAddr)>>) {
     let mut next = 0;
     'accept: loop {
@@ -388,22 +390,21 @@ fn distribute(socket: TcpListener, senders: Vec<tokio::sync::mpsc::Sender<(std::
     }
 }
 
-#[cfg(windows)]
-async fn receive(mut queue: Pending, store: Rc<Store>, cache: Arc<Cache>, policy: Arc<Policy>) {
-    while let Some((stream, peer)) = queue.recv().await {
-        if let Ok(stream) = tokio::net::TcpStream::from_std(stream) {
-            connection(stream, peer, &store, &cache, &policy);
+async fn receive(listener: Pending, store: Rc<Store>, cache: Arc<Cache>, policy: Arc<Policy>) {
+    match listener {
+        Pending::Queue(mut queue) => {
+            while let Some((stream, peer)) = queue.recv().await {
+                if let Ok(stream) = tokio::net::TcpStream::from_std(stream) {
+                    connection(stream, peer, &store, &cache, &policy);
+                }
+            }
         }
-    }
-}
-
-#[cfg(not(windows))]
-async fn receive(listener: tokio::net::TcpListener, store: Rc<Store>, cache: Arc<Cache>, policy: Arc<Policy>) {
-    loop {
-        match listener.accept().await {
-            Ok((stream, peer)) => connection(stream, peer, &store, &cache, &policy),
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-        }
+        Pending::Direct(listener) => loop {
+            match listener.accept().await {
+                Ok((stream, peer)) => connection(stream, peer, &store, &cache, &policy),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        },
     }
 }
 
@@ -433,8 +434,9 @@ pub fn listen_with_access(
         .map(|_| Store::reader(dir))
         .collect::<Result<Vec<_>>>()?;
     let socket = TcpListener::bind(addr)?;
-    #[cfg(not(windows))]
-    socket.set_nonblocking(true)?;
+    let queued = cfg!(windows) ||
+        (workers > 1 && thread::available_parallelism().is_ok_and(|n| n.get() == 1));
+    if !queued { socket.set_nonblocking(true)?; }
     eprintln!("SIFT / http://{} / {workers} workers", policy.direct[0]);
     if policy.lan && !access.allow_host.unwrap_or(addr).ip().is_loopback() {
         eprintln!("LAN search uses plain HTTP. Use a trusted network only.");
@@ -446,21 +448,17 @@ pub fn listen_with_access(
     let mut joins = Vec::new();
     // A connection stays on the accepting worker with its SQLite reader.
     // Idle keep-alive sockets yield to the other connections on that worker.
-    #[cfg(windows)]
     let mut senders = Vec::with_capacity(workers);
     let mut prepared = Vec::with_capacity(workers);
     for store in readers {
         let runtime = Builder::new_current_thread().enable_io().enable_time().build()?;
-        #[cfg(windows)]
-        let listener = {
+        let listener = if queued {
             let (tx, rx) = tokio::sync::mpsc::channel(64);
             senders.push(tx);
-            rx
-        };
-        #[cfg(not(windows))]
-        let listener = {
+            Pending::Queue(rx)
+        } else {
             let _guard = runtime.enter();
-            tokio::net::TcpListener::from_std(socket.try_clone()?)?
+            Pending::Direct(tokio::net::TcpListener::from_std(socket.try_clone()?)?)
         };
         prepared.push((runtime, listener, store));
     }
@@ -471,8 +469,7 @@ pub fn listen_with_access(
             LocalSet::new().block_on(&runtime, receive(listener, Rc::new(store), cache, policy));
         }));
     }
-    #[cfg(windows)]
-    joins.push(thread::spawn(move || distribute(socket, senders)));
+    if queued { joins.push(thread::spawn(move || distribute(socket, senders))); }
     Ok(joins)
 }
 
