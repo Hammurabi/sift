@@ -824,6 +824,7 @@ pub struct Reader {
 
 impl Reader {
     fn reload(&self,s:&Store)->Result<()> {
+        if atlas16::exact::enabled(){return atlas16::exact::reload(s);}
         let old=self.view.read().unwrap().clone();
         if draft19::enabled(&s.db)? {
             if let Some(ref draft) = old.draft {
@@ -949,6 +950,7 @@ impl Reader {
     }
 
     pub(crate) fn lookup(&self,db:&Connection,q:&Search)->Result<Option<Value>> {
+        if atlas16::exact::enabled(){return atlas16::exact::search(db,q).map(Some);}
         // The writer only swaps an Arc here. A failed try_read would turn
         // a nanosecond collision into a scan of all unpublished documents.
         let current=self.view.read().unwrap().clone();
@@ -990,6 +992,7 @@ impl Reader {
     }
 
     pub(crate) fn status(&self)->Value {
+        if atlas16::exact::enabled(){return atlas16::exact::status();}
         let current=self.view.read().unwrap();
         if let Some(ref draft)=current.draft {return draft.status();}
         json!({"publication":current.generation,"segments":current.count,"disk":current.disk,

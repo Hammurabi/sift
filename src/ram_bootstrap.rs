@@ -60,6 +60,8 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     }
     let n = ids.len();
     ensure!(n > 0 && ids[n-1] <= sequence, "invalid RAM input sequence");
+    let warming=atlas16::exact::connected(&store.dir);
+    let mut feed=Vec::new();
     let mut capture = crate::draft_words::Capture::default();
     let mut ledger = Vec::with_capacity(n);
     let mut expanded = 0usize;
@@ -69,6 +71,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
         ensure!(expanded <= allowance * 2, "split expanded RAM input");
         let hash=digests[ledger.len()];
         ledger.push((id,doc.url.clone(),hash,doc.timestamp));
+        if warming {feed.push(doc.clone());}
         capture.push(doc,hash)
     })?;
     ensure!(ledger.len() == n, "missing RAM input document");
@@ -132,6 +135,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     let _ = store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
     let peak = bytes + sql.max(committed).max(store::file_bytes(&store.dir).unwrap_or_default());
     let _ = store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+    atlas16::exact::deliver(&store.dir,&ids,&feed);
     result["bootstrap"] = json!({"seconds":started.elapsed().as_secs_f64(),
         "report":{"compiled_documents":n, "documents":n, "files":files, "bytes":bytes,
                   "capture_bytes":capture_bytes, "expanded_bytes":expanded,
@@ -175,6 +179,7 @@ fn install_files(tx: &Connection, root: &Path, prepared: Prepared) -> Result<()>
 #[derive(Default)]
 struct Window {
     capture: crate::draft_words::Capture,
+    feed:Vec<store::Document>,
     rows: Vec<(i64,String,[u8;32],i64)>,
     signals: Vec<(f64,f64)>,
     urls: std::collections::HashMap<String,[u8;32]>,
@@ -187,6 +192,7 @@ pub(crate) struct Windows<'a> {
     pages: usize,
     allowance: usize,
     window: Window,
+    warming: bool,
     published: u64,
     indexed: u64,
     blocked: u64,
@@ -203,6 +209,7 @@ impl<'a> Windows<'a> {
         ensure!(!store.db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
                 "publish pending edits with atlas refresh before appending WET windows");
         Ok(Self {
+            warming:atlas16::exact::connected(&store.dir),
             store, pages, allowance: (crate::memory::atlas_bytes()/2).min(160 << 20),
             window: Window::default(), published: 0, indexed: 0, blocked: 0,
             duplicates: 0, conflicts: 0, peak: 0, largest: 0,
@@ -243,6 +250,7 @@ impl<'a> Windows<'a> {
             self.window.urls.insert(d.url.clone(), digest);
             self.window.rows.push((0, d.url.clone(), digest, d.timestamp));
             self.window.signals.push((seo, 0.0));
+            if self.warming {self.window.feed.push(d.clone());}
             self.window.capture.push(d, digest)?;
             self.window.expanded += expanded;
             if self.window.rows.len() == self.pages { self.flush()?; }
@@ -252,7 +260,7 @@ impl<'a> Windows<'a> {
 
     fn flush(&mut self) -> Result<()> {
         if self.window.rows.is_empty() { return Ok(()); }
-        let Window {capture, mut rows, signals, ..} = std::mem::take(&mut self.window);
+        let Window {capture, mut rows, signals, feed, ..} = std::mem::take(&mut self.window);
         let digests = rows.iter().map(|r| r.2).collect::<Vec<_>>();
         let output = atlas16::encode_shards(capture, &digests, &signals)?;
         let bytes = output.iter().try_fold(0u64, |sum,(_,data)| {
@@ -325,6 +333,14 @@ impl<'a> Windows<'a> {
         let committed = store::file_bytes(&self.store.dir)?;
         let _ = self.store.db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
         let peak = total + before.max(committed).max(store::file_bytes(&self.store.dir)?);
+        if self.warming {
+            // A long-lived reader prevents the automatic last-close checkpoint.
+            // Attempt truncation without assuming that another reader released the WAL.
+            let _=self.store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            drop(_guard);
+            let ids=rows.iter().map(|r|r.0).collect::<Vec<_>>();
+            atlas16::exact::deliver(&self.store.dir,&ids,&feed);
+        }
         self.peak = self.peak.max(peak);
         self.published += 1;
         self.indexed += rows.len() as u64;

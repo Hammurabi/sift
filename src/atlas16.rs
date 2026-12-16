@@ -14,6 +14,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[path = "exact23.rs"]
+pub mod exact;
+
 #[path = "atlas_rank.rs"]
 mod rank;
 pub use rank::{Segment,search_segments};
@@ -66,7 +69,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug,PartialEq,Default)]
+#[derive(Clone,Debug,PartialEq,Default)]
 struct Doc {
     url:String, title:String, lang:String, tier:String,
     digest:[u8;32], timestamp:i64, len:u32,

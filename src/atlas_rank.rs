@@ -1210,6 +1210,9 @@ fn next_source_id()->u64 {
     NEXT.fetch_add(1,Ordering::Relaxed)
 }
 
+#[path = "retained23.rs"]
+mod retained;
+
 // A bounded forward index for individual phrase candidates, independent of
 // the query. A NUL separates adjacent unicode61 tokens. The tokenizer never
 // emits NUL, so a literal comparison is exact, with no fingerprint ties.
@@ -1468,10 +1471,11 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // Independent of the disk-block cache so eviction never loses a
     // verified column or charges the same read again in the scoring pass.
     let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
-    // Keep a finite query-wide verification budget. The draft checks
-    // inspect resident text only. Allow larger collections to examine
-    // more intersections without growing linearly past 4,096 candidates.
-    let mut checks=if draft {docs.div_ceil(64).clamp(512,4096) as usize} else {48};
+    // A SQL-backed reader still bounds its full-source fetches. Version 4
+    // ranges already own their excerpts, so the phrase pass never discards
+    // candidates. Recompute oversized results during the scoring pass.
+    let mut checks=48usize;
+    let mut replay=false;
     let mut remaining=crate::memory::scoring_bytes().clamp(256<<10,16<<20);
     // Keep borrowed warm slices through the DF pass. Avoid a second binary
     // search per run and operand while bounding the temporary pointer array.
@@ -1488,28 +1492,24 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 Slice::Hot(h,_,_)=>{
                     let (rows,incomplete)=h.lookup(key);
                     if draft && incomplete {
-                        // Do not turn an omitted exclusion into a match.
-                        // Other immutable runs may still prove the query.
+                        if key.starts_with('^') {
+                            let (verified,missing)=retained::resolve(seg,&atoms[j],rows)?;
+                            partial|=missing;
+                            skip[i]|=negative[j] && missing;
+                            df[j]+=seg.count(&verified) as u64;
+                            if !verified.is_empty() {
+                                let cost=verified.capacity()*8+128;
+                                if cost<=remaining {
+                                    remaining-=cost;
+                                    recovered.insert((i,j),verified);
+                                } else {
+                                    replay=true;
+                                }
+                            }
+                            continue;
+                        }
                         skip[i]|=negative[j];
                         partial=true;
-                        if let Some(known)=rows.filter(|list|key.starts_with('^') && !negative[j] && checks>0
-                            && (list.len()+checks)*8+128<=remaining) {
-                            // A mixed generation may have a measured phrase
-                            // column on only some inputs. Restore provable
-                            // hits from the other inputs without replacing
-                            // any original full-body weight. The uncertainty
-                            // remains binding for exclusions.
-                            let (mut added,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,known)?;
-                            if !added.is_empty() {
-                                added.reserve_exact(known.len());
-                                added.extend_from_slice(known);
-                                remaining=remaining.saturating_sub(added.capacity()*8+128);
-                                added.sort_unstable_by_key(|row|row.0);
-                                df[j]+=seg.count(&added) as u64;
-                                recovered.insert((i,j),added);
-                                continue;
-                            }
-                        }
                     }
                     if remember {warm[i*keys.len()+j]=rows;}
                     rows
@@ -1529,11 +1529,6 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 }
             } else if let Slice::Hot(s,_,_)=seg {
                 partial|=!s.certifies_absent(key);
-                if draft && key.starts_with('^') && !negative[j] && checks>0 {
-                    let (rows,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,&[])?;
-                    df[j]+=rows.len() as u64;
-                    if !rows.is_empty() {recovered.insert((i,j),rows);}
-                }
             }
         }
         if let Some(columns)=selected {
@@ -1563,10 +1558,23 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 None=>run.selected(keys)?,
             }),
         };
+        let mut transient=BTreeMap::new();
+        if replay {
+            if let Slice::Hot(h,_,_)=seg {
+                for (j,key) in keys.iter().enumerate() {
+                    if !key.starts_with('^') || recovered.contains_key(&(i,j)) {continue;}
+                    let (known,incomplete)=h.lookup(key);
+                    if incomplete {
+                        transient.insert(j,retained::resolve(seg,&atoms[j],known)?.0);
+                    }
+                }
+            }
+        }
         let list=|j:usize| {
             let rows=if remember && selected.is_none() {warm[i*keys.len()+j]}
                      else {seg.list(selected.as_ref(),&keys[j])};
-            recovered.get(&(i,j)).map(Vec::as_slice).or(rows).unwrap_or_default()
+            recovered.get(&(i,j)).or_else(||transient.get(&j)).map(Vec::as_slice)
+                .or(rows).unwrap_or_default()
         };
         if unary {
             single(&mut out,s,seg,&keys[0],list(0),avg,idf[0]);
@@ -1815,8 +1823,11 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
         return Ok(None);
     }
     let atoms = plan.atoms()?;
-    let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field))
-        .collect::<Option<Vec<_>>>() else { return Ok(None); };
+    let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field).or_else(|| {
+        if db.is_none() && matches!(segments.first(),Some(Slice::Hot(h,_,_)) if h.draft) {
+            retained::key(a)
+        } else {None}
+    })).collect::<Option<Vec<_>>>() else { return Ok(None); };
     let compact = match db { Some(db)=>crate::seal19::any(db)?, None=>false };
     if compact && atoms.iter().any(|a|a.field.is_some())
         && segments.iter().any(|s|matches!(s,Slice::Cold(_))) {return Ok(None);}

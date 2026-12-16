@@ -1140,3 +1140,51 @@ mod tests {
         Ok(())
     }
 }
+
+/// Populate only the volatile reader. A replay can never create a live id,
+/// overwrite a published version, or resurrect an explicitly removed URL.
+pub fn replay(dir:&std::path::Path,opts:&Import)->Result<Value> {
+    ensure!(matches!(opts.format.as_str(),"wet"|"jsonl") && !opts.discard_wet &&
+        !opts.direct_pack && opts.publish_pages.is_none() && opts.limit>0,
+        "replay requires an explicit --format wet or jsonl with no publication options");
+    ensure!(crate::atlas16::exact::connected(dir),"start a RAM positional reader first");
+    let store=Store::reader(dir)?;
+    let (mut sent,mut rejected)=(0usize,0usize);
+    let mut ids=Vec::new();
+    let mut docs=Vec::new();
+    let mut bytes=0usize;
+    let mut emit=|batch:Vec<Document>| -> Result<()> {
+        for d in batch {
+            let Some((id,_))=crate::draft_keys::url(&store.db,&d.url)? else {
+                rejected+=1;continue;
+            };
+            if crate::draft_keys::digest(&store.db,&crate::draft_words::digest(&d.text))?!=Some(id) {
+                rejected+=1;continue;
+            }
+            bytes+=d.text.len()+d.title.len()+d.url.len();
+            ids.push(id);
+            docs.push(d);
+            if docs.len()==2048 || bytes>=22<<20 {
+                crate::atlas16::exact::send(dir,&ids,&docs)?;
+                sent+=docs.len();
+                docs.clear();
+                ids.clear();
+                bytes=0;
+            }
+        }
+        Ok(())
+    };
+    let mut sink=Sink::producer(&mut emit);
+    sink.limit=opts.limit;
+    let wet=opts.format=="wet";
+    if opts.path==std::path::Path::new("-") {
+        pipe(io::stdin().lock(),wet,&mut sink)?;
+    } else {
+        pipe(File::open(&opts.path)?,wet,&mut sink)?;
+    }
+    let mut stats=sink.finish()?;
+    if !docs.is_empty(){crate::atlas16::exact::send(dir,&ids,&docs)?;sent+=docs.len();}
+    stats["replayed"]=serde_json::json!(sent);
+    stats["not_current"]=serde_json::json!(rejected);
+    Ok(stats)
+}

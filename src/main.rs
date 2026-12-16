@@ -47,6 +47,13 @@ struct Cli {
     /// The published format retains selected vocabulary and passages. Keep your original input.
     #[arg(long="snapshot-swap", visible_alias="experimental-projection", global = true, requires = "balanced")]
     experimental_projection: bool,
+    /// Optional Linux reader. Keep complete positions only in RAM, in MiB.
+    /// Must receive or replay the original source after each cold restart.
+    #[arg(long, global = true, requires = "experimental_projection")]
+    ram_positions_mib: Option<u64>,
+    /// Replay WET or JSONL source to a running RAM reader without modifying storage.
+    #[arg(long, global = true, requires = "experimental_projection")]
+    replay_positions: bool,
     /// Build and publish one WET input using memory staging in a new snapshot store.
     /// Requires explicit --format wet. Keep the source in case the build needs splitting.
     #[arg(long, global = true, requires = "experimental_projection")]
@@ -401,6 +408,15 @@ fn run() -> Result<Value> {
     sift::live::configure(args.snapshot_workers,args.ram_mb,args.compact_atlas);
     if let Some(Action::SnapshotWorker) = &args.action {
         return sift::live::worker(&dir);
+    }
+    if let Some(mib)=args.ram_positions_mib {
+        ensure!(matches!(&args.action,Some(Action::Serve{..})),"--ram-positions-mib requires serve");
+        sift::atlas16::exact::start(&dir,mib)?;
+    }
+    if args.replay_positions {
+        let Some(Action::Import(opts))=&args.action else {anyhow::bail!("--replay-positions requires import");};
+        ensure!(args.budget_bytes.is_none() && !args.ram_bootstrap,"replay is read-only");
+        return sift::ingest::replay(&dir,opts)
     }
     if args.balanced && !args.auto.emergency_read_only && matches!(&args.action, None |
             Some(Action::Init { .. } | Action::Import(_) | Action::Crawl(_) | Action::Seed(_))) {

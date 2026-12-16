@@ -612,6 +612,18 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             sync_dir(&path)?;
             sync_dir(root)?;
             ensure!(!stop.load(Relaxed),"shutdown requested");
+            let mut feed=Vec::new();
+            if append && atlas16::exact::connected(&s.dir) {
+                let ids=&m.parts[0].ids;
+                // Optimistic capture. The publication transaction below checks
+                // touches before retiring anything. The receiver checks the ledger.
+                let pending=atlas_source::load_range(db,ids[0],*ids.last().unwrap(),None,|id,d|{
+                    ensure!(ids.get(feed.len())==Some(&id),"source changed during refresh");
+                    feed.push(d);
+                    Ok(())
+                });
+                if pending.is_err() || feed.len()!=ids.len() {feed.clear();}
+            }
             let tx=db.unchecked_transaction()?;
             tx.execute("UPDATE atlas_clock SET published=published+1,rev=rev+1",[])?;
             ensure!(reserved(&tx)?==m.bytes && budget(&tx)?==size,"draft reservation changed");
@@ -659,6 +671,7 @@ pub(super) fn pass(s:&Store,root:&Path,slot:&mut Slot,timeout:u64,stop:&AtomicBo
             max_snapshot_overlap_bytes=max_snapshot_overlap_bytes.max(overlap);
             publication_peak_bytes=publication_peak_bytes.max(sidecars.max(store::file_bytes(&s.dir).unwrap_or_default())
                 .saturating_add(overlap));
+            if !feed.is_empty() {atlas16::exact::deliver(&s.dir,&m.parts[0].ids,&feed);}
             compiled+=out.compiled;
             rebuilt+=1;
             if !append {compacted+=1;}
