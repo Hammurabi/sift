@@ -415,6 +415,124 @@ fn finish(segments:&[Arc<Shard>], mut best:Vec<Point>, wanted:usize) -> Vec<Poin
     best
 }
 
+// Flat Boolean queries can reuse the individual immutable columns built
+// for single-word search. They are in impact order, so no code here may
+// assume sorted ordinals. A scratch row holds each weight in query order.
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Flat { All, Any, Except }
+
+fn flat_mode(atoms:&[Atom], expr:&Expr) -> Option<Flat> {
+    if !(2..=3).contains(&atoms.len())
+        || !atoms.iter().all(|a| !a.prefix && a.terms.len()==1) {return None;}
+    match expr {
+        Expr::Not(a,b) if atoms.len()==2 && matches!(a.as_ref(),Expr::Atom(0))
+            && matches!(b.as_ref(),Expr::Atom(1)) => Some(Flat::Except),
+        Expr::And(v) | Expr::Or(v) if v.len()==atoms.len() && v.iter().enumerate()
+            .all(|(j,e)| matches!(e,Expr::Atom(k) if j==*k)) => {
+                Some(if matches!(expr,Expr::Or(_)) {Flat::Any} else {Flat::All})
+            }
+        _ => None,
+    }
+}
+
+fn flat<const N:usize>(segments:&[Arc<Shard>], masks:&[Vec<u8>], docs:u64, avg:f64,
+                       atoms:&[Atom], mode:Flat, wanted:usize)
+    -> Result<Option<(Vec<Point>,usize)>>
+{
+    debug_assert!(N==atoms.len() && (N==2 || N==3));
+    let width=segments.iter().map(|s|s.ids.len()).max().unwrap_or_default();
+    // One shard of scratch, plus a conservative charge for the decoded
+    // columns that this query pins, including those in the shared pool.
+    let mut room=crate::memory::scoring_bytes().min(16<<20);
+    let scratch=width*(N+1)*std::mem::size_of::<u32>();
+    if scratch>room {return Ok(None);}
+    room-=scratch;
+    let mut columns=Vec::with_capacity(N);
+    let mut idf=[0.0;N];
+    for (j,atom) in atoms.iter().enumerate() {
+        let Some(col)=posting(segments,atom,avg)? else {return Ok(None);};
+        let mut df=0u64;
+        let mut bytes=256+col.spans.capacity()*(std::mem::size_of::<Decoded>()+64);
+        for (span,mask) in col.spans.iter().zip(masks) {
+            bytes+=8*(span.rows.len()+span.bounds.len());
+            let live=if mask.is_empty() {span.rows.len()} else {
+                span.rows.iter().filter(|&&(d,_)|mask[d as usize/8]&(1<<(d%8))==0).count()
+            };
+            df+=live as u64;
+        }
+        if bytes>room {return Ok(None);}
+        room-=bytes;
+        ensure!(df<=docs,"overlapping exact runs");
+        idf[j]=packed::inverse_frequency(docs,df);
+        columns.push(col);
+    }
+
+    let mut table=vec![[0u32;N];width];
+    let mut touched=Vec::<u32>::with_capacity(width);
+    let mut best=Vec::with_capacity(2*WINDOW);
+    let mut tail:Option<Point>=None;
+    for (i,segment) in segments.iter().enumerate() {
+        let rows:[&[(u32,u32)];N]=std::array::from_fn(|j|columns[j].spans[i].rows.as_ref());
+        if mode==Flat::Any {
+            // Decoders suppress zero weights. An empty row is unseen.
+            // Reset only the visited rows before moving to another shard.
+            for (j,list) in rows.iter().enumerate() {
+                for &(doc,w) in *list {
+                    let entry=&mut table[doc as usize];
+                    if *entry==[0;N] {touched.push(doc);}
+                    entry[j]=w;
+                }
+            }
+        } else {
+            // Intersect from the shortest list. Exclusions must instead
+            // begin on the positive operand. No other rows can be scored.
+            let anchor=if mode==Flat::Except {0} else {
+                (0..N).min_by_key(|&j|rows[j].len()).unwrap()
+            };
+            if rows[anchor].is_empty() {continue;}
+            for &(doc,w) in rows[anchor] {
+                let entry=&mut table[doc as usize];
+                *entry=[0;N];
+                entry[anchor]=w;
+                touched.push(doc);
+            }
+            for (j,list) in rows.iter().enumerate() {
+                if j==anchor {continue;}
+                for &(doc,w) in *list {table[doc as usize][j]=w;}
+            }
+        }
+        let mask=&masks[i];
+        for &doc in &touched {
+            let d=doc as usize;
+            let weights=table[d];
+            if mode==Flat::Any {table[d]=[0;N];}
+            if (!mask.is_empty() && mask[d/8]&(1<<(d%8))!=0)
+                || (mode==Flat::All && weights.contains(&0))
+                || (mode==Flat::Except && weights[1]!=0) {continue;}
+            let norm=penalty(segment.lens[d],avg);
+            // Preserve matcher::evaluate_with atom order, including terms
+            // repeated at distinct positions in the expression.
+            let score=weights.iter().enumerate().filter_map(|(j,&w)| {
+                (w!=0).then(||idf[j]*packed::saturation(w,norm))
+            }).sum::<f64>();
+            let point=Point{id:segment.ids[d],score,segment:i,doc};
+            if tail.is_some_and(|t|cmp(&point,&t)!=Ordering::Less) {continue;}
+            best.push(point);
+            if best.len()==2*WINDOW {tail=trim(&mut best);}
+        }
+        touched.clear();
+    }
+    trim(&mut best);
+    let count=best.len();
+    // Fresh boosts lie between 1 and 1.20. Maintain the pre-boost count
+    // while dropping only candidates that cannot reach the requested end.
+    if count>2*wanted {
+        let floor=best.select_nth_unstable_by(wanted-1,cmp).1.score/1.201;
+        best.retain(|p|p.score>=floor);
+    }
+    Ok(Some((finish(segments,best,wanted),count)))
+}
+
 fn rank(
     segments: &[Arc<Shard>],
     masks: &[Vec<u8>],
@@ -438,6 +556,11 @@ fn rank(
             let (best,count)=single(segments,masks,docs,avg,&col,wanted)?;
             return Ok((finish(segments,best,wanted),count));
         }
+    }
+    if let Some(mode)=flat_mode(atoms,expr) {
+        let result=if atoms.len()==2 { flat::<2>(segments,masks,docs,avg,atoms,mode,wanted)? }
+                   else { flat::<3>(segments,masks,docs,avg,atoms,mode,wanted)? };
+        if let Some(r)=result {return Ok(r);}
     }
     let mut df = vec![0u64; atoms.len()];
     let mut saved = BTreeMap::new();
@@ -745,6 +868,78 @@ mod tests {
                 assert_eq!(count,full.len());
                 let ids=|points:&[Point]|points.iter().map(|p|(p.id,p.score.to_bits())).collect::<Vec<_>>();
                 assert_eq!(ids(&actual),ids(&expected),"stage {stage}, wanted {wanted}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flat_queries_keep_the_general_matcher_window_after_edits() -> Result<()> {
+        use super::super::{Doc,volatile};
+        fn make(first: i64, n: usize, salt: usize) -> Result<Arc<Shard>> {
+            let raw=(0..n).map(|i| {
+                let x=i+salt;
+                store::Document {
+                    title: if x%11==0 {"silver".into()} else {String::new()},
+                    url: format!("test/{x}"),
+                    text: "stone ".repeat(x%7)+"river ".repeat(x%4).as_str()
+                         + "silver ".repeat(x%2).as_str()+"plain",
+                    ..store::Document::default()
+                }
+            }).collect::<Vec<_>>();
+            let (index,lens)=volatile::Index::build(&raw)?;
+            let docs=(0..n).map(|i|Doc{quality:(i%11) as f64/10.0,
+                timestamp:i64::MAX,seo:(i%2) as f64,pagerank:(i%3) as f64/2.0,
+                ..Doc::default()}).collect();
+            Ok(Arc::new(Shard{ids:(first..first+n as i64).collect(),docs,lens,index,
+                display:vec![Box::default();n],bytes:0,_grant:Default::default()}))
+        }
+        use crate::matcher::Expr::{And,Atom as A,Not,Or};
+        let a=atom("stone",None);
+        let b=atom("river",None);
+        let c=atom("silver",Some(1));
+        let absent=atom("absent",None);
+        let cases=[
+            (vec![a.clone(),b.clone()],And(vec![A(0),A(1)])),
+            (vec![b.clone(),a.clone()],Or(vec![A(0),A(1)])),
+            (vec![a.clone(),b.clone()],Not(Box::new(A(0)),Box::new(A(1)))),
+            (vec![a.clone(),a.clone()],Or(vec![A(0),A(1)])),
+            (vec![b.clone(),b.clone()],Not(Box::new(A(0)),Box::new(A(1)))),
+            (vec![a.clone(),absent.clone()],And(vec![A(0),A(1)])),
+            (vec![a.clone(),b.clone(),c.clone()],And(vec![A(0),A(1),A(2)])),
+            (vec![b.clone(),c,absent],Or(vec![A(0),A(1),A(2)])),
+        ];
+        assert!(flat_mode(&[a.clone(),b.clone()],&Not(Box::new(A(1)),Box::new(A(0)))).is_none());
+        assert!(flat_mode(&[a,atom("silver river",None)],&Or(vec![A(0),A(1)])).is_none());
+        let mut segments=vec![make(1,2513,7)?,make(3001,301,13)?];
+        let mut masks=vec![Vec::new(),Vec::new()];
+        for stage in 0..4 {
+            match stage {
+                1 => {masks[0]=vec![0x12;2513usize.div_ceil(8)];}
+                2 => {segments.push(make(4001,502,13)?);masks.push(vec![0x73;502usize.div_ceil(8)]);}
+                3 => {segments[0]=make(1,2513,4)?;masks[1]=vec![0xff;301usize.div_ceil(8)];}
+                _ => {}
+            }
+            let (mut docs,mut tokens)=(0u64,0u64);
+            for (s,mask) in segments.iter().zip(&masks) {
+                for (d,&len) in s.lens.iter().enumerate() {
+                    if mask.is_empty() || mask[d/8]&(1<<(d%8))==0 {docs+=1;tokens+=len as u64;}
+                }
+            }
+            for (atoms,expr) in &cases {
+                let mode=flat_mode(atoms,expr).unwrap();
+                let nested=And(vec![expr.clone()]);
+                assert!(flat_mode(atoms,&nested).is_none());
+                for wanted in [1,11,109,WINDOW] {
+                    let expected=rank(&segments,&masks,docs,tokens,atoms,&nested,wanted)?;
+                    let avg=tokens as f64/docs as f64;
+                    let actual=if atoms.len()==2 {flat::<2>(&segments,&masks,docs,avg,atoms,mode,wanted)?}
+                               else {flat::<3>(&segments,&masks,docs,avg,atoms,mode,wanted)?};
+                    let actual=actual.context("small test columns exceed posting budget")?;
+                    let key=|v:&[Point]|v.iter().map(|p|(p.id,p.segment,p.doc,p.score.to_bits())).collect::<Vec<_>>();
+                    assert_eq!(actual.1,expected.1,"stage {stage} {expr:?}");
+                    assert_eq!(key(&actual.0),key(&expected.0),"stage {stage} {expr:?} k={wanted}");
+                }
             }
         }
         Ok(())

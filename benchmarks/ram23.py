@@ -326,6 +326,8 @@ def main():
     parser.add_argument("candidate",type=Path)
     parser.add_argument("--baseline",type=Path)
     parser.add_argument("--cold",type=Path)
+    parser.add_argument("--paired-disk",type=Path,
+                        help="also measure the reopened disk reader on the same pre-edit files")
     parser.add_argument("previous",type=Path)
     parser.add_argument("--suite",required=True,choices=["frozen","global-million"])
     parser.add_argument("--workspace",type=Path,required=True)
@@ -335,6 +337,9 @@ def main():
     checkpoint = args.output.with_name("global23ram.json")
     global_run = args.suite == "global-million"
     require(not root.exists() and not args.output.exists(), "use a fresh workspace and output")
+    if args.paired_disk:
+        require(global_run and args.baseline and not args.paired_disk.exists() and
+                args.paired_disk not in (args.output,checkpoint,args.cold),"need a distinct paired output")
     if global_run:
         require(args.output != checkpoint and not checkpoint.exists(),"need a distinct empty checkpoint path")
     engines = {"full":args.previous.resolve(strict=True),"current":args.candidate.resolve(strict=True)}
@@ -386,8 +391,8 @@ def main():
             samples,reference = audit(root,engines,get,process,data,old,probes,save)
             if args.baseline:
                 # The benchmark needs a private control for the unedited
-                # population after the candidate exits. Only the baseline
-                # binary can see this copy. No concurrent benchmark readers.
+                # population after the candidate exits. Use this copy for
+                # sequential comparisons and process restart only.
                 prior = root/"prior"
                 shutil.copytree(store, prior, ignore=shutil.ignore_patterns("sift.sqlite3*"))
                 with database(store) as src:
@@ -428,6 +433,25 @@ def main():
     save()
     print("Verified",args.suite,data["published_bytes_per_page"],data["peak_bytes_per_page"],
           data["checks"],flush=True)
+    if args.paired_disk:
+        # Supply the independently verified v4 store to both disk readers.
+        # Do not rebuild or reselect any input. A private copy handles the
+        # destructive update trial, so recovery gets the same pre-edit data.
+        paired = {k:data[k] for k in ("target","revision","versions","suite","objects","flags",
+                  "prior_excluded","manifest_sha256","expanded_sha256","control22","ram_mib",
+                  "batch_pages","baseline_revision","compared_with","ingested")}
+        paired.update(baseline21=b.BASELINE21, complete=False,merge_eligible=False,
+                      same_ingest_as_ram=True)
+        def save_disk():
+            save_file(args.paired_disk,paired)
+        save_disk()
+        store.rename(root/"edited")
+        prior.rename(store)
+        try:
+            b.finish(root,engines,args.baseline.resolve(strict=True),paired,old,probes,save_disk)
+        finally:
+            store.rename(prior)
+            (root/"edited").rename(store)
     if args.cold and args.baseline:
         # Only the benchmark control retains the original unedited v4 files.
         # All candidate processes have exited. Refetch the original sources.

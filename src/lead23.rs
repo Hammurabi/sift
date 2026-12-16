@@ -140,7 +140,11 @@ impl Lead {
                     p.starts[kind] = Some(start);
                     found = true;
                 }
-                p.find(&self.folded, at + p.step);
+                // A single whole-word hit wins immediately. Do not scan
+                // the rest of a long passage for an unused successor.
+                if n != 1 || p.starts[0].is_none() {
+                    p.find(&self.folded, at + p.step);
+                }
             }
             if !found { continue; }
             let (mut left, mut weight, mut covered) = (right,0,0);

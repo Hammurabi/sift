@@ -14,7 +14,7 @@ The [fixed-storage workflow](../.github/workflows/replay23.yml) builds three Lin
 
 The store monitor includes the database, SQLite WAL and SHM, live generation files, staged replacements and overlap. It combines sampled file lengths with the writer's internal high-water marks. Every batch has its own comparison against the 0.21a window at the same page count. The peak is the largest observed logical store size, with a separate maximum for the ratios at smaller prefixes. This is an observed peak. A sampler can miss a brief change between polls. Allocated blocks are also reported for the stable stores.
 
-Each reader runs separately. On the live RAM run the harness takes an independent benchmark copy of the pre-edit v4 store to measure the old reader after the candidate exits. The independent positional control, immutable benchmark fixtures, excluded URL sets, timing driver and benchmark-only control copies are outside the SIFT service directory. None is available to the live ranking algorithm. The cold test fetches the original archives into memory again. It does not read documents from the positional control for recovery. The driver uses the control to verify returned IDs and digests.
+Each reader runs separately. On the live RAM run the harness takes an independent benchmark copy of the pre-edit v4 store to measure the old reader after the candidate exits. The paired million-page trial measures the disk reader on the same verified pre-edit store after the RAM process exits. Both reports include the same ingestion peaks. The independent positional control, immutable benchmark fixtures, excluded URL sets, timing driver and benchmark-only control copies are outside the SIFT service directory. None is available to the live ranking algorithm. The cold test fetches the original archives into memory again. It does not read documents from the positional control for recovery. The driver uses the control to verify returned IDs and digests.
 
 The timed search uses one client on loopback, HTTP connection setup and JSON decoding. The result cache is disabled. The historical timing runs two passes over already-issued ordinary queries, forwards then backwards. The workload comparison uses medians of three alternating passes per query group. Each timed request must reproduce its reader's untimed URL order. The first pass through each group includes benchmark identity checks. Its elapsed time is recorded separately from warmed throughput. The scripts measure reader process high-water RSS in KiB, separately from the import process. RSS peaks at different times cannot be added to obtain a simultaneous peak.
 
@@ -37,17 +37,18 @@ disk() {
       --suite "$1" --workspace "$W/$2" --output "$OUT/$3.json"
 }
 volatile() {
+    suite=$1
+    label=$2
+    shift 2
     python3 -I benchmarks/ram23.py "$SIFT" "$FULL" --baseline "$PRIOR" \
-      --suite "$1" --workspace "$W/ram-$1" --output "$OUT/$2.json" \
-      --cold "$OUT/cold23-$1.json"
+      --suite "$suite" --workspace "$W/ram-$suite" --output "$OUT/$label.json" \
+      --cold "$OUT/cold23-$suite.json" "$@"
 }
 disk frozen original frozen23
 disk matched matched matched23
 disk global-100k global global23
-cp "$OUT/global23.json" "$OUT/million23.json"
-disk global-million global million23
 volatile frozen frozen23ram
-volatile global-million million23ram
+volatile global-million million23ram --paired-disk "$OUT/million23.json"
 python3 -I benchmarks/verify23.py --input-dir "$OUT" > "$OUT/checks.json"
 ```
 

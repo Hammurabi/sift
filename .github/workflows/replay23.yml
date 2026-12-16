@@ -166,14 +166,14 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
       - name: Grow the verified global prefix to one million pages
-        if: success() && matrix.suite == 'global-100k' && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
+        if: success() && matrix.suite == 'global-100k' && contains(github.event.head_commit.message, '[disk-only]') && contains(github.event.head_commit.message, '[million23]')
         run: |
           cp "$RUNNER_TEMP/global23.json" "$RUNNER_TEMP/million23.json"
           python3 -I benchmarks/replay23.py prior/sift candidate/sift positional/sift \
             --suite global-million --workspace "$RUNNER_TEMP/fixture23" \
             --output "$RUNNER_TEMP/million23.json"
       - uses: actions/upload-artifact@v5
-        if: always() && matrix.suite == 'global-100k' && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
+        if: always() && matrix.suite == 'global-100k' && contains(github.event.head_commit.message, '[disk-only]') && contains(github.event.head_commit.message, '[million23]')
         with:
           name: exact23-million
           path: ${{ runner.temp }}/million23.json
@@ -219,7 +219,7 @@ jobs:
       - name: Stream 50 verified windows into one live RAM reader
         if: success() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         run: |
-          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json" --cold "$RUNNER_TEMP/cold23-global-million.json"
+          python3 -I benchmarks/ram23.py candidate/sift positional/sift --baseline prior/sift --suite global-million --workspace "$RUNNER_TEMP/ram-global" --output "$RUNNER_TEMP/million23ram.json" --cold "$RUNNER_TEMP/cold23-global-million.json" --paired-disk "$RUNNER_TEMP/million23.json"
       - uses: actions/upload-artifact@v5
         if: always() && (inputs.million || contains(github.event.head_commit.message, '[million23]'))
         with:
@@ -227,5 +227,6 @@ jobs:
           path: |
             ${{ runner.temp }}/global23ram.json
             ${{ runner.temp }}/million23ram.json
+            ${{ runner.temp }}/million23.json
             ${{ runner.temp }}/cold23-global-million.json
           retention-days: 30
