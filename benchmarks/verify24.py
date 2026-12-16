@@ -341,6 +341,16 @@ def verify(suite, data, controls):
     require(data["suite"] == suite and data["target"] == data["verified"] and
             data["baseline21"] == BASE and data["control22"] == CONTROL and data["ram_mib"] == 4096 and
             data["flags"] == ["--balanced", "--snapshot-swap"], "unmatched test settings")
+    require(data.get("reader_epoch") == 1797379200 and not data.get("reference_drift"),
+            "missing benchmark time or changed reference")
+    diagnostic = None
+    if suite == "global-million":
+        sample = data["clock_diagnostic"]
+        control = controls[data["expanded_sha256"]]["ordinary"]
+        require(sample["epoch"] == 1797397020 and sample["query_sha256"] == control["query_sha256"],
+                "clock comparison used a different time or query set")
+        diagnostic = dict(epoch=sample["epoch"],
+            different_order=digest(sample["ordered_sha256"]) != control["ordered_sha256"])
     fail = []
     audit, restart = quality(data, controls[data["expanded_sha256"]], old.get("web", old), fail)
     live = updates(data["updates"], data["target"], fail)
@@ -348,6 +358,7 @@ def verify(suite, data, controls):
     speed = performance(data, audit, windows, fail)
     source_bytes = sum(w["current"]["input_bytes"] for w in windows)
     return dict(passed=not fail, failures=fail, documents=data["verified"], windows=len(windows),
+                reader_epoch=data["reader_epoch"], clock_diagnostic=diagnostic,
                 source_bytes=source_bytes, input_sha256=data.get("manifest_sha256", data.get("original_sha256")),
                 expanded_sha256=data["expanded_sha256"], storage=disk, restart=restart,
                 quality=audit, updates=live, performance=speed)

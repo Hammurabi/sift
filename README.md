@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.21a-141c31?logo=rust">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.24a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -22,6 +22,29 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+## 0.24a · Phrase recovery after restart
+
+**Experimental branch. Full phrase coverage and speed targets are still open.** The rolling reader recovered all 224 of its own ordered result lists and coverage flags after restart with zero source replay. Of those lists, 177 matched the positional reference. All 64 quoted queries retained a partial-coverage flag.
+
+| Same million Common Crawl pages | 0.21a | 0.24a after restart |
+|---|---:|---:|
+| Published B/page | 748.84 | 747.82 |
+| Serving B/page | 748.87 | 747.85 |
+| Peak B/page at full size | 805.48 | 804.45 |
+| Ordinary and strict shared hits | 602/640 and 606/640 | 602/640 and 606/640 |
+| Single-term hits | 237/271 | 237/271 |
+| Two-word phrase hits | 70/131 | 86/131 |
+| Four-, eight- and twelve-word hits | 0/142 | 64/142 |
+| Ordinary median requests/s | 1,579 | 1,430 |
+| Two-word median requests/s | 117 | 328 |
+| Peak reader RSS | 4.54 GiB | 4.71 GiB |
+
+The largest rolling prefix used 814.19 B/page. No measured storage check exceeded 0.21a. Import took 16.9% longer on the same host. A live replacement, removal and compaction completed while the reader served 694 searches.
+
+The experimental writer uses `--balanced --snapshot-swap`. It stores selected adjacency and short missing spans inside the existing file budget. Use a disposable store or keep a backup before trying it. Older writers and readers do not understand all new frames.
+
+[Results and release decision](docs/snapshot24.md) · [Format and reproduction](docs/format24.md) · [Measured costs of lossless order](docs/cost24.json) · [Audit](docs/gates24.json)
 
 ## 0.21a reliability and scale experiment
 

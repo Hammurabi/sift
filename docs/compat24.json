@@ -1,0 +1,67 @@
+{
+  "versions": {
+    "prior": "097be6bbe5271bffc6d2221436b19c81b0d334c1bcc9d8339c8eecbe8b1b4f22",
+    "current": "baf08ddc70dd250d6282f2b7457795ce7aa2e332a354a0b88c67350348e1a3a2",
+    "control": "f2793af5f861b00c98d11ff2999f0288b33ce8a7102b1b57fc43e9ced272853b"
+  },
+  "original": {
+    "documents": 9000,
+    "queries": 480,
+    "unchanged_nonphrases": 384,
+    "phrases": 96,
+    "changed_phrase_responses": [
+      39,
+      74,
+      79,
+      104,
+      114,
+      189,
+      199,
+      229,
+      279,
+      314,
+      319,
+      344,
+      354,
+      429,
+      439,
+      469
+    ],
+    "regressions": [],
+    "reference_hits": 956,
+    "prior_hits": 895,
+    "current_hits": 945,
+    "prior_lists": 79,
+    "current_lists": 89
+  },
+  "after_removals": {
+    "documents": 8994,
+    "queries": 480,
+    "unchanged_nonphrases": 384,
+    "phrases": 96,
+    "changed_phrase_responses": [
+      39,
+      74,
+      79,
+      104,
+      114,
+      189,
+      199,
+      229,
+      279,
+      314,
+      319,
+      344,
+      354,
+      429,
+      439,
+      469
+    ],
+    "regressions": [],
+    "reference_hits": 956,
+    "prior_hits": 895,
+    "current_hits": 945,
+    "prior_lists": 79,
+    "current_lists": 89
+  }
+}
