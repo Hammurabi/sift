@@ -1,0 +1,51 @@
+name: SIFT 0.23a cold recovery
+on:
+  push:
+    branches: [sift-0.23a]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  TESTED_REVISION: de46ead74f9d4fa5cdc97c52c69c8273c8dfb9c8
+  TESTED_RUN: '49691168596'
+jobs:
+  recover:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[restart23]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [frozen, global-million]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.TESTED_RUN }}
+          pattern: exact23-*
+          path: release
+      - name: Confirm the measured binaries and start from an empty store
+        run: |
+          cd release
+          sha256sum --check <<'SHA'
+          f5e1d0814fbdfd2b09c22f1f562dd874a410df3157fbf6d68c4f7e94ae925d86  exact23-binary/sift
+          097be6bbe5271bffc6d2221436b19c81b0d334c1bcc9d8339c8eecbe8b1b4f22  exact23-prior/sift
+          adf92d10a8522d5871584b4d23b9406a47776b7acaaaba971c26c3da46793104  exact23-control/sift
+          SHA
+          chmod +x exact23-{binary,prior,control}/sift
+          cd ..
+          df -h "$RUNNER_TEMP"
+          free -m
+          python3 -I benchmarks/cold23.py release/exact23-prior/sift release/exact23-binary/sift release/exact23-control/sift \
+            --suite "${{ matrix.suite }}" --workspace "$RUNNER_TEMP/recovery" \
+            --output "$RUNNER_TEMP/cold23-${{ matrix.suite }}.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: cold23-${{ matrix.suite }}
+          path: ${{ runner.temp }}/cold23-${{ matrix.suite }}.json
+          retention-days: 30
