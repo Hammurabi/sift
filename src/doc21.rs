@@ -74,7 +74,7 @@ fn plane(d: &Doc, field: usize) -> u64 {
     }
 }
 
-fn encode(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
+fn template_plane(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
     let n = docs.len();
     let mut raw = Vec::new();
     put(&mut raw,n+2);
@@ -148,7 +148,11 @@ fn encode(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
     blob(&mut raw,&literals);
     drop(literals);
     for d in docs { raw.extend(d.digest); }
-    frame(&raw,16)
+    Ok(raw)
+}
+
+fn encode(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>> {
+    frame(&template_plane(docs,order,seed)?,16)
 }
 
 // Compete on complete frame lengths including the dictionary. One-row
@@ -157,6 +161,19 @@ pub(super) fn best(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<Vec<u8>
     let baseline = doc_frame_at(docs,order,18,true)?;
     let predicted = encode(docs,order,seed)?;
     Ok(if predicted.len() < baseline.len() {predicted} else {baseline})
+}
+
+// Price the complete old frame on the exact same rows. The second pass
+// searches for shorter matches in the already built template plane.
+// Both streams decode with the original reader. Only positive savings
+// can fund an extension, since a higher level can produce a larger frame.
+pub(super) fn both(docs: &[Doc], order: &[usize], seed: &[u8]) -> Result<(Vec<u8>,Vec<u8>)> {
+    let baseline = doc_frame_at(docs,order,18,true)?;
+    let raw = template_plane(docs,order,seed)?;
+    let predicted = frame(&raw,16)?;
+    let original = if predicted.len() < baseline.len() {predicted} else {baseline};
+    let alternative = frame(&raw,18)?;
+    Ok((original,alternative))
 }
 
 pub(super) fn decode(mut r: Input<'_>, n: usize) -> Result<Vec<Doc>> {
@@ -284,6 +301,10 @@ mod tests {
         assert!(chosen.len() <= encoded.len());
         assert!(chosen.len() <= doc_frame_at(&docs,&order,18,true)?.len());
         assert_eq!(unpack_docs(&Input(&chosen).frame()?,docs.len())?,docs);
+        let (original,alternate) = both(&docs,&order,seed)?;
+        assert_eq!(original,chosen);
+        assert_eq!(Input(&alternate).frame()?,raw);
+        assert_eq!(unpack_docs(&Input(&alternate).frame()?,docs.len())?,docs);
         Ok(())
     }
 

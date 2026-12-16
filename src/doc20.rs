@@ -11,6 +11,10 @@ pub(super) fn best(docs:&[Doc], order:&[usize], dict:&[u8]) -> Result<Vec<u8>> {
     doc21::best(docs,order,dict)
 }
 
+pub(super) fn both(docs:&[Doc], order:&[usize], dict:&[u8]) -> Result<(Vec<u8>,Vec<u8>)> {
+    doc21::both(docs,order,dict)
+}
+
 const TAG: &[u8] = b"S20D";
 const DICT: usize = 8192;
 

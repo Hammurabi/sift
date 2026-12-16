@@ -161,7 +161,17 @@ impl Capture {
     }
 }
 
-pub(crate) type Projection = (Vec<u32>,Columns,Vec<bool>);
+pub(crate) type Edge = (u16,u16,u32);
+pub(crate) type Projection = (Vec<u32>,Columns,Vec<bool>,Vec<Vec<Edge>>);
+
+// The page alphabet consists solely of measured ordinary columns containing
+// this row. Its order is independent of page IDs, shard boundaries and masks.
+pub(crate) fn eligible(key:&str)->bool {
+    key.len()>=4 && !key.starts_with([':', '^']) && key.chars().all(char::is_alphabetic)
+}
+
+#[path="neighbors24.rs"]
+mod neighbors;
 
 // Incremental document frequency, shared by delta and bootstrap builds.
 // Positions are stable across appends. A single last-seen ordinal handles
@@ -673,6 +683,9 @@ fn project(mut tape:Tape,words:Vec<Word>,pool:&Pool) -> Result<Projection> {
         .map(|(&strong,counts)|counts[usize::from(strong)]).collect::<Vec<_>>();
     let mut out=all.as_ref().map(|v|bridges(&tape,v,pool,&map,&chosen,&secondary,&shown)).unwrap_or_default();
 
+    let adjacent=if all.is_some() && tape.lengths.len()>=512 {
+        neighbors::measure(&tape,&words,&out,pool,&shown)?
+    } else {Vec::new()};
     drop(all);
     ensure!(out.len()<=380_000,"split Atlas projected vocabulary");
     // Project one field at a time. Even exact deltas fit u16 because
@@ -717,7 +730,7 @@ fn project(mut tape:Tape,words:Vec<Word>,pool:&Pool) -> Result<Projection> {
             (w.text.len()<3 || w.text.bytes().all(|c|c.is_ascii_digit())) {continue;}
         out.insert(w.text.to_owned(),rows);
     }
-    Ok((tape.lengths,out,salient))
+    Ok((tape.lengths,out,salient,adjacent))
 }
 
 #[cfg(test)]
@@ -802,7 +815,7 @@ mod tests {
             title:"primary primary".into(),url:"primary science".into(),
             ..Document::default()
         }];
-        let (lens,cols,salient)=columns(&docs)?;
+        let (lens,cols,salient,_)=columns(&docs)?;
         assert_eq!(lens,[66_004]);
         assert_eq!(salient,[false]);
         assert_eq!(cols["primary"],[(0,220_052)]);
@@ -826,7 +839,7 @@ mod tests {
                 ..Document::default()
             },
         ];
-        let (lens, cols, _) = columns(&docs)?;
+        let (lens, cols, _, _) = columns(&docs)?;
         assert_eq!(lens, [10, 2]);
         assert_eq!(cols["orbit"], [(0, 42), (1, 5)]);
         assert_eq!(cols["مدار"], [(1, 5)]);

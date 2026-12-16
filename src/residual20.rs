@@ -112,7 +112,7 @@ impl Reader<'_> {
 const SCALE:u32=4096;
 const START:u32=1<<23;
 
-fn encode_weights(raw:&[u8],out:&mut Vec<u8>) {
+pub(super) fn encode_weights(raw:&[u8],out:&mut Vec<u8>) {
     let mut hist=[0u32;256];
     for &b in raw {hist[b as usize]+=1;}
     let used=hist.iter().filter(|&&v|v>0).count() as u32;
@@ -146,7 +146,7 @@ fn encode_weights(raw:&[u8],out:&mut Vec<u8>) {
     out[at..].reverse();
 }
 
-struct Weights<'a> {
+pub(super) struct Weights<'a> {
     input:Input<'a>,
     state:u32,
     symbols:Vec<u8>,
@@ -154,7 +154,7 @@ struct Weights<'a> {
 }
 
 impl<'a> Weights<'a> {
-    fn open(input:&mut Input<'a>)->Result<Self> {
+    pub(super) fn open(input:&mut Input<'a>)->Result<Self> {
         let mut src=Input(input.blob(MAX_RAW)?);
         let count=src.num(256)?;
         let mut symbols=Vec::with_capacity(SCALE as usize);
@@ -174,7 +174,7 @@ impl<'a> Weights<'a> {
         Ok(Self{input:src,state,symbols,table})
     }
 
-    fn value(&mut self)->Result<u32> {
+    pub(super) fn value(&mut self)->Result<u32> {
         let mut x=0u32;
         for shift in (0..35).step_by(7) {
             let slot=self.state%SCALE;
@@ -192,7 +192,7 @@ impl<'a> Weights<'a> {
         bail!("long residual")
     }
 
-    fn done(self)->Result<()> {
+    pub(super) fn done(self)->Result<()> {
         ensure!(self.state==START,"invalid residual endpoint");
         self.input.done()
     }

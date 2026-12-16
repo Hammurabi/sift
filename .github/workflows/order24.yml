@@ -1,0 +1,178 @@
+name: SIFT 0.24a disk-only restart
+on:
+  push:
+    branches: [sift-0.24a]
+  workflow_dispatch:
+    inputs:
+      million:
+        description: Run the fixed million-page comparison
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  BASE21: 833d677bd2400ab67ba7f60d5d7d609f9005a26c
+  PREVIOUS: e8a673cd6a8189e37590d804ad401e5e83bb2b98
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[trial24]') || contains(github.event.head_commit.message, '[million24]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.BASE21 }}
+          path: base21
+          persist-credentials: false
+      - name: Record toolchain and control source
+        id: host
+        run: |
+          rustup default stable
+          rustc --version --verbose
+          echo "toolchain=$(rustc -V | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS"
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        id: restore
+        with:
+          key: order24-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            exact23-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+            web21-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+            global21-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+            web20-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+            web19-v1-${{ runner.arch }}-${{ steps.host.outputs.toolchain }}-${{ env.PREVIOUS }}-
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Build exact phrase candidate
+        run: |
+          cargo build --release --locked --bin sift
+          mkdir -p candidate/licenses
+          cp target/release/sift candidate/
+          cp licenses/* candidate/licenses/
+          candidate/sift --version
+          candidate/sift --version | grep -q '^sift 0.24'
+      - uses: actions/upload-artifact@v5
+        with:
+          name: order24-binary
+          path: candidate/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build the measured 0.21a reader
+        run: |
+          test "$(git -C base21 rev-parse HEAD)" = "$BASE21"
+          cargo build --manifest-path base21/Cargo.toml --release --locked --bin sift
+          mkdir -p prior/licenses
+          cp target/release/sift prior/
+          cp licenses/* prior/licenses/
+          prior/sift --version | grep -q '^sift 0.21'
+      - uses: actions/upload-artifact@v5
+        with:
+          name: order24-prior
+          path: prior/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build positional control
+        run: |
+          if ! (test -x target/sift-previous && target/sift-previous --version | grep -q '^sift 0.18'); then
+            cargo clean --release -p sift
+            cargo build --manifest-path previous/Cargo.toml --release --locked --bin sift
+            cp target/release/sift target/sift-previous
+            cargo clean --manifest-path previous/Cargo.toml --release -p sift
+          fi
+          mkdir -p positional/licenses
+          cp target/sift-previous positional/sift
+          cp licenses/* positional/licenses/
+          positional/sift --version
+          sha256sum candidate/sift positional/sift
+      - uses: actions/upload-artifact@v5
+        with:
+          name: order24-control
+          path: positional/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Save dependencies and control
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sift-previous
+      - name: Exercise archive selection and probe identities offline
+        run: |
+          python3 -I benchmarks/test_unseen20.py
+          python3 -I benchmarks/test_global21.py
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: frozen
+            file: frozen24
+            artifact: frozen
+          - suite: global-100k
+            file: global24
+            artifact: 100k
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: order24-binary
+          path: candidate
+      - uses: actions/download-artifact@v5
+        with:
+          name: order24-control
+          path: positional
+      - uses: actions/download-artifact@v5
+        with:
+          name: order24-prior
+          path: prior
+      - name: Replay the corresponding 0.21a population and probes
+        run: |
+          chmod +x prior/sift candidate/sift positional/sift
+          sha256sum candidate/sift positional/sift
+          df -h "$RUNNER_TEMP"
+          lscpu | grep -E '^(Model name|Architecture|CPU\(s\)):'
+          python3 -I benchmarks/replay24.py prior/sift candidate/sift positional/sift \
+            --suite "${{ matrix.suite }}" --workspace "$RUNNER_TEMP/fixture24" \
+            --output "$RUNNER_TEMP/${{ matrix.file }}.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: order24-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.file }}.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Expand the verified prefix and reopen without a source
+        if: success() && matrix.suite == 'global-100k' && (inputs.million || contains(github.event.head_commit.message, '[million24]'))
+        run: |
+          cp "$RUNNER_TEMP/global24.json" "$RUNNER_TEMP/million24.json"
+          python3 -I benchmarks/replay24.py prior/sift candidate/sift positional/sift \
+            --suite global-million --workspace "$RUNNER_TEMP/fixture24" \
+            --output "$RUNNER_TEMP/million24.json"
+      - uses: actions/upload-artifact@v5
+        if: always() && matrix.suite == 'global-100k' && (inputs.million || contains(github.event.head_commit.message, '[million24]'))
+        with:
+          name: order24-million
+          path: ${{ runner.temp }}/million24.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.21.0-alpha.1"
+version = "0.24.0-alpha.1"
 edition = "2021"
 description = "Local-first web search, from a compressed WET stream to ranked evidence"
 repository = "https://github.com/Hammurabi/sift"

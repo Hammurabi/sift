@@ -139,7 +139,13 @@ impl View {
         let limit=crate::memory::atlas_bytes();
         let visible=self.visible.read().unwrap();
         let bytes=self.bytes+visible.masks.iter().map(Vec::capacity).sum::<usize>();
-        json!({"publication":self.generation,"documents":visible.documents,
+        let mut order=[0usize;4];
+        for s in &self.segments {
+            for (a,b) in order.iter_mut().zip(s.adjacency_stats()) {*a+=b;}
+        }
+        json!({"order_bytes":order[0],"relocated_pair_rows":order[1],
+            "supplement_bytes":order[2],"supplement_pair_rows":order[3],
+            "publication":self.generation,"documents":visible.documents,
             "tokens":visible.tokens,"segments":self.segments.len(),"disk":false,
             "routing_groups":self.segments.len(),"resident_bytes_estimate":bytes,
             "limit_bytes":limit,"over_limit":bytes>limit})

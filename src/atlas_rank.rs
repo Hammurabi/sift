@@ -204,7 +204,11 @@ impl Dictionary {
         self.keys.capacity()+4*self.prefix.capacity()+8*self.rows.capacity()+self.bounds.bytes()
     }
 
+    #[inline]
     fn get(&self, key:&str) -> Option<&[(u32,u32)]> {
+        self.find(key).map(|p|p.1)
+    }
+    fn find(&self,key:&str) -> Option<(usize,&[(u32,u32)])> {
         let (mut lo,mut hi)=if self.prefix.is_empty() {(0,self.bounds.len()-1)} else {
             let b=Self::bucket(key.as_bytes());
             (self.prefix[b] as usize,self.prefix[b+1] as usize)
@@ -216,7 +220,7 @@ impl Dictionary {
             match self.keys[a..c].cmp(key.as_bytes()) {
                 Ordering::Less => lo=i+1,
                 Ordering::Greater => hi=i,
-                Ordering::Equal => return Some(&self.rows[b..d]),
+                Ordering::Equal => return Some((i,&self.rows[b..d])),
             }
         }
         None
@@ -282,7 +286,11 @@ struct Resident {
     avg:f64,
 }
 
+#[path="adjacent24.rs"]
+mod adjacent;
+
 pub struct Segment {
+    pairs:adjacent::Pairs,
     source_id:u64,
     index: Resident,
     ids: Vec<i64>,
@@ -308,24 +316,15 @@ pub(crate) fn draft_identity(path:&Path, ids:&[i64]) -> Result<Vec<(i64,String,[
         (id,d.url,d.digest,d.timestamp)).collect())
 }
 
-// We only count weights here, never positions. ASCII punctuation and space
-// are hard Unicode61 separators. Fold pure ASCII islands in a shared buffer
-// and retain every mixed island intact for the original SQLite tokenizer.
-// In particular a letter and its combining marks are never split.
+// Keep the exact tokenizer order, including across script changes.
 fn draft_bag(text:&str,mut emit:impl FnMut(&str))->Result<()> {
-    let folded=text.to_ascii_lowercase();
-    let mut unicode=String::new();
-    for token in folded.split(|c:char|c.is_ascii() && !c.is_ascii_alphanumeric()) {
-        if token.is_empty() {continue;}
-        if token.is_ascii() {
-            emit(&token[..token.len().min(32768)]);
-        } else {
-            if !unicode.is_empty() {unicode.push(' ');}
-            unicode.push_str(token);
+    if text.is_ascii() {
+        let folded=text.to_ascii_lowercase();
+        for word in folded.split(|c:char|!c.is_ascii_alphanumeric()).filter(|s|!s.is_empty()) {
+            emit(&word[..word.len().min(32768)]);
         }
-    }
-    if !unicode.is_empty() {
-        for token in crate::tokenize::stream_words(&unicode)? {emit(&token);}
+    } else {
+        for word in crate::tokenize::stream_words(text)? {emit(&word);}
     }
     Ok(())
 }
@@ -339,10 +338,13 @@ impl Segment {
     // Field weights are exact functions of the stored title and URL. Avoid
     // a duplicate on-disk index and build these columns once on activation.
     pub(crate) fn open_draft(path:&Path, ids:Vec<i64>) -> Result<Self> {
-        let mut atlas=Atlas::load(&read_file(path,MAX_FILE)?)?;
+        let (mut atlas,order)=Atlas::with_order(&read_file(path,MAX_FILE)?)?;
         let (exact_words,mixed,uncertain)=super::draft_codec::coverage(&atlas.columns)?;
         atlas.columns.retain(|name,_| !name.starts_with(':'));
+        let pairs=adjacent::Pairs::build(&atlas.columns,ids.len(),order)?;
         let mut segment=Self::new(atlas,ids)?;
+        segment.memory+=pairs.bytes();
+        segment.pairs=pairs;
         // Borrow measured words after packing. Avoid cloning their strings
         // or reserving an empty Vec for every already-covered body term.
         let main=&segment.index.columns;
@@ -363,8 +365,11 @@ impl Segment {
             for (field,text,weight) in [(0,d.display.as_str(),5u32),(1,d.title.as_str(),25),(2,d.url.as_str(),2)]
                 .into_iter().chain(segment.index.quotes.iter(i)
                     .filter(|(at,_)|*at>=d.display.len()).map(|(_,q)|(0,q,5))) {
-                if field==0 && exact_words {continue;}
+                let mut last=None;
                 draft_bag(text,|word|{
+                    let tag=adjacent::token(word);
+                    if let Some(a)=last {segment.pairs.record(i,adjacent::combine(a,tag));}
+                    last=Some(tag);
                     if field!=0 {append(extra.entry(format!(":{field}{word}")).or_default(),weight);}
                     if !exact_words && !word.is_empty() && word.len()<=128
                         && !covered.contains(word.as_bytes()) {
@@ -461,7 +466,7 @@ impl Segment {
         let columns = Dictionary::pack(index.columns)?;
         memory += columns.bytes();
         let index = Resident { docs:index.docs, quotes, lens:index.lens, avg:index.avg, columns };
-        Ok(Self { source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
+        Ok(Self { pairs:adjacent::Pairs::default(),source_id:next_source_id(), index, ids, tokens, projected, memory, gaps:Vec::new(),
             draft:false,exact_words:false,mixed:false,uncertain:BTreeSet::new(),evidence:None,simple_display:Vec::new(),aligned_display:Vec::new() })
     }
 
@@ -1210,6 +1215,9 @@ fn next_source_id()->u64 {
     NEXT.fetch_add(1,Ordering::Relaxed)
 }
 
+#[path = "retained23.rs"]
+mod retained;
+
 // A bounded forward index for individual phrase candidates, independent of
 // the query. A NUL separates adjacent unicode61 tokens. The tokenizer never
 // emits NUL, so a literal comparison is exact, with no fingerprint ties.
@@ -1468,10 +1476,11 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
     // Independent of the disk-block cache so eviction never loses a
     // verified column or charges the same read again in the scoring pass.
     let mut recovered=BTreeMap::<(usize,usize),Rows>::new();
-    // Keep a finite query-wide verification budget. The draft checks
-    // inspect resident text only. Allow larger collections to examine
-    // more intersections without growing linearly past 4,096 candidates.
-    let mut checks=if draft {docs.div_ceil(64).clamp(512,4096) as usize} else {48};
+    // A SQL-backed reader still bounds its full-source fetches. Version 4
+    // ranges already own their excerpts, so the phrase pass never discards
+    // candidates. Recompute oversized results during the scoring pass.
+    let mut checks=48usize;
+    let mut replay=false;
     let mut remaining=crate::memory::scoring_bytes().clamp(256<<10,16<<20);
     // Keep borrowed warm slices through the DF pass. Avoid a second binary
     // search per run and operand while bounding the temporary pointer array.
@@ -1488,28 +1497,24 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 Slice::Hot(h,_,_)=>{
                     let (rows,incomplete)=h.lookup(key);
                     if draft && incomplete {
-                        // Do not turn an omitted exclusion into a match.
-                        // Other immutable runs may still prove the query.
+                        if key.starts_with('^') {
+                            let (verified,missing)=retained::resolve(seg,&atoms[j],rows)?;
+                            partial|=missing;
+                            skip[i]|=negative[j] && missing;
+                            df[j]+=seg.count(&verified) as u64;
+                            if !verified.is_empty() {
+                                let cost=verified.capacity()*8+128;
+                                if cost<=remaining {
+                                    remaining-=cost;
+                                    recovered.insert((i,j),verified);
+                                } else {
+                                    replay=true;
+                                }
+                            }
+                            continue;
+                        }
                         skip[i]|=negative[j];
                         partial=true;
-                        if let Some(known)=rows.filter(|list|key.starts_with('^') && !negative[j] && checks>0
-                            && (list.len()+checks)*8+128<=remaining) {
-                            // A mixed generation may have a measured phrase
-                            // column on only some inputs. Restore provable
-                            // hits from the other inputs without replacing
-                            // any original full-body weight. The uncertainty
-                            // remains binding for exclusions.
-                            let (mut added,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,known)?;
-                            if !added.is_empty() {
-                                added.reserve_exact(known.len());
-                                added.extend_from_slice(known);
-                                remaining=remaining.saturating_sub(added.capacity()*8+128);
-                                added.sort_unstable_by_key(|row|row.0);
-                                df[j]+=seg.count(&added) as u64;
-                                recovered.insert((i,j),added);
-                                continue;
-                            }
-                        }
                     }
                     if remember {warm[i*keys.len()+j]=rows;}
                     rows
@@ -1529,11 +1534,6 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 }
             } else if let Slice::Hot(s,_,_)=seg {
                 partial|=!s.certifies_absent(key);
-                if draft && key.starts_with('^') && !negative[j] && checks>0 {
-                    let (rows,_)=recover_phrase(None,seg,&atoms[j].terms,&mut checks,&[])?;
-                    df[j]+=rows.len() as u64;
-                    if !rows.is_empty() {recovered.insert((i,j),rows);}
-                }
             }
         }
         if let Some(columns)=selected {
@@ -1563,10 +1563,23 @@ fn rank_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64,
                 None=>run.selected(keys)?,
             }),
         };
+        let mut transient=BTreeMap::new();
+        if replay {
+            if let Slice::Hot(h,_,_)=seg {
+                for (j,key) in keys.iter().enumerate() {
+                    if !key.starts_with('^') || recovered.contains_key(&(i,j)) {continue;}
+                    let (known,incomplete)=h.lookup(key);
+                    if incomplete {
+                        transient.insert(j,retained::resolve(seg,&atoms[j],known)?.0);
+                    }
+                }
+            }
+        }
         let list=|j:usize| {
             let rows=if remember && selected.is_none() {warm[i*keys.len()+j]}
                      else {seg.list(selected.as_ref(),&keys[j])};
-            recovered.get(&(i,j)).map(Vec::as_slice).or(rows).unwrap_or_default()
+            recovered.get(&(i,j)).or_else(||transient.get(&j)).map(Vec::as_slice)
+                .or(rows).unwrap_or_default()
         };
         if unary {
             single(&mut out,s,seg,&keys[0],list(0),avg,idf[0]);
@@ -1815,8 +1828,11 @@ fn search_views(db:Option<&Connection>,segments:&[Slice<'_>],docs:u64,tokens:u64
         return Ok(None);
     }
     let atoms = plan.atoms()?;
-    let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field))
-        .collect::<Option<Vec<_>>>() else { return Ok(None); };
+    let Some(keys) = atoms.iter().map(|a|compile15::key(&a.terms,a.field).or_else(|| {
+        if db.is_none() && matches!(segments.first(),Some(Slice::Hot(h,_,_)) if h.draft) {
+            retained::key(a)
+        } else {None}
+    })).collect::<Option<Vec<_>>>() else { return Ok(None); };
     let compact = match db { Some(db)=>crate::seal19::any(db)?, None=>false };
     if compact && atoms.iter().any(|a|a.field.is_some())
         && segments.iter().any(|s|matches!(s,Slice::Cold(_))) {return Ok(None);}

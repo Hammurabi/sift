@@ -20,6 +20,11 @@ pub use rank::{Segment,search_segments};
 pub(crate) use rank::{Run,search_runs,routing_keys};
 pub(crate) use rank::{draft_identity,search_draft};
 
+#[path = "links24.rs"]
+mod links;
+#[path = "order24.rs"]
+mod order24;
+
 #[path = "doc20.rs"]
 mod doc20;
 
@@ -766,6 +771,10 @@ fn fingerprint(columns:&Columns)->blake3::Hash {
 
 impl Atlas {
     fn load(bytes:&[u8])->Result<Self> {
+        Self::with_order(bytes).map(|p|p.0)
+    }
+
+    fn with_order(bytes:&[u8])->Result<(Self,order24::Order)> {
         ensure!(bytes.len()>=MAGIC.len()+33 && bytes.len()<=MAX_FILE,"invalid atlas length");
         let (body,digest)=bytes.split_at(bytes.len()-32);
         ensure!(digest==blake3::hash(body).as_bytes(),"corrupt atlas snapshot");
@@ -779,13 +788,17 @@ impl Atlas {
         let n=input.num(MAX_DOCS)?;
         ensure!(n>0,"empty atlas");
         let docs=unpack_docs(&input.frame()?,n)?;
-        let columns=unpack_columns(&input.frame()?,&docs)?;
+        let mut columns=unpack_columns(&input.frame()?,&docs)?;
+        let edges=if input.0.len()>32 {
+            ensure!(profile==Profile::Balanced,"invalid order plane profile");
+            order24::read(&mut input,n,&mut columns)?
+        } else {order24::Order::default()};
         ensure!(input.take(32)?==fingerprint(&columns).as_bytes(),
                 "reconstructed postings differ from writer");
         input.done()?;
         let lens=docs.iter().map(|d|d.len).collect::<Vec<_>>();
         let avg=lens.iter().map(|&len|u64::from(len)).sum::<u64>() as f64/n as f64;
-        Ok(Self{docs,columns,lens,avg,profile})
+        Ok((Self{docs,columns,lens,avg,profile},edges))
     }
 }
 
