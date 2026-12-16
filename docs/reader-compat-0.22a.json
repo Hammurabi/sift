@@ -1,0 +1,16 @@
+{
+  "versions": [
+    "097be6bbe5271bffc6d2221436b19c81b0d334c1bcc9d8339c8eecbe8b1b4f22",
+    "f2793af5f861b00c98d11ff2999f0288b33ce8a7102b1b57fc43e9ced272853b"
+  ],
+  "original": {
+    "queries": 480,
+    "changed": [],
+    "hits": 4754
+  },
+  "after_removals": {
+    "queries": 480,
+    "changed": [],
+    "hits": 4754
+  }
+}

@@ -1,0 +1,59 @@
+<svg viewBox="0 0 1100 580" width="1100" height="580" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="label desc">
+<title id="label">One million Common Crawl pages</title>
+<desc id="desc">Ordinary and phrase hits shared with positional search, total published bytes per page, reader memory and ordinary search speed.</desc>
+<rect x="0" y="0" width="1100.00" height="580" rx="18" fill="#f0f4f8"/>
+<text x="32" y="43" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="27" fill="#14273b" font-weight="700">SIFT   /   One million Common Crawl pages</text>
+<rect x="777" y="25" width="20.00" height="20" rx="4" fill="#5169b2"/>
+<text x="807" y="42" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#14273b" font-weight="700">0.21a</text>
+<rect x="925" y="25" width="20.00" height="20" rx="4" fill="#087d70"/>
+<text x="955" y="42" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#14273b" font-weight="700">0.22a</text>
+<rect x="26" y="69" width="517.00" height="173" rx="12" fill="#ffffff"/>
+<text x="46" y="102" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="21" fill="#14273b" font-weight="700">Ordinary hit overlap</text>
+<rect x="46" y="123" width="281.00" height="24" rx="4" fill="#e8edf3"/>
+<rect x="46" y="123" width="264.32" height="24" rx="4" fill="#5169b2"/>
+<text x="340" y="142" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="18" fill="#5169b2" font-weight="700">94.06%</text>
+<text x="521" y="142" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">602/640</text>
+<rect x="46" y="177" width="281.00" height="24" rx="4" fill="#e8edf3"/>
+<rect x="46" y="177" width="281.00" height="24" rx="4" fill="#087d70"/>
+<text x="340" y="196" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="18" fill="#087d70" font-weight="700">100.00%</text>
+<text x="521" y="196" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">640/640</text>
+<rect x="557" y="69" width="517.00" height="173" rx="12" fill="#ffffff"/>
+<text x="577" y="102" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="21" fill="#14273b" font-weight="700">Phrase hit overlap</text>
+<rect x="577" y="123" width="281.00" height="24" rx="4" fill="#e8edf3"/>
+<rect x="577" y="123" width="150.15" height="24" rx="4" fill="#5169b2"/>
+<text x="871" y="142" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="18" fill="#5169b2" font-weight="700">53.44%</text>
+<text x="1052" y="142" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">70/131</text>
+<rect x="577" y="177" width="281.00" height="24" rx="4" fill="#e8edf3"/>
+<rect x="577" y="177" width="281.00" height="24" rx="4" fill="#087d70"/>
+<text x="871" y="196" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="18" fill="#087d70" font-weight="700">100.00%</text>
+<text x="1052" y="196" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">131/131</text>
+<rect x="26" y="257" width="340.00" height="222" rx="12" fill="#ffffff"/>
+<text x="44" y="294" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="21" fill="#14273b" font-weight="700">Published store</text>
+<text x="44" y="320" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="16" fill="#465569" font-weight="400">bytes per page</text>
+<rect x="44" y="349" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="44" y="349" width="43.72" height="23" rx="4" fill="#5169b2"/>
+<text x="348" y="368" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#5169b2" font-weight="700">748.8</text>
+<rect x="44" y="410" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="44" y="410" width="198.00" height="23" rx="4" fill="#087d70"/>
+<text x="348" y="429" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#087d70" font-weight="700">3,391.5</text>
+<rect x="380" y="257" width="340.00" height="222" rx="12" fill="#ffffff"/>
+<text x="398" y="294" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="21" fill="#14273b" font-weight="700">Reader peak</text>
+<text x="398" y="320" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="16" fill="#465569" font-weight="400">MiB across original probes</text>
+<rect x="398" y="349" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="398" y="349" width="198.00" height="23" rx="4" fill="#5169b2"/>
+<text x="702" y="368" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#5169b2" font-weight="700">4,653.3</text>
+<rect x="398" y="410" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="398" y="410" width="7.27" height="23" rx="4" fill="#087d70"/>
+<text x="702" y="429" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#087d70" font-weight="700">171.0</text>
+<rect x="734" y="257" width="340.00" height="222" rx="12" fill="#ffffff"/>
+<text x="752" y="294" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="21" fill="#14273b" font-weight="700">Ordinary queries</text>
+<text x="752" y="320" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="16" fill="#465569" font-weight="400">requests/s over loopback</text>
+<rect x="752" y="349" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="752" y="349" width="198.00" height="23" rx="4" fill="#5169b2"/>
+<text x="1056" y="368" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#5169b2" font-weight="700">952.1</text>
+<rect x="752" y="410" width="198.00" height="23" rx="4" fill="#e8edf3"/>
+<rect x="752" y="410" width="32.32" height="23" rx="4" fill="#087d70"/>
+<text x="1056" y="429" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="19" fill="#087d70" font-weight="700">155.4</text>
+<text x="32" y="517" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">Reference hits in the top ten for 64 ordinary queries and 16 sampled phrases. Each panel has its own scale.</text>
+<text x="32" y="550" text-anchor="start" font-family="DejaVu Sans, sans-serif" font-size="17" fill="#465569" font-weight="400">Both readers used the same pages and probes. Timing includes HTTP and JSON. Runs used separate hosts.</text>
+</svg>

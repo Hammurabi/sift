@@ -1,0 +1,61 @@
+{
+  "revision": "56b033a5c12f3efd7ac62277bc1539e1074bc546",
+  "binary": "f2793af5f861b00c98d11ff2999f0288b33ce8a7102b1b57fc43e9ced272853b",
+  "checks": {
+    "snapshot": {
+      "published_at_most_850": false,
+      "below_1000": false,
+      "ordinary_overlap_at_least_99": true,
+      "reader_at_most_512_mib": true,
+      "ordinary_exact": true,
+      "strict_exact": true,
+      "terms_exact": true,
+      "phrases_exact": true,
+      "words_4_exact": true,
+      "words_8_exact": true,
+      "words_12_exact": true
+    },
+    "unseen": {
+      "published_at_most_850": false,
+      "below_1000": false,
+      "ordinary_overlap_at_least_99": true,
+      "reader_at_most_512_mib": true,
+      "ordinary_exact": true,
+      "strict_exact": true,
+      "terms_exact": true,
+      "phrases_exact": true,
+      "words_4_exact": true,
+      "words_8_exact": true,
+      "words_12_exact": true
+    },
+    "global-100k": {
+      "published_at_most_850": false,
+      "below_1000": false,
+      "ordinary_overlap_at_least_99": true,
+      "reader_at_most_512_mib": true,
+      "ordinary_exact": true,
+      "strict_exact": true,
+      "terms_exact": true,
+      "phrases_exact": true,
+      "words_4_exact": true,
+      "words_8_exact": true,
+      "words_12_exact": true
+    },
+    "global-million": {
+      "published_at_most_850": false,
+      "below_1000": false,
+      "ordinary_overlap_at_least_99": true,
+      "reader_at_most_512_mib": true,
+      "ordinary_exact": true,
+      "strict_exact": true,
+      "terms_exact": true,
+      "phrases_exact": true,
+      "words_4_exact": true,
+      "words_8_exact": true,
+      "words_12_exact": true
+    }
+  },
+  "recovery": true,
+  "compatibility": true,
+  "merge_eligible": false
+}

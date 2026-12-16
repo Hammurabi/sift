@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.21a-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.22a"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.22a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -22,6 +22,25 @@
 </p>
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
+
+## 0.22a exact phrase experiment
+
+**Branch only.** The optional version 5 reader matched all 131/131 sampled phrase hits on one million pages, up from 70/131 in 0.21a. It matched 16/16 complete ordered phrase lists, up from 2/16. All 640/640 ordinary hits and all 142 hits in the added 4-, 8- and 12-word groups matched the positional control.
+
+| Collection | Published B/page | Peak B/page | Ordinary lists | Strict lists | Term hits | Phrase hits |
+|---|---:|---:|---:|---:|---:|---:|
+| Original 20,955 | 3,383.30 | 3,963.47 | 106/106 | 106/106 | 224/224 | 28/28 |
+| 5 × 20,000 | 3,397.23 | 4,107.06 | 320/320 | 320/320 | 1189/1189 | 257/257 |
+| Global 100k | 3,384.14 | 3,518.98 | 64/64 | 64/64 | 248/248 | 96/96 |
+| Global 1M | 3,391.55 | 3,448.18 | 64/64 | 64/64 | 271/271 | 131/131 |
+
+On one million pages the full reader test peaked at **172.3 MiB**. The store used **4.53×** as much disk as 0.21a. Warm ordinary requests fell from 952.1 to 155.4 per second over loopback. The 850 B/page published and 1,000 B/page peak targets failed.
+
+Use `--balanced --snapshot-swap --exact-phrases` when creating a **new** store. Reimport the source to recover all normalized token positions. An exact lexical hit may fall outside the retained quotation. Older snapshots keep their existing behavior.
+
+![One million pages compared by hit overlap, storage, memory and HTTP throughput](docs/snapshot22.svg)
+
+[Use exact search](docs/exact22.md) · [Results and limitations](docs/snapshot22.md) · [Release checks](docs/gates-0.22a.json) · [Recovery](docs/recovery21.md)
 
 ## 0.21a reliability and scale experiment
 

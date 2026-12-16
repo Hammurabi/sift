@@ -1,0 +1,898 @@
+{
+  "revision": "56b033a5c12f3efd7ac62277bc1539e1074bc546",
+  "binary_sha256": "f2793af5f861b00c98d11ff2999f0288b33ce8a7102b1b57fc43e9ced272853b",
+  "start_docs": 16384,
+  "replacements_per_round": 64,
+  "rounds": 120,
+  "readers": 2,
+  "ram_mib": 512,
+  "rolling": true,
+  "interval_s": 1,
+  "publications": [
+    {
+      "edition": 1,
+      "publication": 2,
+      "segments": 5,
+      "import_ms": 88.1646189991443,
+      "visible_after_import_ms": 60.352194002916804
+    },
+    {
+      "edition": 2,
+      "publication": 3,
+      "segments": 6,
+      "import_ms": 73.52841900137719,
+      "visible_after_import_ms": 59.653666998201516
+    },
+    {
+      "edition": 3,
+      "publication": 4,
+      "segments": 7,
+      "import_ms": 76.18144099978963,
+      "visible_after_import_ms": 86.95219799847109
+    },
+    {
+      "edition": 4,
+      "publication": 5,
+      "segments": 8,
+      "import_ms": 87.20970699869213,
+      "visible_after_import_ms": 60.42459600212169
+    },
+    {
+      "edition": 5,
+      "publication": 6,
+      "segments": 9,
+      "import_ms": 67.27122500160476,
+      "visible_after_import_ms": 60.46907499694498
+    },
+    {
+      "edition": 6,
+      "publication": 7,
+      "segments": 10,
+      "import_ms": 64.04285999815329,
+      "visible_after_import_ms": 58.38813200170989
+    },
+    {
+      "edition": 7,
+      "publication": 10,
+      "segments": 7,
+      "import_ms": 65.34264599758899,
+      "visible_after_import_ms": 222.66336300162948
+    },
+    {
+      "edition": 8,
+      "publication": 11,
+      "segments": 8,
+      "import_ms": 83.0867760014371,
+      "visible_after_import_ms": 57.88748800114263
+    },
+    {
+      "edition": 9,
+      "publication": 12,
+      "segments": 9,
+      "import_ms": 64.17584500013618,
+      "visible_after_import_ms": 61.4894579994143
+    },
+    {
+      "edition": 10,
+      "publication": 13,
+      "segments": 10,
+      "import_ms": 65.9329020018049,
+      "visible_after_import_ms": 57.51688199961791
+    },
+    {
+      "edition": 11,
+      "publication": 16,
+      "segments": 10,
+      "import_ms": 65.38659400030156,
+      "visible_after_import_ms": 217.28222300225752
+    },
+    {
+      "edition": 12,
+      "publication": 19,
+      "segments": 7,
+      "import_ms": 64.21760100056417,
+      "visible_after_import_ms": 105.4257059986412
+    },
+    {
+      "edition": 13,
+      "publication": 20,
+      "segments": 8,
+      "import_ms": 96.0221499990439,
+      "visible_after_import_ms": 62.32008900042274
+    },
+    {
+      "edition": 14,
+      "publication": 21,
+      "segments": 9,
+      "import_ms": 103.44619300303748,
+      "visible_after_import_ms": 61.25616599820205
+    },
+    {
+      "edition": 15,
+      "publication": 22,
+      "segments": 10,
+      "import_ms": 70.38931300121476,
+      "visible_after_import_ms": 59.153729998797644
+    },
+    {
+      "edition": 16,
+      "publication": 25,
+      "segments": 10,
+      "import_ms": 89.91530200000852,
+      "visible_after_import_ms": 196.23132400010945
+    },
+    {
+      "edition": 17,
+      "publication": 28,
+      "segments": 6,
+      "import_ms": 92.06097399874125,
+      "visible_after_import_ms": 85.78815100190695
+    },
+    {
+      "edition": 18,
+      "publication": 29,
+      "segments": 7,
+      "import_ms": 75.72097999945981,
+      "visible_after_import_ms": 86.76263199959067
+    },
+    {
+      "edition": 19,
+      "publication": 30,
+      "segments": 8,
+      "import_ms": 140.29162500082748,
+      "visible_after_import_ms": 59.97734899938223
+    },
+    {
+      "edition": 20,
+      "publication": 31,
+      "segments": 9,
+      "import_ms": 86.009410002589,
+      "visible_after_import_ms": 72.192614999949
+    },
+    {
+      "edition": 21,
+      "publication": 32,
+      "segments": 10,
+      "import_ms": 92.68034200067632,
+      "visible_after_import_ms": 59.40981700041448
+    },
+    {
+      "edition": 22,
+      "publication": 35,
+      "segments": 6,
+      "import_ms": 85.78605900038383,
+      "visible_after_import_ms": 96.70955899855471
+    },
+    {
+      "edition": 23,
+      "publication": 36,
+      "segments": 7,
+      "import_ms": 97.01325700007146,
+      "visible_after_import_ms": 59.81515000166837
+    },
+    {
+      "edition": 24,
+      "publication": 37,
+      "segments": 8,
+      "import_ms": 82.02966200042283,
+      "visible_after_import_ms": 83.46623800025554
+    },
+    {
+      "edition": 25,
+      "publication": 38,
+      "segments": 9,
+      "import_ms": 120.92445700181997,
+      "visible_after_import_ms": 59.212636999291135
+    },
+    {
+      "edition": 26,
+      "publication": 39,
+      "segments": 10,
+      "import_ms": 92.40839999984019,
+      "visible_after_import_ms": 89.98370500194142
+    },
+    {
+      "edition": 27,
+      "publication": 42,
+      "segments": 6,
+      "import_ms": 83.52193699829513,
+      "visible_after_import_ms": 57.434370999544626
+    },
+    {
+      "edition": 28,
+      "publication": 43,
+      "segments": 7,
+      "import_ms": 89.881122999941,
+      "visible_after_import_ms": 32.22400800223113
+    },
+    {
+      "edition": 29,
+      "publication": 44,
+      "segments": 8,
+      "import_ms": 85.89063100225758,
+      "visible_after_import_ms": 34.784749997925246
+    },
+    {
+      "edition": 30,
+      "publication": 45,
+      "segments": 9,
+      "import_ms": 87.08007300083409,
+      "visible_after_import_ms": 59.77143800191698
+    },
+    {
+      "edition": 31,
+      "publication": 46,
+      "segments": 10,
+      "import_ms": 65.20319899937022,
+      "visible_after_import_ms": 86.38879800128052
+    },
+    {
+      "edition": 32,
+      "publication": 49,
+      "segments": 6,
+      "import_ms": 74.40248199782218,
+      "visible_after_import_ms": 62.20044899964705
+    },
+    {
+      "edition": 33,
+      "publication": 50,
+      "segments": 7,
+      "import_ms": 84.88976599983289,
+      "visible_after_import_ms": 57.874733000062406
+    },
+    {
+      "edition": 34,
+      "publication": 51,
+      "segments": 8,
+      "import_ms": 81.90084099987871,
+      "visible_after_import_ms": 31.737852001242572
+    },
+    {
+      "edition": 35,
+      "publication": 52,
+      "segments": 9,
+      "import_ms": 96.30650300096022,
+      "visible_after_import_ms": 87.67265500137
+    },
+    {
+      "edition": 36,
+      "publication": 53,
+      "segments": 10,
+      "import_ms": 64.39612900067004,
+      "visible_after_import_ms": 92.18565699848114
+    },
+    {
+      "edition": 37,
+      "publication": 56,
+      "segments": 6,
+      "import_ms": 90.34627700020792,
+      "visible_after_import_ms": 58.354978002171265
+    },
+    {
+      "edition": 38,
+      "publication": 57,
+      "segments": 7,
+      "import_ms": 62.267739998787874,
+      "visible_after_import_ms": 69.42086200069753
+    },
+    {
+      "edition": 39,
+      "publication": 58,
+      "segments": 8,
+      "import_ms": 59.454247002577176,
+      "visible_after_import_ms": 67.39958999969531
+    },
+    {
+      "edition": 40,
+      "publication": 59,
+      "segments": 9,
+      "import_ms": 78.93814999988535,
+      "visible_after_import_ms": 80.90023299882887
+    },
+    {
+      "edition": 41,
+      "publication": 60,
+      "segments": 10,
+      "import_ms": 58.7019769991457,
+      "visible_after_import_ms": 62.61840000297525
+    },
+    {
+      "edition": 42,
+      "publication": 63,
+      "segments": 6,
+      "import_ms": 58.21475199991255,
+      "visible_after_import_ms": 143.58179600094445
+    },
+    {
+      "edition": 43,
+      "publication": 64,
+      "segments": 7,
+      "import_ms": 59.64591700103483,
+      "visible_after_import_ms": 60.92241299847956
+    },
+    {
+      "edition": 44,
+      "publication": 65,
+      "segments": 8,
+      "import_ms": 59.344296001654584,
+      "visible_after_import_ms": 58.953035997546976
+    },
+    {
+      "edition": 45,
+      "publication": 66,
+      "segments": 9,
+      "import_ms": 60.153518003062345,
+      "visible_after_import_ms": 90.45473899823264
+    },
+    {
+      "edition": 46,
+      "publication": 67,
+      "segments": 10,
+      "import_ms": 60.450902998127276,
+      "visible_after_import_ms": 60.81880399869988
+    },
+    {
+      "edition": 47,
+      "publication": 70,
+      "segments": 6,
+      "import_ms": 58.58287700175424,
+      "visible_after_import_ms": 89.07310100039467
+    },
+    {
+      "edition": 48,
+      "publication": 71,
+      "segments": 7,
+      "import_ms": 73.95476199963014,
+      "visible_after_import_ms": 40.46134300006088
+    },
+    {
+      "edition": 49,
+      "publication": 72,
+      "segments": 8,
+      "import_ms": 100.82230999978492,
+      "visible_after_import_ms": 68.09058799990453
+    },
+    {
+      "edition": 50,
+      "publication": 73,
+      "segments": 9,
+      "import_ms": 61.44373499773792,
+      "visible_after_import_ms": 59.39307100197766
+    },
+    {
+      "edition": 51,
+      "publication": 74,
+      "segments": 10,
+      "import_ms": 59.369623002567096,
+      "visible_after_import_ms": 60.86508099906496
+    },
+    {
+      "edition": 52,
+      "publication": 77,
+      "segments": 6,
+      "import_ms": 58.422983001946704,
+      "visible_after_import_ms": 144.3309099995531
+    },
+    {
+      "edition": 53,
+      "publication": 78,
+      "segments": 7,
+      "import_ms": 59.053213997685816,
+      "visible_after_import_ms": 64.64407500243396
+    },
+    {
+      "edition": 54,
+      "publication": 79,
+      "segments": 8,
+      "import_ms": 59.82890999803203,
+      "visible_after_import_ms": 69.97590800165199
+    },
+    {
+      "edition": 55,
+      "publication": 80,
+      "segments": 9,
+      "import_ms": 66.808673000196,
+      "visible_after_import_ms": 87.72696999949403
+    },
+    {
+      "edition": 56,
+      "publication": 81,
+      "segments": 10,
+      "import_ms": 62.38160000066273,
+      "visible_after_import_ms": 58.61825100146234
+    },
+    {
+      "edition": 57,
+      "publication": 84,
+      "segments": 6,
+      "import_ms": 59.190971001953585,
+      "visible_after_import_ms": 140.67048899960355
+    },
+    {
+      "edition": 58,
+      "publication": 85,
+      "segments": 7,
+      "import_ms": 69.7931860013341,
+      "visible_after_import_ms": 57.650405000458704
+    },
+    {
+      "edition": 59,
+      "publication": 86,
+      "segments": 8,
+      "import_ms": 60.171509998326655,
+      "visible_after_import_ms": 59.82605800090823
+    },
+    {
+      "edition": 60,
+      "publication": 87,
+      "segments": 9,
+      "import_ms": 58.95308199978899,
+      "visible_after_import_ms": 61.928768998768646
+    },
+    {
+      "edition": 61,
+      "publication": 88,
+      "segments": 10,
+      "import_ms": 58.03398100033519,
+      "visible_after_import_ms": 60.130251997179585
+    },
+    {
+      "edition": 62,
+      "publication": 91,
+      "segments": 6,
+      "import_ms": 58.98712399721262,
+      "visible_after_import_ms": 192.6776410000457
+    },
+    {
+      "edition": 63,
+      "publication": 92,
+      "segments": 7,
+      "import_ms": 64.58961099997396,
+      "visible_after_import_ms": 59.70074899960309
+    },
+    {
+      "edition": 64,
+      "publication": 93,
+      "segments": 8,
+      "import_ms": 58.64803399890661,
+      "visible_after_import_ms": 61.16923300214694
+    },
+    {
+      "edition": 65,
+      "publication": 94,
+      "segments": 9,
+      "import_ms": 58.36741799794254,
+      "visible_after_import_ms": 61.44838900218019
+    },
+    {
+      "edition": 66,
+      "publication": 95,
+      "segments": 10,
+      "import_ms": 59.52645700017456,
+      "visible_after_import_ms": 85.35094099715934
+    },
+    {
+      "edition": 67,
+      "publication": 98,
+      "segments": 11,
+      "import_ms": 57.03798399918014,
+      "visible_after_import_ms": 140.12045499839587
+    },
+    {
+      "edition": 68,
+      "publication": 101,
+      "segments": 12,
+      "import_ms": 60.59579000066151,
+      "visible_after_import_ms": 247.9876380020869
+    },
+    {
+      "edition": 69,
+      "publication": 104,
+      "segments": 13,
+      "import_ms": 61.642123000638094,
+      "visible_after_import_ms": 139.7852199988847
+    },
+    {
+      "edition": 70,
+      "publication": 107,
+      "segments": 6,
+      "import_ms": 61.259450998477405,
+      "visible_after_import_ms": 198.15365099930204
+    },
+    {
+      "edition": 71,
+      "publication": 108,
+      "segments": 7,
+      "import_ms": 61.80931799826794,
+      "visible_after_import_ms": 61.76360700192163
+    },
+    {
+      "edition": 72,
+      "publication": 109,
+      "segments": 8,
+      "import_ms": 65.2888550030184,
+      "visible_after_import_ms": 35.69964399866876
+    },
+    {
+      "edition": 73,
+      "publication": 110,
+      "segments": 9,
+      "import_ms": 63.892414000292774,
+      "visible_after_import_ms": 59.60222900102963
+    },
+    {
+      "edition": 74,
+      "publication": 111,
+      "segments": 10,
+      "import_ms": 64.3760819984891,
+      "visible_after_import_ms": 63.2423330025631
+    },
+    {
+      "edition": 75,
+      "publication": 114,
+      "segments": 6,
+      "import_ms": 79.10091500161798,
+      "visible_after_import_ms": 226.27558699969086
+    },
+    {
+      "edition": 76,
+      "publication": 115,
+      "segments": 7,
+      "import_ms": 64.72961199688143,
+      "visible_after_import_ms": 156.8359840021003
+    },
+    {
+      "edition": 77,
+      "publication": 116,
+      "segments": 8,
+      "import_ms": 59.99733600037871,
+      "visible_after_import_ms": 59.47036399811623
+    },
+    {
+      "edition": 78,
+      "publication": 117,
+      "segments": 9,
+      "import_ms": 60.22644399854471,
+      "visible_after_import_ms": 59.71101600152906
+    },
+    {
+      "edition": 79,
+      "publication": 119,
+      "segments": 7,
+      "import_ms": 58.92992999724811,
+      "visible_after_import_ms": 89.61004000229877
+    },
+    {
+      "edition": 80,
+      "publication": 120,
+      "segments": 8,
+      "import_ms": 66.51946599959047,
+      "visible_after_import_ms": 59.8484809997899
+    },
+    {
+      "edition": 81,
+      "publication": 121,
+      "segments": 9,
+      "import_ms": 58.06166500042309,
+      "visible_after_import_ms": 59.28818800020963
+    },
+    {
+      "edition": 82,
+      "publication": 122,
+      "segments": 10,
+      "import_ms": 57.89742300112266,
+      "visible_after_import_ms": 63.216556001862045
+    },
+    {
+      "edition": 83,
+      "publication": 124,
+      "segments": 8,
+      "import_ms": 62.42056400151341,
+      "visible_after_import_ms": 57.83360699933837
+    },
+    {
+      "edition": 84,
+      "publication": 125,
+      "segments": 9,
+      "import_ms": 63.83174599977792,
+      "visible_after_import_ms": 58.85135999778868
+    },
+    {
+      "edition": 85,
+      "publication": 126,
+      "segments": 10,
+      "import_ms": 58.16567000147188,
+      "visible_after_import_ms": 59.15419399752864
+    },
+    {
+      "edition": 86,
+      "publication": 129,
+      "segments": 11,
+      "import_ms": 61.81298999945284,
+      "visible_after_import_ms": 166.06936500102165
+    },
+    {
+      "edition": 87,
+      "publication": 131,
+      "segments": 8,
+      "import_ms": 62.87721999979112,
+      "visible_after_import_ms": 58.57816700154217
+    },
+    {
+      "edition": 88,
+      "publication": 132,
+      "segments": 9,
+      "import_ms": 59.96003900145297,
+      "visible_after_import_ms": 65.95182399905752
+    },
+    {
+      "edition": 89,
+      "publication": 133,
+      "segments": 10,
+      "import_ms": 59.68920300074387,
+      "visible_after_import_ms": 59.84994499885943
+    },
+    {
+      "edition": 90,
+      "publication": 136,
+      "segments": 8,
+      "import_ms": 60.778371000196785,
+      "visible_after_import_ms": 58.199376002448844
+    },
+    {
+      "edition": 91,
+      "publication": 137,
+      "segments": 9,
+      "import_ms": 59.791076000692556,
+      "visible_after_import_ms": 58.5363749996759
+    },
+    {
+      "edition": 92,
+      "publication": 138,
+      "segments": 10,
+      "import_ms": 60.16439899758552,
+      "visible_after_import_ms": 59.18345700047212
+    },
+    {
+      "edition": 93,
+      "publication": 141,
+      "segments": 8,
+      "import_ms": 59.823249001055956,
+      "visible_after_import_ms": 65.73684399700142
+    },
+    {
+      "edition": 94,
+      "publication": 142,
+      "segments": 9,
+      "import_ms": 62.277140001242515,
+      "visible_after_import_ms": 58.02315999972052
+    },
+    {
+      "edition": 95,
+      "publication": 143,
+      "segments": 10,
+      "import_ms": 59.36819700218621,
+      "visible_after_import_ms": 66.11902599979658
+    },
+    {
+      "edition": 96,
+      "publication": 146,
+      "segments": 8,
+      "import_ms": 63.55984300171258,
+      "visible_after_import_ms": 59.406870997918304
+    },
+    {
+      "edition": 97,
+      "publication": 147,
+      "segments": 9,
+      "import_ms": 58.32545399971423,
+      "visible_after_import_ms": 58.91301999872667
+    },
+    {
+      "edition": 98,
+      "publication": 148,
+      "segments": 10,
+      "import_ms": 57.74118100089254,
+      "visible_after_import_ms": 61.428144999808865
+    },
+    {
+      "edition": 99,
+      "publication": 151,
+      "segments": 8,
+      "import_ms": 58.552066002448555,
+      "visible_after_import_ms": 59.296596999047324
+    },
+    {
+      "edition": 100,
+      "publication": 152,
+      "segments": 9,
+      "import_ms": 60.46267999772681,
+      "visible_after_import_ms": 61.5091260006011
+    },
+    {
+      "edition": 101,
+      "publication": 153,
+      "segments": 10,
+      "import_ms": 58.69773000085843,
+      "visible_after_import_ms": 60.94283000129508
+    },
+    {
+      "edition": 102,
+      "publication": 156,
+      "segments": 8,
+      "import_ms": 57.07081500077038,
+      "visible_after_import_ms": 86.20821099975728
+    },
+    {
+      "edition": 103,
+      "publication": 157,
+      "segments": 9,
+      "import_ms": 59.06314999811002,
+      "visible_after_import_ms": 60.61704600142548
+    },
+    {
+      "edition": 104,
+      "publication": 158,
+      "segments": 10,
+      "import_ms": 63.595649000490084,
+      "visible_after_import_ms": 60.17467300262069
+    },
+    {
+      "edition": 105,
+      "publication": 161,
+      "segments": 8,
+      "import_ms": 66.51065699770697,
+      "visible_after_import_ms": 90.78001400121138
+    },
+    {
+      "edition": 106,
+      "publication": 162,
+      "segments": 9,
+      "import_ms": 59.67216099816142,
+      "visible_after_import_ms": 63.74868000057177
+    },
+    {
+      "edition": 107,
+      "publication": 163,
+      "segments": 10,
+      "import_ms": 60.618684998189565,
+      "visible_after_import_ms": 61.83410299854586
+    },
+    {
+      "edition": 108,
+      "publication": 166,
+      "segments": 8,
+      "import_ms": 61.10432400237187,
+      "visible_after_import_ms": 58.066814999619965
+    },
+    {
+      "edition": 109,
+      "publication": 167,
+      "segments": 9,
+      "import_ms": 59.09148999853642,
+      "visible_after_import_ms": 63.43203800133779
+    },
+    {
+      "edition": 110,
+      "publication": 168,
+      "segments": 10,
+      "import_ms": 58.822946000873344,
+      "visible_after_import_ms": 62.90363299922319
+    },
+    {
+      "edition": 111,
+      "publication": 171,
+      "segments": 8,
+      "import_ms": 60.43463099922519,
+      "visible_after_import_ms": 114.7036600013962
+    },
+    {
+      "edition": 112,
+      "publication": 172,
+      "segments": 9,
+      "import_ms": 60.23294300030102,
+      "visible_after_import_ms": 61.68061000062153
+    },
+    {
+      "edition": 113,
+      "publication": 173,
+      "segments": 10,
+      "import_ms": 61.29463199977181,
+      "visible_after_import_ms": 40.60690600090311
+    },
+    {
+      "edition": 114,
+      "publication": 176,
+      "segments": 8,
+      "import_ms": 59.66611400071997,
+      "visible_after_import_ms": 115.2455999981612
+    },
+    {
+      "edition": 115,
+      "publication": 177,
+      "segments": 9,
+      "import_ms": 58.67538199890987,
+      "visible_after_import_ms": 59.987175998685416
+    },
+    {
+      "edition": 116,
+      "publication": 178,
+      "segments": 10,
+      "import_ms": 57.715037000889424,
+      "visible_after_import_ms": 65.59028300034697
+    },
+    {
+      "edition": 117,
+      "publication": 181,
+      "segments": 11,
+      "import_ms": 59.68072399991797,
+      "visible_after_import_ms": 90.78925599897048
+    },
+    {
+      "edition": 118,
+      "publication": 184,
+      "segments": 12,
+      "import_ms": 76.99076799690374,
+      "visible_after_import_ms": 149.28797600077814
+    },
+    {
+      "edition": 119,
+      "publication": 187,
+      "segments": 13,
+      "import_ms": 65.79926500126021,
+      "visible_after_import_ms": 91.51678899797844
+    },
+    {
+      "edition": 120,
+      "publication": 190,
+      "segments": 8,
+      "import_ms": 59.75451199992676,
+      "visible_after_import_ms": 139.49909000075422
+    }
+  ],
+  "initial": {
+    "disk": true,
+    "documents": 16384,
+    "exact_phrases": true,
+    "grammar_segments": 4,
+    "limit_bytes": 214748364,
+    "over_limit": false,
+    "publication": 1,
+    "resident_bytes_estimate": 899053,
+    "routing_groups": 4,
+    "segments": 4,
+    "tokens": 2998272
+  },
+  "sealed_initial": 16384,
+  "initial_files": 4,
+  "http": {
+    "n": 1505,
+    "max_ms": 61.780755,
+    "p50_ms": 11.115992,
+    "p95_ms": 26.136848,
+    "p99_ms": 33.729669
+  },
+  "fallback": 0,
+  "reopened": {
+    "disk": true,
+    "documents": 16384,
+    "exact_phrases": true,
+    "grammar_segments": 8,
+    "limit_bytes": 214748364,
+    "over_limit": false,
+    "publication": 190,
+    "resident_bytes_estimate": 955101,
+    "routing_groups": 8,
+    "segments": 8,
+    "tokens": 2983150
+  },
+  "files_after_restart": 8,
+  "identity_after_restart": "7f657bd5b64b40266fbbabb5cfa3c421e9148545b2135e8f97788d66f58f4c39",
+  "visibility": {
+    "n": 120,
+    "max_ms": 247.9876380020869,
+    "p50_ms": 61.5091260006011,
+    "p95_ms": 192.6776410000457,
+    "p99_ms": 226.27558699969086
+  }
+}
