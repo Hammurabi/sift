@@ -1,4 +1,4 @@
-"""Check the 0.25a aggregate reports offline against pinned 0.18/0.21/0.22 controls.
+"""Check the 0.25a aggregate reports offline against pinned 0.18/0.21/0.22/0.23 controls.
 
 python3 -I benchmarks/verify25.py --input-dir docs [--strict]
 Exit 2 for missing or inconsistent evidence, partial responses, changed rankings,
@@ -19,6 +19,7 @@ FULL = "e8a673cd6a8189e37590d804ad401e5e83bb2b98"
 CONTROL = "56b033a5c12f3efd7ac62277bc1539e1074bc546"
 # Canonical JSON hashes protect the controls even when a new release moves HEAD.
 PINS = {
+    "reference23/probes-0.23a-ram": "78df8c0e1c499580140f5a6a9d1cf6b6c0f364f489cb4a9883fa7709f2753b91",
     "snapshot-0.21a": "f5174ee53133d2013b73187a86baf1d1b181bcc47cf68e686188882b76762007",
     "global-100k-0.21a": "726aea7857b17cb48dcde8ec4b01652847f4359e5711adbad2fb6f9c036539c0",
     "global-million-0.21a": "ce49990ce2af3888dd7168e3fd866b22d590decada19bb123d629d945de7f479",
@@ -385,13 +386,17 @@ def verify(suite, data, controls):
 def decide(paths, candidate=None):
     reference = pinned("reference23/probes-0.22a")
     require(reference["revision"] == CONTROL and reference["baseline_revision"] == FULL, "invalid reference")
+    ram = pinned("reference23/probes-0.23a-ram")
+    require(ram["revision"] == "dfb03d141b0753c592c80aed03d2eb74df1c200d" and
+            len(ram["by_identity"]) == len(SUITES) and
+            all(row == reference["by_identity"].get(key) for key, row in ram["by_identity"].items()), "RAM and positional reference discrepancy")
     binary = sha256(candidate.read_bytes()).hexdigest() if candidate is not None else None
     profiles, invalid = {}, {}
     revision = versions = None
     for suite, path in paths.items():
         try:
             row = read(path)
-            result = verify(suite, row, reference["by_identity"])
+            result = verify(suite, row, ram["by_identity"])
             require(binary is None or row["versions"]["current"] == binary, "candidate binary hash mismatch")
             if revision is None:
                 revision, versions = row["revision"], row["versions"]
@@ -406,6 +411,7 @@ def decide(paths, candidate=None):
                 performance_passed=valid and all(s["performance"]["passed"] for s in profiles.values()),
                 passed=valid and all(s["passed"] for s in profiles.values()), invalid=invalid,
                 revision=revision, versions=versions, candidate_sha256_checked=binary,
+                exact_reference=CONTROL, ram_reference=ram["revision"],
                 reader_order=list(READERS), notes=[
                     "Only selected reports are evaluated. The 100k workload is the first 100k of the million.",
                     "Aggregate evidence checks ranked URL hashes and counts against archived controls. Raw hits remain private.",

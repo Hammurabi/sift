@@ -118,6 +118,8 @@ jobs:
           python3 -I benchmarks/test_unseen20.py
           python3 -I benchmarks/test_global21.py
           python3 -I benchmarks/replay25.py --help
+      - name: Compare scores, snippets, evidence and reader admission
+        run: python3 -I benchmarks/compat25.py prior/sift candidate/sift
   codec:
     needs: build
     if: contains(github.event.head_commit.message, '[codec25]')

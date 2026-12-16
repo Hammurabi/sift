@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import random
 import runpy
+import subprocess
 import sys
 import tempfile
 
@@ -84,6 +85,28 @@ def insert(base, rows):
     return report
 
 
+def admission(root, new):
+    base=[new,"--dir",root/"repetitive"]
+    rows,_=population()
+    changes=[r|dict(text="alpha beta "*12000+"reappearing word "+str(i),quality=.2)
+             for i,r in enumerate(rows[:4])]
+    require(insert(base,changes)["indexed"]==4,"repetitive input failed")
+    wire=sum(p.stat().st_size for p in (root/"repetitive").rglob("atlas.sft"))
+    require(0<wire<65536,"expected a very small frame")
+    service=[*base,*flags[:2],"--emergency-read-only"]
+    runtime=exact["runtime"]
+    limited=subprocess.run([*service,"--reader-limit","1MiB","--bind",
+                            f"127.0.0.1:{runtime['free_port']()}"],
+                           capture_output=True,timeout=15,env=runtime["ENV"])
+    require(limited.returncode>0 and b"--reader-limit" in limited.stderr,"missed temporary allocation")
+    with runtime["server"](service,"--reader-limit","32MiB") as get:
+        stats=get()["atlas_reader"]
+        require(stats["tokens"]>96000 and stats["resident_bytes_estimate"]<1<<20,"invalid admission case")
+        require(len(exact["query"](get,'"reappearing word"',True))==4,"missing reopened rows")
+    return dict(frame_bytes=wire,tokens=stats["tokens"],resident=stats["resident_bytes_estimate"],
+                denied_1mib=True,opened_32mib=True)
+
+
 def check(root, old, new):
     bench.prepare_clock(root)
     rows, cases = population()
@@ -118,7 +141,7 @@ def check(root, old, new):
                             results_sha256=sha256(json.dumps(list(ref.values()),sort_keys=True).encode()).hexdigest())
     return dict(binaries={k:sha256(p.read_bytes()).hexdigest() for k,p in (("prior",old),("current",new))},
                 queries_per_mode=len(cases),compared=["v5","v6","v6_restarted"],full_result_objects=True,
-                old_rejects_v6=True,compact_rejects_exact=True,rounds=summary)
+                old_rejects_v6=True,compact_rejects_exact=True,rounds=summary,admission=admission(root,new))
 
 
 if __name__ == "__main__":

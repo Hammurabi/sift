@@ -41,7 +41,7 @@ pub fn configure(request:Option<u32>,ram:u32,compact:bool) {
     WORKERS.get_or_init(||preferred.clamp(1,16).min((ram/256).max(1) as usize));
     COMPACT.store(compact,Relaxed);
 }
-fn workers()->usize {*WORKERS.get().unwrap_or(&1)}
+pub(crate) fn workers()->usize {*WORKERS.get().unwrap_or(&1)}
 
 #[derive(Default,Deserialize,Serialize,Clone,PartialEq)]
 pub(crate) struct Part {

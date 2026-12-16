@@ -158,7 +158,7 @@ impl View {
                     }
                     let seg=if format.is_exact() {
                         if format==Format::Compressed {
-                            Range::Compressed(Arc::new(Compressed::open(&file,ids,Some(&tag))?))
+                            Range::Compressed(Arc::new(Compressed::open(&file,ids,&tag,&mut grant)?))
                         } else {
                             Range::Disk(Arc::new(Disk::open(&file,ids,Some(&tag))?))
                         }

@@ -75,9 +75,9 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     })?;
     ensure!(ledger.len() == n, "missing RAM input document");
     drop(stage);
-    let shards=match format {
-        Format::Projected=>atlas16::encode_shards(capture,&digests,&signals)?,
-        Format::Positional=>atlas16::exact::shards(source,&digests,&signals)?,
+    let (shards,parallel_workers)=match format {
+        Format::Projected=>(atlas16::encode_shards(capture,&digests,&signals)?,1),
+        Format::Positional=>(atlas16::exact::shards(source,&digests,&signals)?,1),
         Format::Compressed=>atlas16::compact25::shards(source,&digests,&signals)?,
     };
     drop((digests,signals));
@@ -142,7 +142,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
         "report":{"compiled_documents":n, "documents":n, "files":files, "bytes":bytes,
                   "capture_bytes":capture_bytes, "expanded_bytes":expanded,
                   "publication_peak_bytes":peak,"rebuilt_buckets":files,"compacted_buckets":0,
-                  "worker_starts":0,"worker_reuses":0,"parallel_workers":1}});
+                  "worker_starts":0,"worker_reuses":0,"parallel_workers":parallel_workers}});
     Ok(result)
 }
 
@@ -266,7 +266,7 @@ impl<'a> Windows<'a> {
         let output=match self.format {
             Format::Projected=>atlas16::encode_shards(capture,&digests,&signals)?,
             Format::Positional=>atlas16::exact::shards(source,&digests,&signals)?,
-            Format::Compressed=>atlas16::compact25::shards(source,&digests,&signals)?,
+            Format::Compressed=>atlas16::compact25::shards(source,&digests,&signals)?.0,
         };
         let bytes = output.iter().try_fold(0u64, |sum,(_,data)| {
             sum.checked_add(data.len() as u64).context("oversized publication")

@@ -96,6 +96,16 @@ struct Page {
 struct Extent { n:usize, words:usize, tokens:usize, size:usize }
 
 impl Extent {
+    // Account for the expanded range before decoding even a highly repetitive
+    // block. Includes overlapping raw/decoded buffers, positional chains and
+    // output, hash growth, spellings, per-row state and temporary postings.
+    // The reader swaps this estimate for the pinned byte count after opening.
+    // Like --reader-limit itself, this is an admission estimate, not an RSS cap.
+    fn build_estimate(self,wire:u64)->u64 {
+        (2*wire).max((128<<10)+4*self.size as u64+32*self.tokens as u64+
+            176*self.words as u64+1024*self.n as u64)
+    }
+
     fn parse(src:&[u8],n:usize)->Result<Self> {
         ensure!(src.len()>=HEADER && src.starts_with(TAG),"invalid compressed snapshot signature");
         let int=|i:usize|u32::from_le_bytes(src[i..i+4].try_into().unwrap()) as usize;
@@ -314,13 +324,25 @@ fn decode(file:&[u8],n:usize)->Result<Vec<Page>> {
     Ok(pages)
 }
 
-// Only the new capture window is materialized. Keep ranges roughly equal
-// so normal rolling compaction has no reason to rewrite a clean pair.
+pub(crate) fn encoder_workers()->usize {
+    let parallel=std::thread::available_parallelism().map_or(1,usize::from);
+    let allowance=(crate::memory::atlas_bytes()/(512<<20)).clamp(1,4);
+    crate::live::workers().min(parallel).min(allowance)
+}
+
+// Only the new capture window is materialized. Determine boundaries before
+// dispatch. Joining in input order keeps IDs and tie breaks deterministic.
 pub(crate) fn shards(source:Vec<store::Document>,digests:&[[u8;32]],signals:&[(f64,f64)])
-    ->Result<Vec<(usize,Vec<u8>)>> {
+    ->Result<(Vec<(usize,Vec<u8>)>,usize)> {
+    build_ranges(&source,digests,signals,ROWS,encoder_workers())
+}
+
+fn build_ranges(source:&[store::Document],digests:&[[u8;32]],signals:&[(f64,f64)],
+                rows:usize,workers:usize)->Result<(Vec<(usize,Vec<u8>)>,usize)> {
     ensure!(!source.is_empty() && source.len()==digests.len() && source.len()==signals.len(),
         "invalid compressed publication");
-    let width=source.len().div_ceil(source.len().div_ceil(ROWS));
+    let width=source.len().div_ceil(source.len().div_ceil(rows));
+    let mut ranges=Vec::new();
     let mut out=Vec::new();
     let mut at=0;
     while at<source.len() {
@@ -332,24 +354,53 @@ pub(crate) fn shards(source:Vec<store::Document>,digests:&[[u8;32]],signals:&[(f
             size+=bytes;
             end+=1;
         }
-        loop {
-            match encode(&source[at..end],&digests[at..end],&signals[at..end]) {
-                Ok(data)=>{out.push((end-at,data));break;}
-                Err(e) if end-at>1 && e.to_string().starts_with("split ")=>{end=at+(end-at)/2;}
-                Err(e)=>return Err(e),
-            }
-        }
+        ranges.push(at..end);
         at=end;
     }
-    Ok(out)
+    let compile=|range:&std::ops::Range<usize>|->Result<Vec<(usize,Vec<u8>)>> {
+        let mut at=range.start;
+        let mut parts=Vec::new();
+        while at<range.end {
+            let mut end=range.end;
+            loop {
+                match encode(&source[at..end],&digests[at..end],&signals[at..end]) {
+                    Ok(data)=>{parts.push((end-at,data));break;}
+                    Err(e) if end-at>1 && e.to_string().starts_with("split ")=>{end=at+(end-at)/2;}
+                    Err(e)=>return Err(e),
+                }
+            }
+            at=end;
+        }
+        Ok(parts)
+    };
+    for block in ranges.chunks(workers) {
+        if block.len()==1 {out.extend(compile(&block[0])?);continue;}
+        std::thread::scope(|scope|->Result<()> {
+            let mut handles=Vec::new();
+            for range in &block[1..] {
+                let f=&compile;
+                handles.push(std::thread::Builder::new().spawn_scoped(scope,move ||f(range))?);
+            }
+            let first=compile(&block[0]);
+            let remaining=handles.into_iter().map(|h|h.join()).collect::<Vec<_>>();
+            out.extend(first?);
+            for joined in remaining {
+                out.extend(joined.map_err(|_|anyhow::anyhow!("compressed writer failed"))??);
+            }
+            Ok(())
+        })?;
+    }
+    Ok((out,workers.min(ranges.len())))
 }
 
 impl Shard {
-    pub(crate) fn open(path:&Path,ids:Vec<i64>,expected:Option<&str>)->Result<Self> {
+    pub(crate) fn open(path:&Path,ids:Vec<i64>,expected:&str,grant:&mut crate::volume::Grant)->Result<Self> {
         identity_map(&ids)?;
         let data=read_file(path,MAX_FILE)?;
-        if let Some(tag)=expected {
-            ensure!(blake3::hash(&data).to_hex().as_str()==tag,"compressed manifest mismatch");
+        ensure!(blake3::hash(&data).to_hex().as_str()==expected,"compressed manifest mismatch");
+        if crate::volume::reader_limit()!=0 {
+            let extent=Extent::parse(&data,ids.len())?;
+            grant.resize(extent.build_estimate(data.len() as u64))?;
         }
         let pages=decode(&data,ids.len())?;
         drop(data);
@@ -414,33 +465,113 @@ pub(crate) fn identity(path:&Path,ids:Vec<i64>)->Result<Vec<(i64,String,[u8;32],
     Ok(ids.into_iter().zip(pages).map(|(id,p)|(id,p.doc.url,p.doc.digest,p.doc.timestamp)).collect())
 }
 
-// The old and replacement ranges must fit independently. Use the sum of
-// cardinalities as a conservative upper bound on the merged vocabulary.
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_parallel_writers_are_byte_identical()->Result<()> {
+        let rows=(0..33).map(|i|store::Document {
+            text:format!("Journal {i}\nCafé amber echo {}", "valley ".repeat(i*17)),
+            url:format!("https://example.test/p/{i}"),title:format!("Journal {i}"),
+            quality:0.6,..Default::default()
+        }).collect::<Vec<_>>();
+        let hashes=rows.iter().map(|d|draft_words::digest(&d.text)).collect::<Vec<_>>();
+        let signals=vec![(0.1,0.2);rows.len()];
+        let (one,_)=build_ranges(&rows,&hashes,&signals,7,1)?;
+        let (many,n)=build_ranges(&rows,&hashes,&signals,7,3)?;
+        assert_eq!(n,3);
+        assert_eq!(one,many);
+        assert_eq!(one.iter().map(|p|p.0).sum::<usize>(),rows.len());
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_expanded_chains_even_if_the_wire_is_tiny() {
+        let x=Extent{n:16,words:1,tokens:MAX_TOKENS,size:2*MAX_TOKENS};
+        assert!(x.build_estimate(2048)>=(MAX_TOKENS*16) as u64);
+        let small=Extent{n:10,words:40,tokens:100,size:1100};
+        assert!(small.build_estimate(1024)<1<<20);
+    }
+
+    #[test]
+    fn fallback_round_trip_and_corrupt_frames()->Result<()> {
+        let tail="alpine echo echo university".as_bytes().to_vec();
+        let page=Page{doc:Doc{tier:"passage".into(),display:"Alpine ec".into(),
+            title:"Alpine".into(),url:"https://example.test".into(),len:8,
+            digest:[2;32],..Default::default()},tail,whole:true};
+        let original=vec![page];
+        let mut bytes=pack(&original,6)?;
+        assert_eq!(decode(&bytes,1)?,original);
+        assert!(decode(&bytes,2).is_err());
+        for end in [0,HEADER,bytes.len()-1] {
+            assert!(decode(&bytes[..end],1).is_err());
+        }
+        bytes[HEADER+1]^=16;
+        assert!(decode(&bytes,1).is_err());
+        Ok(())
+    }
+}
+
+// The scheduler only reads headers. Each ordinal below 128 saves one byte
+// relative to a two-byte ordinal (MAX_ROWS < 16384). Repacking combines
+// those savings into one range. All remaining row bytes are additive, and
+// a varint for the combined literals cannot exceed the sum of their varints.
 pub(crate) fn merge_prefix(root:&Path,runs:&[(String,Vec<i64>)])->Result<usize> {
     let (mut words,mut tokens,mut size,mut rows)=(0,0,0,0);
+    let mut short_ordinals=0;
     for (i,(name,ids)) in runs.iter().enumerate() {
         let mut header=[0;HEADER];
         std::fs::File::open(root.join(name))?.read_exact(&mut header)?;
         let info=Extent::parse(&header,ids.len())?;
         words+=info.words;
         tokens+=info.tokens;
-        size+=info.size+16;
+        size+=info.size;
+        short_ordinals+=info.n.min(128);
         rows+=info.n;
-        if words>MAX_WORDS || tokens>MAX_TOKENS || size>MAX_BYTES || rows>MAX_ROWS {
+        let bound=size+short_ordinals-rows.min(128);
+        if words>MAX_WORDS || tokens>MAX_TOKENS || bound>MAX_BYTES || rows>MAX_ROWS {
             return Ok(i.max(1));
         }
     }
     Ok(runs.len())
 }
 
+// Only use the sum of input cardinalities for scheduling. Persisting that
+// bound would charge shared and withdrawn words again on every compaction.
+// Borrow normalized tails in place, then drop the set before compression.
+fn retained_vocabulary(pages:&[Page])->Result<usize> {
+    use std::borrow::Cow;
+    let mut words=HashSet::<Cow<'_,str>>::new();
+    for p in pages {
+        let d=&p.doc;
+        let mut tokens=0;
+        if !p.tail.is_empty() {
+            for word in std::str::from_utf8(&p.tail)?.split(' ') {
+                words.insert(Cow::Borrowed(word));
+                ensure!(words.len()<=MAX_WORDS,"split large compressed vocabulary");
+                tokens+=1;
+            }
+        }
+        let lead=if p.whole {""} else {d.display.as_str()};
+        for field in [lead,d.title.as_str(),d.url.as_str()] {
+            for word in tokenize::stream_words(field)? {
+                words.insert(Cow::Owned(word));
+                ensure!(words.len()<=MAX_WORDS,"split large compressed vocabulary");
+                tokens+=1;
+            }
+        }
+        ensure!(tokens==d.len as usize,"merged token count differs");
+    }
+    Ok(words.len())
+}
+
 pub(crate) fn merge(parts:&[(PathBuf,Vec<i64>)],dead:&BTreeSet<i64>)->Result<(Vec<i64>,Vec<u8>)> {
     let mut rows=Vec::new();
-    let mut words=0;
     for (path,map) in parts {
         identity_map(map)?;
         if map.iter().all(|id|dead.contains(id)) {continue;}
         let input=read_file(path,MAX_FILE)?;
-        words+=Extent::parse(&input,map.len())?.words;
         for (&id,page) in map.iter().zip(decode(&input,map.len())?) {
             if !dead.contains(&id) {rows.push((id,page));}
         }
@@ -449,5 +580,59 @@ pub(crate) fn merge(parts:&[(PathBuf,Vec<i64>)],dead:&BTreeSet<i64>)->Result<(Ve
     rows.sort_unstable_by_key(|r|r.0);
     let (ids,pages):(Vec<_>,Vec<_>)=rows.into_iter().unzip();
     identity_map(&ids)?;
+    let words=retained_vocabulary(&pages)?;
     Ok((ids,pack(&pages,words)?))
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn prefix_accounts_for_all_widened_ordinals()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let write=|name:&str,size:usize| {
+            let mut header=TAG.to_vec();
+            for value in [128,1,128,size] {
+                header.extend_from_slice(&(value as u32).to_le_bytes());
+            }
+            std::fs::write(dir.path().join(name),header)
+        };
+        let runs=[("a".into(),(1..=128).collect()),("b".into(),(129..=256).collect())];
+        // Each input has only one-byte ordinals. In the joined range
+        // all 128 ordinals from 128 through 255 need another byte.
+        let half=(MAX_BYTES-128)/2;
+        write("a",half)?;
+        write("b",half)?;
+        assert_eq!(merge_prefix(dir.path(),&runs)?,2);
+        write("b",half+1)?;
+        assert_eq!(merge_prefix(dir.path(),&runs)?,1);
+        Ok(())
+    }
+
+    #[test]
+    fn merged_header_counts_only_distinct_retained_spellings()->Result<()> {
+        let dir=tempfile::tempdir()?;
+        let page=|display:&str,tail:&str,whole:bool,len:u32| Page {
+            doc:Doc{display:display.into(),tier:"passage".into(),title:"Shared title".into(),
+                url:"host".into(),len,..Doc::default()},
+            tail:tail.as_bytes().to_vec(),whole,
+        };
+        let a=dir.path().join("a");
+        let b=dir.path().join("b");
+        let left=[page("Lead CAFÉ","shared tail",false,7),page("retired","",false,4)];
+        // The cut display is not an indexed spelling when the whole body
+        // is on the tape. The accented lead in the first row normalizes to cafe.
+        let right=[page("Le","lead cafe shared tail",true,7)];
+        std::fs::write(&a,pack(&left,7)?)?;
+        std::fs::write(&b,pack(&right,6)?)?;
+        let (ids,data)=merge(&[(a,vec![11,15]),(b,vec![12])],&BTreeSet::from([15]))?;
+        assert_eq!(ids,[11,12]);
+        let extent=Extent::parse(&data,2)?;
+        assert_eq!((extent.words,extent.tokens),(6,14));
+        let [first,_]=left;
+        let [second]=right;
+        assert_eq!(decode(&data,2)?,[first,second]);
+        Ok(())
+    }
 }
