@@ -1,0 +1,45 @@
+name: SIFT 0.24a reversible order cost
+on:
+  push:
+    branches: [sift-0.24a]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PREVIOUS: e8a673cd6a8189e37590d804ad401e5e83bb2b98
+jobs:
+  cost:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[cost24]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: positional
+          persist-credentials: false
+      - name: Build and verify the WET selector and the independent codecs
+        run: |
+          rustup default stable
+          test "$(git -C positional rev-parse HEAD)" = "$PREVIOUS"
+          cargo build --locked --release --manifest-path positional/Cargo.toml --bin sift
+          cp target/release/sift target/selector
+          cargo test --locked --release --example cost24
+          cargo build --locked --release --example cost24
+          sha256sum target/selector target/release/examples/cost24
+      - name: Round-trip every body in the original order
+        run: |
+          python3 -I benchmarks/cost24.py target/selector target/release/examples/cost24 \
+            --workspace "$RUNNER_TEMP/measure" --output "$RUNNER_TEMP/cost24.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: cost24
+          path: ${{ runner.temp }}/cost24.json
+          retention-days: 30
+          if-no-files-found: warn

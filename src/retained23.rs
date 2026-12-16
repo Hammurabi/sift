@@ -102,14 +102,17 @@ impl<'a> Overlap<'a> {
         // document. A local adjacency contributes positive proofs only.
         for pair in terms.windows(2) {
             let key = format!("^{} {}",pair[0],pair[1]);
-            if hot.uncertain.contains(&key) { possible = false; continue; }
-            if let Some(list) = hot.index.columns.get(&key) {
-                axes.push(list);
-                if possible { plan.pairs.push((list,&[])); }
+            let listed = hot.index.columns.get(&key).unwrap_or_default();
+            if !listed.is_empty() && !hot.uncertain.contains(&key) {
+                axes.push(listed);
+                if possible { plan.pairs.push((listed,&[])); }
             } else if possible {
+                // A merge can bring together a measured column in one
+                // input and individual positive edges in another. Each
+                // surviving row still has its original full-source weight.
                 let extra = hot.adjacent(&pair[0],&pair[1]);
-                if extra.is_empty() { possible = false; }
-                else { plan.pairs.push((&[],extra)); }
+                if listed.is_empty() && extra.is_empty() { possible = false; }
+                else { plan.pairs.push((listed,extra)); }
             }
         }
         if possible { plan } else { Self::default() }
@@ -228,7 +231,7 @@ pub(super) fn resolve(seg: Slice<'_>, atom: &Atom, known: Option<&[(u32,u32)]>)
         Ok(())
     };
     if let [a,b] = axes.as_slice() {
-        let mut result = Ok(());
+        let mut result: Result<()> = Ok(());
         super::intersect(a,b,|doc,_,_| {
             result = probe(doc,&mut []);
             result.is_ok()
@@ -271,6 +274,77 @@ mod tests {
     fn page(body:&str)->Doc {
         Doc{display:body.into(),tier:"full".into(),len:120,timestamp:123,
             quality:0.5,url:"https://site.test/a".into(),..Doc::default()}
+    }
+
+    fn phrase(words: &str) -> Atom {
+        Atom { terms: words.split_whitespace().map(str::to_owned).collect(),
+            field:None, prefix:false }
+    }
+
+    #[test]
+    fn hidden_edges_precede_visible_filter_and_respect_scope() -> Result<()> {
+        let mut d=page("unrelated");
+        d.tier="passage".into();
+        let columns=Columns::from([
+            ("alpha".into(),vec![(0,10)]),("beta".into(),vec![(0,5)]),
+            ("gamma".into(),vec![(0,5)]),
+        ]);
+        let order=super::super::super::order24::Order {
+            rows:vec![vec![(0,1,5),(1,2,5)]],..Default::default()
+        };
+        let pairs=super::super::adjacent::Pairs::build(&columns,1,order)?;
+        let mut h=segment(vec![d],columns)?;
+        h.pairs=pairs;
+        let seg=Slice::Hot(&h,&[],true);
+        let mut q=phrase("alpha beta");
+        assert!(!h.may_have(0,Segment::pair_hash("alpha","beta")));
+        assert_eq!(resolve(seg,&q,None)?,(vec![(0,5)],false));
+        assert!(resolve(Slice::Hot(&h,&[1],true),&q,None)?.0.is_empty());
+        // A previously known full-source posting takes precedence.
+        assert_eq!(resolve(seg,&q,Some(&[(0,5)]))?,(vec![(0,5)],true));
+        q.field=Some(1);
+        assert_eq!(resolve(seg,&q,None)?,(vec![],false));
+        assert_eq!(resolve(seg,&phrase("alpha beta gamma"),None)?,(vec![(0,5)],false));
+        assert!(resolve(seg,&phrase("gamma beta"),None)?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn middle_occurrences_must_overlap_and_visible_hits_count_once() -> Result<()> {
+        // Row 0 has separate pairs at different occurrences of beta.
+        // Row 1 has a visible triple and two extra pairs. The lower
+        // bound of 5 might be the very same visible triple.
+        let mut docs=vec![page("unrelated"),page("alpha beta gamma"),page("unrelated")];
+        for d in &mut docs { d.tier="passage".into(); }
+        let edges=vec![(0,5),(1,10),(2,10)];
+        let columns=Columns::from([
+            ("^alpha beta".into(),edges.clone()),("^beta gamma".into(),edges.clone()),
+            ("alpha".into(),edges.clone()),("beta".into(),vec![(0,10),(1,15),(2,15)]),
+            ("gamma".into(),edges),
+        ]);
+        let mut h=segment(docs,columns)?;
+        let q=phrase("alpha beta gamma");
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&q,None)?,(vec![(1,5),(2,5)],true));
+        // An incomplete middle count is not a valid upper bound.
+        h.uncertain.insert("beta".into());
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&q,None)?,(vec![(1,5)],true));
+        Ok(())
+    }
+
+    #[test]
+    fn verify_every_internal_overlap_on_a_long_quote() -> Result<()> {
+        let mut d=page("unrelated");
+        d.tier="passage".into();
+        let weights=vec![(0,10)]; // two occurrences in the hidden suffix
+        let mut columns=Columns::new();
+        for word in ["alpha","beta","gamma","delta","epsilon",
+                     "^alpha beta","^beta gamma","^gamma delta","^delta epsilon"] {
+            columns.insert(word.to_owned(),weights.clone());
+        }
+        let h=segment(vec![d],columns)?;
+        assert_eq!(resolve(Slice::Hot(&h,&[],true),&phrase("alpha beta gamma delta epsilon"),None)?,
+            (weights,false));
+        Ok(())
     }
 
     #[test]

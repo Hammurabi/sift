@@ -14,6 +14,7 @@ pub(super) struct Pairs {
 
 impl Pairs {
     pub(super) fn build(columns:&Columns,n:usize,order:super::super::order24::Order)->Result<Self> {
+        ensure!(order.rows.is_empty() || order.rows.len()==n,"invalid adjacency extent");
         let mut out=Self{on_disk:order.total_bytes,moved:order.moved,extra:order.extra_bytes,
             masks:vec![[0;8];n],..Default::default()};
         if order.rows.iter().all(Vec::is_empty) {return Ok(out);}
