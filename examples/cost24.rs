@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 #[path="../src/tokenize.rs"]
 mod tokenize;
+#[path="order24/model.rs"]
+mod model;
 
 use anyhow::{ensure,Result};
 use std::io::{BufRead,Read};
@@ -175,6 +177,9 @@ fn main()->Result<()> {
     let (mut bag,mut text,mut contexts)=(Vec::new(),Vec::new(),Vec::new());
     let (mut permutations,mut ideal)=(0usize,0f64);
     let mut lengths=Vec::new();
+    let (mut enc,mut dec)=(model::Model::new(),model::Model::new());
+    let mut predicted=0usize;
+    let mut pred_lengths=Vec::new();
     while !input.fill_buf()?.is_empty() {
         let url=read(&mut input,8192)?;
         let body=read(&mut input,512<<10)?;
@@ -205,14 +210,19 @@ fn main()->Result<()> {
         }
         permutations+=encoded.len();
         put(&mut lengths,encoded.len());
+        let nbytes=model::round_trip(&mut enc,&mut dec,&alphabet,&counts,&ids)?;
+        predicted+=nbytes;
+        put(&mut pred_lengths,nbytes);
         ensure!(decode(&encoded,counts)?==ids,"order round trip");
         bwt(&ids,alphabet.len(),&mut contexts)?;
     }
     let ans=permutations+frame(&lengths)?;
     let dict=frame(&bag)?;
+    predicted+=frame(&pred_lengths)?;
     let last=frame(&contexts)?;
     println!("{}",json!({"documents":documents,"tokens":tokens,"body_tokens":body_tokens,
         "ideal_permutation_bits":ideal,"permutation_bytes":ans,"bag_bytes":dict,
+        "predicted_order_bytes":predicted,"self_contained_predicted_bytes":predicted+dict,
         "bwt_order_bytes":last,"normalized_body_bytes":frame(&text)?,
         "self_contained_ans_bytes":ans+dict,"self_contained_bwt_bytes":last+dict}));
     Ok(())
