@@ -252,7 +252,7 @@ pub(crate) fn initialize(db: &Connection, requested: bool, projection: bool) -> 
               "--snapshot-swap requires a separate new Balanced directory");
         ensure!(count == 6 && db.prepare(
             "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version=?"
-        )?.exists([if crate::draft19::exact(db)? {5} else if crate::draft19::enabled(db)? {4} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
+        )?.exists([if crate::draft19::enabled(db)? {crate::draft19::snapshot_format(db)? as i64} else if crate::seal19::enabled(db)? {3} else if unified(db)? {2} else {1}])?, "incomplete or unsupported Atlas feed");
     } else if requested {
         ensure!(!db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?
                 && !db.prepare("SELECT 1 FROM packed_segments LIMIT 1")?.exists([])?

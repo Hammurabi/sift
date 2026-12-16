@@ -44,11 +44,12 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "discovery")]
     balanced: bool,
     /// Publish self-contained Balanced files with a shared storage budget in a fresh store.
-    /// The published format retains selected vocabulary and passages. Keep your original input.
+    /// Without --exact-phrases, a new store retains selected vocabulary and passages.
     #[arg(long="snapshot-swap", visible_alias="experimental-projection", global = true, requires = "balanced")]
     experimental_projection: bool,
-    /// Use the exact on-disk token-position format in a new snapshot store.
-    /// Requires a reimport from source. The policy persists across restarts.
+    /// Use complete compressed positions in a fresh snapshot store.
+    /// Reopens from disk alone and builds the query index in RAM.
+    /// Existing exact stores keep their original format across updates.
     #[arg(long, global = true, requires = "experimental_projection")]
     exact_phrases: bool,
     /// Build and publish one WET input using memory staging in a new snapshot store.

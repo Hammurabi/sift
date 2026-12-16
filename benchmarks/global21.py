@@ -249,12 +249,12 @@ class Lookup:
 
 
 @contextmanager
-def serve(binary, store, snapshot):
+def serve(binary, store, snapshot, *, reader_env=None):
     port = RUNTIME["free_port"]()
     host = RUNTIME["HOST"]
     args = [binary, "--dir", store, "--ram-mib", "4096", *(FLAGS if snapshot else ()),
             "serve", "--query-cache-mib", "0", "--bind", f"{host}:{port}"]
-    p = subprocess.Popen(args, env=RUNTIME["ENV"])
+    p = subprocess.Popen(args, env=RUNTIME["ENV"] if reader_env is None else reader_env)
 
     def get(path="/api/stats"):
         conn = http.client.HTTPConnection(host, port, timeout=360)

@@ -510,9 +510,8 @@ impl Store {
             drop(db);
             return Self::open(dir,None);
         }
-        ensure!(crate::draft19::enabled(&db)? && db.prepare(
-            "SELECT 1 FROM atlas_feed_meta WHERE id=1 AND version IN (4,5)")?.exists([])?,
-            "incomplete or unsupported snapshot store");
+        ensure!(crate::draft19::enabled(&db)?, "incomplete snapshot store");
+        crate::draft19::snapshot_format(&db)?;
         let budget=u64::try_from(db.query_row("SELECT bytes FROM limits WHERE id=1",
             [],|r|r.get::<_,i64>(0))?)?;
         ensure!((MIN_BUDGET..=MAX_BUDGET).contains(&budget),"invalid stored budget");

@@ -25,6 +25,8 @@ mod doc20;
 
 #[path = "exact22.rs"]
 pub(crate) mod exact;
+#[path = "compact25.rs"]
+pub(crate) mod compact25;
 
 #[path = "draft_codec.rs"]
 mod draft_codec;

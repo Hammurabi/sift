@@ -60,7 +60,7 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
     }
     let n = ids.len();
     ensure!(n > 0 && ids[n-1] <= sequence, "invalid RAM input sequence");
-    let positions=exact(&store.db)?;
+    let format=snapshot_format(&store.db)?;
     let mut capture = crate::draft_words::Capture::default();
     let mut source=Vec::new();
     let mut ledger = Vec::with_capacity(n);
@@ -71,12 +71,15 @@ pub(crate) fn publish(store: &mut Store, ingest: impl FnOnce(&mut Store) -> Resu
         ensure!(expanded <= allowance * 2, "split expanded RAM input");
         let hash=digests[ledger.len()];
         ledger.push((id,doc.url.clone(),hash,doc.timestamp));
-        if positions {source.push(doc);Ok(())} else {capture.push(doc,hash)}
+        if format.is_exact() {source.push(doc);Ok(())} else {capture.push(doc,hash)}
     })?;
     ensure!(ledger.len() == n, "missing RAM input document");
     drop(stage);
-    let shards=if positions {atlas16::exact::shards(source,&digests,&signals)?}
-        else {atlas16::encode_shards(capture,&digests,&signals)?};
+    let shards=match format {
+        Format::Projected=>atlas16::encode_shards(capture,&digests,&signals)?,
+        Format::Positional=>atlas16::exact::shards(source,&digests,&signals)?,
+        Format::Compressed=>atlas16::compact25::shards(source,&digests,&signals)?,
+    };
     drop((digests,signals));
     // A generation per physical shard lets a later compaction retire only
     // the changed ranges. Slice the actual IDs, including any gaps left by
@@ -191,7 +194,7 @@ pub(crate) struct Windows<'a> {
     pages: usize,
     allowance: usize,
     window: Window,
-    positions: bool,
+    format: Format,
     published: u64,
     indexed: u64,
     blocked: u64,
@@ -208,7 +211,7 @@ impl<'a> Windows<'a> {
         ensure!(!store.db.prepare("SELECT 1 FROM docs LIMIT 1")?.exists([])?,
                 "publish pending edits with atlas refresh before appending WET windows");
         Ok(Self {
-            positions:exact(&store.db)?,store, pages, allowance: (crate::memory::atlas_bytes()/2).min(160 << 20),
+            format:snapshot_format(&store.db)?,store, pages, allowance: (crate::memory::atlas_bytes()/2).min(160 << 20),
             window: Window::default(), published: 0, indexed: 0, blocked: 0,
             duplicates: 0, conflicts: 0, peak: 0, largest: 0,
         })
@@ -248,7 +251,7 @@ impl<'a> Windows<'a> {
             self.window.urls.insert(d.url.clone(), digest);
             self.window.rows.push((0, d.url.clone(), digest, d.timestamp));
             self.window.signals.push((seo, 0.0));
-            if self.positions {self.window.source.push(d);}
+            if self.format.is_exact() {self.window.source.push(d);}
             else {self.window.capture.push(d, digest)?;}
             self.window.expanded += expanded;
             if self.window.rows.len() == self.pages { self.flush()?; }
@@ -260,8 +263,11 @@ impl<'a> Windows<'a> {
         if self.window.rows.is_empty() { return Ok(()); }
         let Window {capture, source, mut rows, signals, ..} = std::mem::take(&mut self.window);
         let digests = rows.iter().map(|r| r.2).collect::<Vec<_>>();
-        let output=if self.positions {atlas16::exact::shards(source,&digests,&signals)?}
-            else {atlas16::encode_shards(capture,&digests,&signals)?};
+        let output=match self.format {
+            Format::Projected=>atlas16::encode_shards(capture,&digests,&signals)?,
+            Format::Positional=>atlas16::exact::shards(source,&digests,&signals)?,
+            Format::Compressed=>atlas16::compact25::shards(source,&digests,&signals)?,
+        };
         let bytes = output.iter().try_fold(0u64, |sum,(_,data)| {
             sum.checked_add(data.len() as u64).context("oversized publication")
         })?;
