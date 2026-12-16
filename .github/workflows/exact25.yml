@@ -15,7 +15,7 @@ env:
   PREVIOUS: e8a673cd6a8189e37590d804ad401e5e83bb2b98
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[trial25]') || contains(github.event.head_commit.message, '[million25]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[codec25]') || contains(github.event.head_commit.message, '[trial25]') || contains(github.event.head_commit.message, '[million25]')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -118,7 +118,30 @@ jobs:
           python3 -I benchmarks/test_unseen20.py
           python3 -I benchmarks/test_global21.py
           python3 -I benchmarks/replay25.py --help
+  codec:
+    needs: build
+    if: contains(github.event.head_commit.message, '[codec25]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: exact25-binary
+          path: candidate
+      - name: Compare reversible body frame encoders
+        run: |
+          chmod +x candidate/sift
+          python3 -I benchmarks/codec25.py candidate/sift "$RUNNER_TEMP/codec25.json"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: exact25-codecs
+          path: ${{ runner.temp }}/codec25.json
+          if-no-files-found: error
   compare:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[trial25]') || contains(github.event.head_commit.message, '[million25]')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 345
