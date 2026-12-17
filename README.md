@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.25a"></a>
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.25a-141c31?logo=rust">
+  <a href="https://github.com/Hammurabi/sift/actions/workflows/test.yml"><img alt="Build and test" src="https://github.com/Hammurabi/sift/actions/workflows/test.yml/badge.svg?branch=sift-0.26a"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-0.26a-141c31?logo=rust">
   <img alt="HTTP JSON API" src="https://img.shields.io/badge/API-HTTP%20%2B%20JSON-2754b3">
   <img alt="Optional vector codes" src="https://img.shields.io/badge/vector%20codes-16%20%2F%2032%20%2F%2048%20%2F%2064%20bytes-146b61">
 </p>
@@ -23,9 +23,19 @@
 
 **SIFT is a self-hosted web search engine in Rust.** Give it a directory and you get a crawler, a positional index, a search UI and a JSON API. You can start with six documents on a laptop or let it follow links and refresh a collection while you search.
 
+## 0.26a exact search
+
+On **the same one million Common Crawl pages**, 0.26a matched **224/224 ranked lists** from 0.22a Exact and 0.23a RAM, both before and after a source-free restart. Peak reader RSS fell from 5.03 to 4.65 GiB, the slower of the two launches took 57.3 seconds versus 111.0 seconds, and ingestion took 3.2% less time. Published storage was **1,960.71 B/page** and the full-size peak was **2,017.34 B/page**.
+
+![Resource use and warm query throughput for 0.25a and 0.26a](docs/snapshot26.svg)
+
+Use `--balanced --snapshot-swap --exact-phrases` when creating a fresh v6 store. Existing 0.25a v6 stores reopen directly. Each launch rebuilds exact positions in RAM. The one-client warm benchmark disabled ranked-result caching. Ordinary warm throughput rose from **2,659 to 3,541 QPS**. The first pass over ordinary queries was slower, averaging 2.93 ms versus 1.71 ms. Peak reader memory still exceeded the 4 GiB test profile.
+
+[Paired results and methodology](docs/snapshot26.md) · [Million-page data](docs/million26.json) · [Independent checks](docs/checks26.json) · [Recovery](docs/recovery26.json)
+
 ## 0.25a compressed exact search
 
-**All 224 ranked lists matched 0.22a Exact and 0.23a RAM on the same million pages.** A fresh process returned the same lists with zero partial answers and zero replayed source bytes. Published storage fell **42.1%** from 3,391.55 to **1,963.06 B/page**. The store exceeds the 1,000 B/page ceiling and the earlier 0.21a budget. This branch is experimental.
+**All 224 ranked lists matched 0.22a Exact and 0.23a RAM on the same million pages.** A fresh process returned the same lists with zero partial answers and zero replayed source bytes. Published storage fell **42.1%** from 3,391.55 to **1,963.06 B/page**. The store exceeds the 1,000 B/page ceiling and the earlier 0.21a budget. This release is the merged baseline for 0.26a.
 
 ![Disk use and ordered list agreement on the same million pages](docs/snapshot25.svg)
 
