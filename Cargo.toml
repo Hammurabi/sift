@@ -30,6 +30,7 @@ tantivy = { version = "0.27", default-features = false, features = ["mmap", "zst
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 url = "2"
+zstd = "0.13"
 
 [profile.release]
 lto = "thin"

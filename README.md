@@ -2,7 +2,7 @@
 
 SIFT is a self-hosted search engine for a hand-picked list of sources. It crawls only the sites in [sources.json](sources.json), splits every page into passages, and finds the passages that answer a search. It runs as one Linux program and needs no GPU.
 
-This version is a new engine. It cannot open data folders from 0.26 or earlier, so start with a new folder.
+This version is a new engine. It cannot open data folders from 0.26 or earlier, or from the first 0.27 alpha, so start with a new folder.
 
 ## Run it
 
@@ -23,6 +23,7 @@ To share the search page on your network, add the machine's own address, for exa
 | `openalex --min-citations 10 --limit 1000000` | Load research papers from the OpenAlex snapshot |
 | `import file.jsonl` | Load records with `url`, `title` and `text` |
 | `search "words"` | Search from the terminal |
+| `export` | Print every stored page as JSON Lines, exactly as saved |
 | `stats` | Count pages and passages |
 | `sites` | List approved sites and their trust |
 | `eval folder` | Measure search quality on a judged data set in BEIR format |
@@ -32,9 +33,42 @@ Only one process can write to a folder. Stop the crawler before `wikipedia`, `op
 ## How it stores pages
 
 - `pages.db` is an SQLite file with one row per page: id, URL, title, site, language and dates. It also holds the crawl queue.
-- `passages/` holds each passage once: page id, type, trust, word index, compressed text and a 256-bit meaning code. The first 64 bits of that code stay in memory as a fast filter.
+- `text.db` holds the text of each page as one compressed record. Titles, headings and passages come back exactly.
+- `passages/` is the search index. For each passage it keeps the page id, position, type, trust, searchable words and a 256-bit meaning code. The first 64 bits of that code stay in memory as a fast filter.
 
 Each passage is encoded together with its page title and heading, so a paragraph keeps its subject.
+
+## How pages are compressed
+
+1. Text is split into Qwen4 tokens, and each token gets a number.
+2. The tokens sit in a Shannon-Fano tree, where every step halves the remaining choices. Tokens used in similar places share a branch.
+3. Each step is predicted from the page's language, the last four tokens, and what the page has already said. The better the guess, the less space the step takes. An arithmetic coder writes the result.
+
+Every page is read back and compared before it is saved. Pages that would not survive are kept with Zstandard instead.
+
+Bytes per page, on pages kept out of training:
+
+| Pages | Plain text | Zstandard, 32 KB blocks | Brotli 11 | 0.26 token codec | Now |
+|---|---:|---:|---:|---:|---:|
+| Web, sites never seen | 13,720 | 4,387 | 3,707 | 5,306 | **2,495** |
+| Web, other pages of known sites | 7,096 | 2,593 | 2,181 | 2,914 | **1,289** |
+| English Wikipedia | 4,943 | 1,888 | 1,626 | 2,036 | **1,012** |
+| Arabic Wikipedia | 3,999 | 1,217 | 1,194 | 1,320 | **581** |
+| Research papers | 1,588 | 641 | 597 | 596 | **317** |
+
+The first alpha used the Zstandard blocks. Reading a page back takes about 2.4 ms on one core. The shipped file was trained the same way, with all sites included.
+
+The statistics are in [model/pages.sqz](model/pages.sqz) and built into the program. **Text can only be read with the same file that wrote it**, so SIFT marks each data folder with it and refuses to open one that does not match.
+
+To rebuild the file, export pages from a large folder and train on them. This needs about 70 GB of memory. Use the result only with new data folders.
+
+```bash
+sift --dir /data/sift27 export > pages.jsonl
+cd train
+cargo run --release -- ../model/pages.sqz new.sqz --hold pages.jsonl
+```
+
+`--hold` keeps 8% of the sites out of training, to measure on sites the model has not seen. Leave it out for the final file.
 
 ## How it searches
 
@@ -72,4 +106,4 @@ docker build -t sift .
 docker run -d --name sift --init -p 127.0.0.1:8787:8787 -v sift27:/data sift
 ```
 
-The language model is [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M), under the MIT license. SIFT is under the [GPL](LICENSE).
+The language model is [potion-multilingual-128M](https://huggingface.co/minishlab/potion-multilingual-128M), under the MIT license. The token list comes from [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B), under the [Apache 2.0 license](licenses/Qwen4.txt), with 120 web phrases added. SIFT is under the [GPL](LICENSE).

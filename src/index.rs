@@ -1,18 +1,19 @@
-//! Passage index: words, compressed text and embedding codes, keyed by page id.
+//! Passage index: words and embedding codes, keyed by page id and position.
+//! The text itself lives in the page store.
 
 use crate::{embed::{code, Code, Embedder, Scorer}, html::Passage, words::Words};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use std::{collections::HashMap, path::Path, sync::{Arc, Mutex}};
 use tantivy::{
     collector::TopDocs, columnar::Column, directory::MmapDirectory, index::SegmentId, query::{BooleanQuery, BoostQuery, DisjunctionMaxQuery, Occur, PhraseQuery, Query, TermQuery},
-    schema::{Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, FAST, INDEXED},
+    schema::{Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, FAST, INDEXED},
     store::{Compressor, ZstdCompressor}, DocAddress, Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy,
     Searcher, TantivyDocument, Term,
 };
 
 #[derive(Clone, Copy)]
-struct Fields { page: Field, kind: Field, trust: Field, codes: [Field; 4], title: Field, heading: Field, text: Field }
+struct Fields { page: Field, part: Field, kind: Field, trust: Field, codes: [Field; 4], title: Field, heading: Field, text: Field }
 
 pub struct Passages { index: Index, reader: IndexReader, f: Fields, filters: Mutex<HashMap<SegmentId, Arc<Vec<u64>>>> }
 
@@ -21,7 +22,7 @@ pub struct Passages { index: Index, reader: IndexReader, f: Fields, filters: Mut
 pub enum Mode { Hybrid, Keywords, Filter, Vectors }
 
 #[derive(Debug, Clone)]
-pub struct Hit { pub at: DocAddress, pub page: u64, pub kind: u64, pub trust: u64, pub score: f32 }
+pub struct Hit { pub at: DocAddress, pub page: u64, pub part: u64, pub kind: u64, pub trust: u64, pub score: f32 }
 
 const SHORTLIST: usize = 4_000;
 const KEYWORDS: usize = 1_000;
@@ -29,26 +30,25 @@ const KEYWORDS: usize = 1_000;
 impl Passages {
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let words = |record, stored| {
-            let o = TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer("words").set_index_option(record));
-            if stored { o.set_stored() } else { o }
-        };
+        let words = |record| TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer("words").set_index_option(record));
         let mut s = Schema::builder();
         s.add_u64_field("page", INDEXED | FAST);
+        s.add_u64_field("part", FAST);
         s.add_u64_field("kind", FAST);
         s.add_u64_field("trust", FAST);
         for i in 0..4 { s.add_u64_field(&format!("code{i}"), FAST); }
-        s.add_text_field("title", words(IndexRecordOption::WithFreqs, false));
-        s.add_text_field("heading", words(IndexRecordOption::WithFreqs, false));
-        s.add_text_field("text", words(IndexRecordOption::WithFreqsAndPositions, true));
+        s.add_text_field("title", words(IndexRecordOption::WithFreqs));
+        s.add_text_field("heading", words(IndexRecordOption::WithFreqs));
+        s.add_text_field("text", words(IndexRecordOption::WithFreqsAndPositions));
         let schema = s.build();
-        // Text is compressed in shared blocks, because single passages are too short to compress well.
-        let settings = IndexSettings { docstore_compression: Compressor::Zstd(ZstdCompressor { compression_level: Some(9) }), docstore_blocksize: 32_768, ..Default::default() };
+        ensure!(!dir.join("meta.json").exists() || Index::open_in_dir(dir)?.schema() == schema, "this folder was made by an earlier 0.27 alpha, choose a new --dir");
+        // Nothing is stored here, but tantivy still keeps a few bytes for every passage.
+        let settings = IndexSettings { docstore_compression: Compressor::Zstd(ZstdCompressor { compression_level: None }), docstore_blocksize: 32_768, ..Default::default() };
         let index = Index::builder().schema(schema).settings(settings).open_or_create(MmapDirectory::open(dir)?).context("open passage index")?;
         index.tokenizers().register("words", Words::default());
         let schema = index.schema();
         let g = |n: &str| schema.get_field(n);
-        let f = Fields { page: g("page")?, kind: g("kind")?, trust: g("trust")?, codes: [g("code0")?, g("code1")?, g("code2")?, g("code3")?],
+        let f = Fields { page: g("page")?, part: g("part")?, kind: g("kind")?, trust: g("trust")?, codes: [g("code0")?, g("code1")?, g("code2")?, g("code3")?],
             title: g("title")?, heading: g("heading")?, text: g("text")? };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::OnCommitWithDelay).try_into()?;
         Ok(Self { index, reader, f, filters: Mutex::default() })
@@ -64,9 +64,10 @@ impl Passages {
     /// a crash that happened before the page table was committed.
     pub fn put(&self, w: &IndexWriter, page: u64, title: &str, trust: u64, passages: &[(Passage, Code)]) -> Result<()> {
         self.remove(w, page);
-        for (p, code) in passages {
+        for (part, (p, code)) in passages.iter().enumerate() {
             let mut d = TantivyDocument::new();
             d.add_u64(self.f.page, page);
+            d.add_u64(self.f.part, part as u64);
             d.add_u64(self.f.kind, p.kind as u64);
             d.add_u64(self.f.trust, trust);
             for (f, c) in self.f.codes.iter().zip(code) { d.add_u64(*f, *c); }
@@ -82,11 +83,6 @@ impl Passages {
     pub fn reload(&self) -> Result<()> { self.reader.reload()?; Ok(()) }
     pub fn count(&self) -> u64 { self.reader.searcher().num_docs() }
     pub fn searcher(&self) -> Searcher { self.reader.searcher() }
-
-    pub fn text(&self, s: &Searcher, at: DocAddress) -> Result<String> {
-        let d: TantivyDocument = s.doc(at)?;
-        Ok(d.get_first(self.f.text).and_then(|v| v.as_str()).unwrap_or("").to_owned())
-    }
 
     fn terms(&self, text: &str) -> Vec<String> {
         use tantivy::tokenizer::{TokenStream, Tokenizer};
@@ -175,14 +171,14 @@ impl Passages {
         if usable && mode != Mode::Keywords && !exact {
             for at in self.nearest(s, code(&vector)[0], SHORTLIST)? { scores.entry(at).or_insert(0.0); }
         }
-        let columns: Vec<([Column<u64>; 4], Column<u64>, Column<u64>, Column<u64>)> = s.segment_readers().iter().map(|r| {
+        let columns: Vec<([Column<u64>; 4], Column<u64>, Column<u64>, Column<u64>, Column<u64>)> = s.segment_readers().iter().map(|r| {
             let f = r.fast_fields();
-            Ok(([f.u64("code0")?, f.u64("code1")?, f.u64("code2")?, f.u64("code3")?], f.u64("page")?, f.u64("kind")?, f.u64("trust")?))
+            Ok(([f.u64("code0")?, f.u64("code1")?, f.u64("code2")?, f.u64("code3")?], f.u64("page")?, f.u64("part")?, f.u64("kind")?, f.u64("trust")?))
         }).collect::<tantivy::Result<_>>()?;
         let scorer = Scorer::new(&vector);
         let query = code(&vector);
         let mut hits: Vec<Hit> = scores.into_iter().map(|(at, lexical)| {
-            let (codes, page, kind, trust) = &columns[at.segment_ord as usize];
+            let (codes, page, part, kind, trust) = &columns[at.segment_ord as usize];
             let get = |c: &Column<u64>| c.first(at.doc_id).unwrap_or(0);
             let c: Code = [get(&codes[0]), get(&codes[1]), get(&codes[2]), get(&codes[3])];
             let meaning = scorer.score(&c);
@@ -192,7 +188,7 @@ impl Passages {
                 Mode::Vectors => meaning,
                 Mode::Hybrid => WORDS * lexical + (1.0 - WORDS) * meaning.max(0.0),
             };
-            Hit { at, page: get(page), kind: get(kind), trust: get(trust), score }
+            Hit { at, page: get(page), part: get(part), kind: get(kind), trust: get(trust), score }
         }).collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.at.cmp(&b.at)));
         Ok(hits)

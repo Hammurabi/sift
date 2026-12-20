@@ -8,7 +8,9 @@ mod net;
 mod robots;
 mod server;
 mod sources;
+mod squeeze;
 mod store;
+mod tokens;
 mod words;
 
 use anyhow::{ensure, Context, Result};
@@ -94,6 +96,8 @@ enum Action {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// Print every stored page as JSON Lines, with all passages
+    Export,
     /// Show how much is indexed
     Stats,
     /// Show the approved sites and their trust
@@ -137,7 +141,7 @@ fn real() -> Result<()> {
     ensure!(!dir.join("sift.db").exists(), "{} belongs to an older SIFT version, choose a new folder", dir.display());
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    let reading = matches!(cli.action, Some(Action::Search { .. } | Action::Stats | Action::Eval { .. }));
+    let reading = matches!(cli.action, Some(Action::Search { .. } | Action::Stats | Action::Export | Action::Eval { .. }));
     ctrlc::set_handler(move || {
         if reading || flag.swap(true, SeqCst) { std::process::exit(130); }
         eprintln!("Saving and stopping. Press Ctrl+C again to quit at once");
@@ -174,6 +178,11 @@ fn real() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&reader.search(query, *limit, 0, "", index::Mode::Hybrid, true)?)?);
             return Ok(());
         }
+        Some(Action::Export) => {
+            let n = reader.export(std::io::BufWriter::new(std::io::stdout().lock()))?;
+            eprintln!("{n} pages");
+            return Ok(());
+        }
         Some(Action::Stats) => {
             let (p, q) = reader.counts()?;
             println!("{p} pages, {} passages, {q} known URLs", index.count());
@@ -181,6 +190,8 @@ fn real() -> Result<()> {
         }
         _ => {}
     }
+    // Unpacking the page model takes a moment, so do it before the first search.
+    squeeze::model();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let progress: crawl::Shared = Arc::new(Mutex::new(crawl::Progress { state: "off".into(), ..Default::default() }));
     let mut job = None;

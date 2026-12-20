@@ -2,3 +2,4 @@
 *.b64 text eol=lf
 Dockerfile text eol=lf
 compose.yaml text eol=lf
+*.sqz binary
