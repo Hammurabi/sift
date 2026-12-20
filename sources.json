@@ -1,0 +1,6043 @@
+{
+  "version": "2026-12-20",
+  "note": "Starter seed list. Domains only; discover RSS feeds from each homepage's <link rel=\"alternate\"> tags and sitemaps from robots.txt.",
+  "fields": {
+    "priority": "1 = recrawl daily, 2 = weekly, 3 = monthly",
+    "crawl_method": "rss | sitemap | api | dump | html — how to fetch the site",
+    "max_pages": "page cap per domain to protect the storage budget; null = not crawled page by page (api/dump) or no cap"
+  },
+  "categories": {
+    "research_and_science": {
+      "indexes_and_repositories": [
+        {
+          "domain": "openalex.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "arxiv.org",
+          "priority": 1,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "pubmed.ncbi.nlm.nih.gov",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "pmc.ncbi.nlm.nih.gov",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "europepmc.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "biorxiv.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "medrxiv.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "crossref.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "doaj.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "core.ac.uk",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "zenodo.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "semanticscholar.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "ssrn.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "openreview.net",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "aclanthology.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "proceedings.mlr.press",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "jmlr.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "journals_and_publishers": [
+        {
+          "domain": "nature.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "science.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cell.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pnas.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "thelancet.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nejm.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bmj.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "jamanetwork.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "plos.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "elifesciences.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "frontiersin.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "sciencedirect.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "link.springer.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "onlinelibrary.wiley.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "academic.oup.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cambridge.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "tandfonline.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ieeexplore.ieee.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "dl.acm.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "journals.aps.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iopscience.iop.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pubs.acs.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pubs.rsc.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "royalsocietypublishing.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "jstor.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "universities": {
+        "full_list_source": "ror.org data dump (every research institution with its website)",
+        "by_region": {
+          "IQ": [
+            {
+              "domain": "uobaghdad.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uomustansiriyah.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uotechnology.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "nahrainuniv.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uobasrah.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uomosul.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uokufa.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uobabylon.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "su.edu.krd",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "univsul.edu.iq",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uod.ac",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "auis.edu.krd",
+              "priority": 2,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "middle_east": [
+            {
+              "domain": "kaust.edu.sa",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ksu.edu.sa",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kfupm.edu.sa",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "aub.edu.lb",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ju.edu.jo",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "qu.edu.qa",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uaeu.ac.ae",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ku.ac.ae",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cu.edu.eg",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "aucegypt.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "technion.ac.il",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "weizmann.ac.il",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "huji.ac.il",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tau.ac.il",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "sharif.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ut.ac.ir",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "metu.edu.tr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "boun.edu.tr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "bilkent.edu.tr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "US": [
+            {
+              "domain": "mit.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "stanford.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "harvard.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "berkeley.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "caltech.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "princeton.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cmu.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "yale.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "columbia.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uchicago.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "upenn.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cornell.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "jhu.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "umich.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ucla.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ucsd.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "washington.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "illinois.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "utexas.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "gatech.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "nyu.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "duke.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "northwestern.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "wisc.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "purdue.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "umd.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "brown.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "rice.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "usc.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "osu.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "psu.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "CA": [
+            {
+              "domain": "utoronto.ca",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "mcgill.ca",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ubc.ca",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uwaterloo.ca",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "umontreal.ca",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "GB": [
+            {
+              "domain": "ox.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cam.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "imperial.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ucl.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ed.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kcl.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "lse.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "manchester.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "bristol.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "warwick.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "gla.ac.uk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "europe": [
+            {
+              "domain": "ethz.ch",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "epfl.ch",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uzh.ch",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tum.de",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "lmu.de",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uni-heidelberg.de",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kit.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "rwth-aachen.de",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tu-berlin.de",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ens.psl.eu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "sorbonne-universite.fr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "polytechnique.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "universite-paris-saclay.fr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uva.nl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tudelft.nl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "universiteitleiden.nl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kuleuven.be",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ku.dk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kth.se",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ki.se",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uio.no",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "helsinki.fi",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uniroma1.it",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "polimi.it",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ub.edu",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uam.es",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uw.edu.pl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cuni.cz",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "msu.ru",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "hse.ru",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "asia": [
+            {
+              "domain": "u-tokyo.ac.jp",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kyoto-u.ac.jp",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tsinghua.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "pku.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "zju.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "fudan.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "sjtu.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ustc.edu.cn",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "nus.edu.sg",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ntu.edu.sg",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "hku.hk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "hkust.edu.hk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "cuhk.edu.hk",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "kaist.ac.kr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "snu.ac.kr",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ntu.edu.tw",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "iisc.ac.in",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "iitb.ac.in",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "iitd.ac.in",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "iitm.ac.in",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "oceania": [
+            {
+              "domain": "unimelb.edu.au",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "sydney.edu.au",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "anu.edu.au",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "unsw.edu.au",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "auckland.ac.nz",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "africa": [
+            {
+              "domain": "uct.ac.za",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "wits.ac.za",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "sun.ac.za",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "up.ac.za",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ui.edu.ng",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uonbi.ac.ke",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "mak.ac.ug",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ],
+          "latin_america": [
+            {
+              "domain": "usp.br",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "unicamp.br",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "ufrj.br",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "unam.mx",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "tec.mx",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uba.ar",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uchile.cl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uc.cl",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            },
+            {
+              "domain": "uniandes.edu.co",
+              "priority": 3,
+              "crawl_method": "sitemap",
+              "max_pages": 20000
+            }
+          ]
+        }
+      },
+      "scientific_bodies": [
+        {
+          "domain": "nasa.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "who.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nih.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cdc.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "fda.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "noaa.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "usgs.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nsf.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nist.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "energy.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "esa.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "home.cern",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "eso.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ipcc.ch",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wmo.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iaea.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "fao.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "unesco.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ecdc.europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ema.europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "global.jaxa.jp",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "isro.gov.in",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "mpg.de",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cnrs.fr",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "royalsociety.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nationalacademies.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ]
+    },
+    "news": {
+      "access_methods": [
+        "RSS feeds",
+        "news sitemaps"
+      ],
+      "international": [
+        {
+          "domain": "reuters.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        },
+        {
+          "domain": "apnews.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        },
+        {
+          "domain": "bbc.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        },
+        {
+          "domain": "aljazeera.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        },
+        {
+          "domain": "dw.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        },
+        {
+          "domain": "france24.com",
+          "lang": "en",
+          "priority": 1,
+          "crawl_method": "rss",
+          "max_pages": 100000
+        }
+      ],
+      "by_country": {
+        "IQ": [
+          {
+            "domain": "ina.iq",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "alsabaah.iq",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "shafaq.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "alsumaria.tv",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "almadapaper.net",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "baghdadtoday.news",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rudaw.net",
+            "lang": "ku",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "kurdistan24.net",
+            "lang": "ku",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "pan_arab": [
+          {
+            "domain": "aljazeera.net",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "alarabiya.net",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "aawsat.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "skynewsarabia.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "bbc.com/arabic",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "independentarabia.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "EG": [
+          {
+            "domain": "ahram.org.eg",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "almasryalyoum.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "madamasr.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "SA": [
+          {
+            "domain": "spa.gov.sa",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "okaz.com.sa",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "arabnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "AE": [
+          {
+            "domain": "wam.ae",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "thenationalnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "gulfnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "JO": [
+          {
+            "domain": "petra.gov.jo",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "jordantimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "LB": [
+          {
+            "domain": "annahar.com",
+            "lang": "ar",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lorientlejour.com",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "IR": [
+          {
+            "domain": "irna.ir",
+            "lang": "fa",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "isna.ir",
+            "lang": "fa",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "bbc.com/persian",
+            "lang": "fa",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "radiofarda.com",
+            "lang": "fa",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "TR": [
+          {
+            "domain": "aa.com.tr",
+            "lang": "tr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "hurriyet.com.tr",
+            "lang": "tr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "cumhuriyet.com.tr",
+            "lang": "tr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "trthaber.com",
+            "lang": "tr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "IL": [
+          {
+            "domain": "haaretz.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "timesofisrael.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "ynet.co.il",
+            "lang": "he",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "US": [
+          {
+            "domain": "nytimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "washingtonpost.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "wsj.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "npr.org",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "pbs.org",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "bloomberg.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "cnn.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "foxnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "nbcnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "cbsnews.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "abcnews.go.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "usatoday.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "latimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "politico.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "axios.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "GB": [
+          {
+            "domain": "bbc.co.uk",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "theguardian.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "ft.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "telegraph.co.uk",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "thetimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "independent.co.uk",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "economist.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "news.sky.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "CA": [
+          {
+            "domain": "cbc.ca",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "theglobeandmail.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "ctvnews.ca",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "ici.radio-canada.ca",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lapresse.ca",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "AU": [
+          {
+            "domain": "abc.net.au",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "smh.com.au",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "theaustralian.com.au",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "NZ": [
+          {
+            "domain": "rnz.co.nz",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "nzherald.co.nz",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "IE": [
+          {
+            "domain": "rte.ie",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "irishtimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "FR": [
+          {
+            "domain": "lemonde.fr",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lefigaro.fr",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "liberation.fr",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "francetvinfo.fr",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rfi.fr",
+            "lang": "fr",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "DE": [
+          {
+            "domain": "tagesschau.de",
+            "lang": "de",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "spiegel.de",
+            "lang": "de",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "zeit.de",
+            "lang": "de",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "faz.net",
+            "lang": "de",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "sueddeutsche.de",
+            "lang": "de",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "ES": [
+          {
+            "domain": "elpais.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "elmundo.es",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rtve.es",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lavanguardia.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "MX": [
+          {
+            "domain": "eluniversal.com.mx",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "milenio.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "AR": [
+          {
+            "domain": "lanacion.com.ar",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "clarin.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "infobae.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "CO": [
+          {
+            "domain": "eltiempo.com",
+            "lang": "es",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "BR": [
+          {
+            "domain": "folha.uol.com.br",
+            "lang": "pt",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "g1.globo.com",
+            "lang": "pt",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "estadao.com.br",
+            "lang": "pt",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "PT": [
+          {
+            "domain": "publico.pt",
+            "lang": "pt",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rtp.pt",
+            "lang": "pt",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "IT": [
+          {
+            "domain": "ansa.it",
+            "lang": "it",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "corriere.it",
+            "lang": "it",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "repubblica.it",
+            "lang": "it",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lastampa.it",
+            "lang": "it",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "NL": [
+          {
+            "domain": "nos.nl",
+            "lang": "nl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "nrc.nl",
+            "lang": "nl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "volkskrant.nl",
+            "lang": "nl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "SE": [
+          {
+            "domain": "svt.se",
+            "lang": "sv",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "dn.se",
+            "lang": "sv",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "NO": [
+          {
+            "domain": "nrk.no",
+            "lang": "no",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "aftenposten.no",
+            "lang": "no",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "DK": [
+          {
+            "domain": "dr.dk",
+            "lang": "da",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "FI": [
+          {
+            "domain": "yle.fi",
+            "lang": "fi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "hs.fi",
+            "lang": "fi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "PL": [
+          {
+            "domain": "pap.pl",
+            "lang": "pl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "wyborcza.pl",
+            "lang": "pl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rp.pl",
+            "lang": "pl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "tvn24.pl",
+            "lang": "pl",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "RU": [
+          {
+            "domain": "tass.ru",
+            "lang": "ru",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "interfax.ru",
+            "lang": "ru",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "kommersant.ru",
+            "lang": "ru",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "rbc.ru",
+            "lang": "ru",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "meduza.io",
+            "lang": "ru",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "UA": [
+          {
+            "domain": "ukrinform.ua",
+            "lang": "uk",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "pravda.com.ua",
+            "lang": "uk",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "kyivindependent.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "IN": [
+          {
+            "domain": "thehindu.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "indianexpress.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "timesofindia.indiatimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "hindustantimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "ndtv.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "bhaskar.com",
+            "lang": "hi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "jagran.com",
+            "lang": "hi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "aajtak.in",
+            "lang": "hi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "PK": [
+          {
+            "domain": "dawn.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "geo.tv",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "jang.com.pk",
+            "lang": "ur",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "BD": [
+          {
+            "domain": "thedailystar.net",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "prothomalo.com",
+            "lang": "bn",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "CN": [
+          {
+            "domain": "xinhuanet.com",
+            "lang": "zh",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "people.com.cn",
+            "lang": "zh",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "caixin.com",
+            "lang": "zh",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "thepaper.cn",
+            "lang": "zh",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "HK": [
+          {
+            "domain": "scmp.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "TW": [
+          {
+            "domain": "cna.com.tw",
+            "lang": "zh",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "focustaiwan.tw",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "JP": [
+          {
+            "domain": "nhk.or.jp",
+            "lang": "ja",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "asahi.com",
+            "lang": "ja",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "yomiuri.co.jp",
+            "lang": "ja",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "mainichi.jp",
+            "lang": "ja",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "nikkei.com",
+            "lang": "ja",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "japantimes.co.jp",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "KR": [
+          {
+            "domain": "yna.co.kr",
+            "lang": "ko",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "chosun.com",
+            "lang": "ko",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "hani.co.kr",
+            "lang": "ko",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "koreaherald.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "ID": [
+          {
+            "domain": "antaranews.com",
+            "lang": "id",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "kompas.com",
+            "lang": "id",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "tempo.co",
+            "lang": "id",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "SG": [
+          {
+            "domain": "straitstimes.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "channelnewsasia.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "VN": [
+          {
+            "domain": "vnexpress.net",
+            "lang": "vi",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "TH": [
+          {
+            "domain": "bangkokpost.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "PH": [
+          {
+            "domain": "rappler.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "inquirer.net",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "NG": [
+          {
+            "domain": "premiumtimesng.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "punchng.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "guardian.ng",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "ZA": [
+          {
+            "domain": "news24.com",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "dailymaverick.co.za",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "mg.co.za",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ],
+        "KE": [
+          {
+            "domain": "nation.africa",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          },
+          {
+            "domain": "standardmedia.co.ke",
+            "lang": "en",
+            "priority": 1,
+            "crawl_method": "rss",
+            "max_pages": 100000
+          }
+        ]
+      }
+    },
+    "businesses": {
+      "note": "These are datasets to extract business websites from, not sites to crawl page by page.",
+      "datasets": [
+        {
+          "name": "Wikidata",
+          "site": "wikidata.org",
+          "download": "dumps.wikimedia.org/wikidatawiki/entities/",
+          "field": "P856 (official website)",
+          "priority": 3,
+          "crawl_method": "dump"
+        },
+        {
+          "name": "OpenStreetMap",
+          "site": "openstreetmap.org",
+          "download": "planet.openstreetmap.org or download.geofabrik.de (per-country extracts)",
+          "field": "tags: website, contact:website",
+          "priority": 3,
+          "crawl_method": "dump"
+        },
+        {
+          "name": "Overture Maps",
+          "site": "overturemaps.org",
+          "download": "docs.overturemaps.org (Places theme, GeoParquet)",
+          "field": "websites",
+          "priority": 3,
+          "crawl_method": "dump"
+        }
+      ]
+    },
+    "reference": {
+      "encyclopedias_and_general": [
+        {
+          "domain": "wikipedia.org",
+          "priority": 1,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "wikidata.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "wiktionary.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "wikisource.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "wikibooks.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "commons.wikimedia.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "britannica.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "plato.stanford.edu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iep.utm.edu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "scholarpedia.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "archive.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": 200000
+        },
+        {
+          "domain": "gutenberg.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "loc.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "merriam-webster.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "dictionary.cambridge.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "mathworld.wolfram.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "oeis.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "dlmf.nist.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ourworldindata.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "data.worldbank.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "data.un.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "government": [
+        {
+          "domain": "un.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "eur-lex.europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ec.europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "usa.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "congress.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "govinfo.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "federalregister.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "census.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bls.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "sec.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "uspto.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "gov.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "legislation.gov.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ons.gov.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "canada.ca",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "australia.gov.au",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "service-public.fr",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bund.de",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "india.gov.in",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "gov.sg",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "imf.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wto.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wipo.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "epo.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "oecd.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pmo.iq",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cbi.iq",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "mofa.gov.iq",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "moh.gov.iq",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cosit.gov.iq",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "gov.krd",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "official_documentation": [
+        {
+          "domain": "developer.mozilla.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.python.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "learn.microsoft.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "developer.apple.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "developer.android.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.oracle.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.kernel.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "man7.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "en.cppreference.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "doc.rust-lang.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "go.dev",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nodejs.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "php.net",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "typescriptlang.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "kotlinlang.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "swift.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "react.dev",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "vuejs.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "angular.dev",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.djangoproject.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "git-scm.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.github.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "postgresql.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "dev.mysql.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "sqlite.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "redis.io",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nginx.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "httpd.apache.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.docker.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "kubernetes.io",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.aws.amazon.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cloud.google.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "docs.pytorch.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "tensorflow.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "numpy.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pandas.pydata.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "scikit-learn.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "huggingface.co",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "docs.nvidia.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wiki.archlinux.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "documentation.ubuntu.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "debian.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "curl.se",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "llvm.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "gcc.gnu.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cmake.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "standards": [
+        {
+          "domain": "ietf.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "rfc-editor.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "datatracker.ietf.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "w3.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "whatwg.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iso.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iec.ch",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "itu.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "standards.ieee.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ecma-international.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "tc39.es",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "unicode.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iana.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "csrc.nist.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nvd.nist.gov",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "cve.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "owasp.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "oasis-open.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "khronos.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "pubs.opengroup.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "schema.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "openapis.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "etsi.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "3gpp.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ]
+    },
+    "everyday_topics": {
+      "health": [
+        {
+          "domain": "who.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cdc.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nih.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "medlineplus.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cancer.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nhs.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nice.org.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "healthdirect.gov.au",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "mayoclinic.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "clevelandclinic.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "hopkinsmedicine.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "health.harvard.edu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "msdmanuals.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cochrane.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "kidshealth.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cancer.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "heart.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "diabetes.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "drugs.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "altibbi.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "recipes": [
+        {
+          "domain": "seriouseats.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bbcgoodfood.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bbc.co.uk/food",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "allrecipes.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "kingarthurbaking.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bonappetit.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "epicurious.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "simplyrecipes.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "food52.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "budgetbytes.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "smittenkitchen.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "recipetineats.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "justonecookbook.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "foodnetwork.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "cookpad.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "atyabtabkha.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "fatafeat.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "marmiton.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "chefkoch.de",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "giallozafferano.it",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "travel": [
+        {
+          "domain": "wikivoyage.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "lonelyplanet.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "roughguides.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "fodors.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "frommers.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ricksteves.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "atlasobscura.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "seat61.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "timeout.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "tripadvisor.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "rome2rio.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nps.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "whc.unesco.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "travel.state.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "gov.uk/foreign-travel-advice",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "smartraveller.gov.au",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "travel.gc.ca",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wwwnc.cdc.gov/travel",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "how_to": [
+        {
+          "domain": "wikihow.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ifixit.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "instructables.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "howstuffworks.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "thisoldhouse.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "familyhandyman.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "khanacademy.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ocw.mit.edu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "freecodecamp.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "support.google.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "support.apple.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "support.microsoft.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "consumerreports.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "consumer.ftc.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "consumerfinance.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "citizensadvice.org.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "investopedia.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nolo.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "rhs.org.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "almanac.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ]
+    },
+    "community": {
+      "note": "Check each site's robots.txt and terms before crawling; several limit crawlers or offer data dumps or APIs instead.",
+      "qa_sites": {
+        "stack_exchange_network": {
+          "full_list_source": "api.stackexchange.com/2.3/sites (lists all ~180 sites)",
+          "sites": [
+            {
+              "domain": "stackoverflow.com",
+              "priority": 1,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "superuser.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "serverfault.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "askubuntu.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "mathoverflow.net",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "math.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "stats.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "datascience.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "ai.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "cs.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "cstheory.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "physics.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "chemistry.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "biology.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "electronics.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "unix.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "security.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "dba.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "softwareengineering.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "codereview.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "gamedev.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "raspberrypi.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "arduino.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "diy.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "cooking.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "travel.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "money.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "law.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "english.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "ell.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "arabic.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "history.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "worldbuilding.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "gaming.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "photo.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "bicycles.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "mechanics.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "academia.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "workplace.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            },
+            {
+              "domain": "ux.stackexchange.com",
+              "priority": 2,
+              "crawl_method": "dump",
+              "max_pages": null
+            }
+          ]
+        },
+        "other": [
+          {
+            "domain": "quora.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 50000
+          },
+          {
+            "domain": "zhihu.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "answers.microsoft.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discussions.apple.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "community.spiceworks.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "io.hsoub.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ]
+      },
+      "forums": {
+        "general": [
+          {
+            "domain": "reddit.com",
+            "priority": 1,
+            "crawl_method": "api",
+            "max_pages": 500000
+          },
+          {
+            "domain": "news.ycombinator.com",
+            "priority": 1,
+            "crawl_method": "api",
+            "max_pages": 500000
+          },
+          {
+            "domain": "lobste.rs",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "slashdot.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "tildes.net",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "lemmy.world",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "metafilter.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ],
+        "tech_and_hardware": [
+          {
+            "domain": "forums.developer.nvidia.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.level1techs.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "linustechtips.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.tomshardware.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "overclock.net",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "xda-developers.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.servethehome.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "techpowerup.com/forums",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "eevblog.com/forum",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.raspberrypi.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.arduino.cc",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "community.home-assistant.io",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.proxmox.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.truenas.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ],
+        "software_and_dev": [
+          {
+            "domain": "discuss.python.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "users.rust-lang.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "internals.rust-lang.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.golangbridge.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discuss.pytorch.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discuss.huggingface.co",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discourse.ubuntu.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "bbs.archlinux.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.debian.net",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discussion.fedoraproject.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forums.freebsd.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "discourse.nixos.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.obsidian.md",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "dev.to",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "github.com/orgs/community/discussions",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ],
+        "science_and_learning": [
+          {
+            "domain": "physicsforums.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "mathhelpforum.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "chemicalforums.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ],
+        "everyday": [
+          {
+            "domain": "cruisecritic.com/community",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "flyertalk.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "community.ricksteves.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "gardenweb.com",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          },
+          {
+            "domain": "forum.freecodecamp.org",
+            "priority": 2,
+            "crawl_method": "html",
+            "max_pages": 100000
+          }
+        ]
+      }
+    },
+    "code": {
+      "note": "Code hosts rate-limit crawlers hard. Prefer their APIs, git clone, or the bulk datasets below over crawling HTML pages.",
+      "code_hosting": [
+        {
+          "domain": "github.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gist.github.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitlab.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "codeberg.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "bitbucket.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "sourceforge.net",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "sr.ht",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitea.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitee.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "launchpad.net",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "savannah.gnu.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "git.kernel.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "salsa.debian.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitlab.gnome.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "invent.kde.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitlab.freedesktop.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "src.fedoraproject.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gitlab.archlinux.org",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "android.googlesource.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "chromium.googlesource.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "go.googlesource.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        }
+      ],
+      "package_registries": [
+        {
+          "domain": "pypi.org",
+          "ecosystem": "Python",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "npmjs.com",
+          "ecosystem": "JavaScript",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "crates.io",
+          "ecosystem": "Rust",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "pkg.go.dev",
+          "ecosystem": "Go",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "rubygems.org",
+          "ecosystem": "Ruby",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "packagist.org",
+          "ecosystem": "PHP",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "nuget.org",
+          "ecosystem": ".NET",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "central.sonatype.com",
+          "ecosystem": "Java (Maven)",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "hex.pm",
+          "ecosystem": "Elixir",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "hackage.haskell.org",
+          "ecosystem": "Haskell",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "cran.r-project.org",
+          "ecosystem": "R",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "metacpan.org",
+          "ecosystem": "Perl",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "pub.dev",
+          "ecosystem": "Dart",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "cocoapods.org",
+          "ecosystem": "Swift/ObjC",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "swiftpackageindex.com",
+          "ecosystem": "Swift",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "anaconda.org",
+          "ecosystem": "Conda",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "conda-forge.org",
+          "ecosystem": "Conda",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "juliahub.com",
+          "ecosystem": "Julia",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "hub.docker.com",
+          "ecosystem": "Containers",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "artifacthub.io",
+          "ecosystem": "Kubernetes/Helm",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "formulae.brew.sh",
+          "ecosystem": "Homebrew",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "packages.debian.org",
+          "ecosystem": "Debian",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "packages.ubuntu.com",
+          "ecosystem": "Ubuntu",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "archlinux.org/packages",
+          "ecosystem": "Arch",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "aur.archlinux.org",
+          "ecosystem": "Arch (AUR)",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "search.nixos.org",
+          "ecosystem": "Nix",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "marketplace.visualstudio.com",
+          "ecosystem": "VS Code",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "open-vsx.org",
+          "ecosystem": "VS Code (open)",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        }
+      ],
+      "ml_hubs": [
+        {
+          "domain": "huggingface.co",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "kaggle.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "ollama.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "modelscope.cn",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "civitai.com",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": null
+        }
+      ],
+      "bulk_data": [
+        {
+          "name": "GitHub REST/GraphQL API",
+          "site": "docs.github.com/en/rest",
+          "priority": 2,
+          "crawl_method": "api"
+        },
+        {
+          "name": "GH Archive",
+          "site": "gharchive.org",
+          "what": "hourly dumps of public GitHub events",
+          "priority": 2,
+          "crawl_method": "api"
+        },
+        {
+          "name": "Software Heritage",
+          "site": "softwareheritage.org",
+          "what": "archive of public source code from many hosts",
+          "priority": 2,
+          "crawl_method": "api"
+        },
+        {
+          "name": "libraries.io",
+          "site": "libraries.io",
+          "what": "index of packages across registries",
+          "priority": 2,
+          "crawl_method": "api"
+        },
+        {
+          "name": "deps.dev",
+          "site": "deps.dev",
+          "what": "Google's dependency graph across registries",
+          "priority": 2,
+          "crawl_method": "api"
+        }
+      ]
+    },
+    "small_web_and_blogs": {
+      "seed_lists": [
+        {
+          "domain": "github.com/kagisearch/smallweb",
+          "priority": 3,
+          "crawl_method": "html",
+          "max_pages": 1000
+        },
+        {
+          "domain": "marginalia-search.com",
+          "priority": 3,
+          "crawl_method": "html",
+          "max_pages": 1000
+        },
+        {
+          "domain": "ooh.directory",
+          "priority": 3,
+          "crawl_method": "html",
+          "max_pages": 1000
+        },
+        {
+          "domain": "blogroll.org",
+          "priority": 3,
+          "crawl_method": "html",
+          "max_pages": 1000
+        },
+        {
+          "domain": "indieblog.page",
+          "priority": 3,
+          "crawl_method": "html",
+          "max_pages": 1000
+        }
+      ],
+      "platforms": [
+        {
+          "domain": "substack.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 50000
+        },
+        {
+          "domain": "medium.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 50000
+        },
+        {
+          "domain": "wordpress.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 50000
+        },
+        {
+          "domain": "blogspot.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 50000
+        },
+        {
+          "domain": "bearblog.dev",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "write.as",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "micro.blog",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "dev.to",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "hashnode.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        }
+      ],
+      "notable_blogs": [
+        {
+          "domain": "paulgraham.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "danluu.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "simonwillison.net",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "jvns.ca",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "martinfowler.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "overreacted.io",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "karpathy.github.io",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "lilianweng.github.io",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "colah.github.io",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "distill.pub",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "ciechanow.ski",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "blog.cloudflare.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "netflixtechblog.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "engineering.fb.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "research.google",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "huggingface.co/blog",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        },
+        {
+          "domain": "sebastianraschka.com",
+          "priority": 2,
+          "crawl_method": "rss",
+          "max_pages": 5000
+        }
+      ]
+    },
+    "books_and_long_texts": {
+      "general": [
+        {
+          "domain": "openlibrary.org",
+          "priority": 3,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "standardebooks.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "gutenberg.org",
+          "priority": 3,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "archive.org",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": 200000
+        },
+        {
+          "domain": "hathitrust.org",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "wikisource.org",
+          "priority": 3,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "fadedpage.com",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "doabooks.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "openstax.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "libretexts.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ],
+      "arabic": [
+        {
+          "domain": "shamela.ws",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "hindawi.org/books",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "noor-book.com",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ]
+    },
+    "arabic_and_kurdish": {
+      "reference": [
+        {
+          "domain": "ar.wikipedia.org",
+          "priority": 1,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "arz.wikipedia.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "ckb.wikipedia.org",
+          "priority": 1,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "ku.wikipedia.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "ar.wiktionary.org",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "almaany.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "mawdoo3.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "arageek.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "e3arabi.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ],
+      "health": [
+        {
+          "domain": "webteb.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "altibbi.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ],
+      "learning": [
+        {
+          "domain": "edraak.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "rwaq.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "io.hsoub.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "academy.hsoub.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ]
+    },
+    "education": [
+      {
+        "domain": "coursera.org",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "edx.org",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "ocw.mit.edu",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "khanacademy.org",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "openlearn.open.ac.uk",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "futurelearn.com",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "oyc.yale.edu",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "see.stanford.edu",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "cs50.harvard.edu",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "mathsisfun.com",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "betterexplained.com",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "3blue1brown.com",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      },
+      {
+        "domain": "edraak.org",
+        "priority": 3,
+        "crawl_method": "sitemap",
+        "max_pages": 20000
+      }
+    ],
+    "law": {
+      "IQ": [
+        {
+          "domain": "iraqfsc.iq",
+          "name": "Federal Supreme Court of Iraq",
+          "lang": "ar",
+          "priority": 1,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "sjc.iq",
+          "name": "Supreme Judicial Council (incl. Federal Court of Cassation)",
+          "lang": "ar",
+          "priority": 1,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "parliament.iq",
+          "name": "Council of Representatives",
+          "lang": "ar",
+          "priority": 1,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "moj.gov.iq",
+          "name": "Ministry of Justice (publishes the Official Gazette, al-Waqai al-Iraqiya)",
+          "lang": "ar",
+          "priority": 1,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "parliament.krd",
+          "name": "Kurdistan Parliament",
+          "lang": "ku",
+          "priority": 1,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ],
+      "international_and_foreign_courts": [
+        {
+          "domain": "icj-cij.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "icc-cpi.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "hudoc.echr.coe.int",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "curia.europa.eu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "supremecourt.gov",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "supremecourt.uk",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "bverfg.de",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "conseil-constitutionnel.fr",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "courdecassation.fr",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "legifrance.gouv.fr",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "scc-csc.ca",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "hcourt.gov.au",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "sci.gov.in",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "treaties.un.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "uncitral.un.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ],
+      "legal_databases": [
+        {
+          "domain": "courtlistener.com",
+          "priority": 2,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "law.cornell.edu",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "oyez.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "justia.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "bailii.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "canlii.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "austlii.edu.au",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "worldlii.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "wipo.int/wipolex",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "natlex.ilo.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        }
+      ]
+    },
+    "patents": [
+      {
+        "domain": "patents.google.com",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "worldwide.espacenet.com",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "patentscope.wipo.int",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "ppubs.uspto.gov",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "lens.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      }
+    ],
+    "open_data": [
+      {
+        "domain": "data.gov",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "data.europa.eu",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "ec.europa.eu/eurostat",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "data.gov.uk",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "data.humdata.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "data.un.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "data.worldbank.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "fred.stlouisfed.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "kaggle.com/datasets",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "cosit.gov.iq",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "ourworldindata.org",
+        "priority": 3,
+        "crawl_method": "api",
+        "max_pages": null
+      }
+    ],
+    "security_and_changelogs": [
+      {
+        "domain": "github.com/advisories",
+        "priority": 1,
+        "crawl_method": "api",
+        "max_pages": null
+      },
+      {
+        "domain": "osv.dev",
+        "priority": 1,
+        "crawl_method": "dump",
+        "max_pages": null
+      },
+      {
+        "domain": "nvd.nist.gov",
+        "priority": 1,
+        "crawl_method": "dump",
+        "max_pages": null
+      },
+      {
+        "domain": "cve.org",
+        "priority": 1,
+        "crawl_method": "dump",
+        "max_pages": null
+      },
+      {
+        "domain": "cisa.gov/known-exploited-vulnerabilities-catalog",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      },
+      {
+        "domain": "security-tracker.debian.org",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      },
+      {
+        "domain": "ubuntu.com/security/notices",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      },
+      {
+        "domain": "access.redhat.com/security",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      },
+      {
+        "domain": "msrc.microsoft.com",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      },
+      {
+        "domain": "lwn.net",
+        "priority": 1,
+        "crawl_method": "rss",
+        "max_pages": 20000
+      }
+    ],
+    "podcasts": [
+      {
+        "domain": "podcastindex.org",
+        "what": "open index of ~4M podcast RSS feeds",
+        "priority": 2,
+        "crawl_method": "api",
+        "max_pages": null
+      }
+    ],
+    "history": {
+      "iraq_and_mesopotamia": [
+        {
+          "domain": "iraqnla.gov.iq",
+          "name": "Iraq National Library and Archive",
+          "lang": "ar",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "oracc.museum.upenn.edu",
+          "name": "Open Richly Annotated Cuneiform Corpus",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "cdli.mpiwg-berlin.mpg.de",
+          "name": "Cuneiform Digital Library Initiative",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "etcsl.orinst.ox.ac.uk",
+          "name": "Electronic Text Corpus of Sumerian Literature",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 10000
+        },
+        {
+          "domain": "penn.museum",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "isac.uchicago.edu",
+          "name": "Institute for the Study of Ancient Cultures (ex-Oriental Institute)",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "britishmuseum.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        }
+      ],
+      "general_reference": [
+        {
+          "domain": "worldhistory.org",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "britannica.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "smithsonianmag.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "historytoday.com",
+          "priority": 2,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "en.wikipedia.org/wiki/Portal:History",
+          "priority": 1,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "reddit.com/r/AskHistorians",
+          "priority": 2,
+          "crawl_method": "api",
+          "max_pages": 50000
+        }
+      ],
+      "primary_sources_and_archives": [
+        {
+          "domain": "avalon.law.yale.edu",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "sourcebooks.fordham.edu",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "perseus.tufts.edu",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "livius.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "attalus.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "archives.gov",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "nationalarchives.gov.uk",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "loc.gov",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "chroniclingamerica.loc.gov",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "europeana.eu",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "dp.la",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "gallica.bnf.fr",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "trove.nla.gov.au",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "wdl.org",
+          "note": "World Digital Library, now hosted by loc.gov",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "archive.org",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": 200000
+        }
+      ],
+      "museums": [
+        {
+          "domain": "metmuseum.org",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "louvre.fr",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "si.edu",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "iwm.org.uk",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "ushmm.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 50000
+        },
+        {
+          "domain": "vam.ac.uk",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        },
+        {
+          "domain": "rijksmuseum.nl",
+          "priority": 3,
+          "crawl_method": "api",
+          "max_pages": null
+        }
+      ],
+      "maps_and_places": [
+        {
+          "domain": "pleiades.stoa.org",
+          "name": "Gazetteer of ancient places",
+          "priority": 3,
+          "crawl_method": "dump",
+          "max_pages": null
+        },
+        {
+          "domain": "davidrumsey.com",
+          "name": "Historical map collection",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "whc.unesco.org",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        }
+      ],
+      "arabic": [
+        {
+          "domain": "shamela.ws",
+          "note": "classical histories such as al-Tabari and Ibn Kathir",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 100000
+        },
+        {
+          "domain": "hindawi.org/books",
+          "priority": 3,
+          "crawl_method": "sitemap",
+          "max_pages": 20000
+        },
+        {
+          "domain": "ar.wikipedia.org",
+          "priority": 1,
+          "crawl_method": "dump",
+          "max_pages": null
+        }
+      ]
+    }
+  },
+  "ranking_and_filtering": {
+    "popularity": [
+      {
+        "name": "Tranco top 1M",
+        "site": "tranco-list.eu"
+      },
+      {
+        "name": "Common Crawl web graph (host and domain ranks)",
+        "site": "commoncrawl.org"
+      },
+      {
+        "name": "Majestic Million",
+        "site": "majestic.com/reports/majestic-million"
+      },
+      {
+        "name": "Cloudflare Radar top domains",
+        "site": "radar.cloudflare.com/domains"
+      }
+    ],
+    "blocklists": [
+      {
+        "name": "URLhaus (malware URLs)",
+        "site": "urlhaus.abuse.ch"
+      },
+      {
+        "name": "StevenBlack hosts (ads, malware)",
+        "site": "github.com/StevenBlack/hosts"
+      },
+      {
+        "name": "HaGeZi DNS blocklists (ads, trackers, scams)",
+        "site": "github.com/hagezi/dns-blocklists"
+      },
+      {
+        "name": "Phishing.Database",
+        "site": "github.com/mitchellkrogza/Phishing.Database"
+      }
+    ]
+  },
+  "category_order_note": "Ranking and filter lists are not crawled; use them to order the crawl and drop junk."
+}

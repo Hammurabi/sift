@@ -1,10 +1,10 @@
 //! Robots rules for a single origin. HTTP caching and fetch failures belong to the caller.
 
 #[derive(Debug, Default, Clone)]
-pub(super) struct Rules {
+pub struct Rules {
     paths: Vec<PathRule>,
-    pub(super) delay_ms: u64,
-    pub(super) sitemaps: Vec<String>,
+    pub delay_ms: u64,
+    pub sitemaps: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -16,7 +16,7 @@ struct PathRule {
 }
 
 impl Rules {
-    pub(super) fn parse(text: &str, bot: &str) -> Self {
+    pub fn parse(text: &str, bot: &str) -> Self {
         let bot = product(bot);
         let mut named = Self::default();
         let mut fallback = Self::default();
@@ -91,7 +91,7 @@ impl Rules {
     }
 
     /// Pass the escaped absolute path, including its query string, without the fragment.
-    pub(super) fn allows(&self, path_query: &str) -> bool {
+    pub fn allows(&self, path_query: &str) -> bool {
         if self.paths.is_empty() || path_query == "/robots.txt" {
             return true;
         }

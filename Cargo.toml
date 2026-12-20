@@ -1,38 +1,36 @@
 [package]
 name = "sift"
-version = "0.25.0-alpha.1"
+version = "0.27.0-alpha.1"
 edition = "2021"
-description = "Local-first web search, from a compressed WET stream to ranked evidence"
-repository = "https://github.com/Hammurabi/sift"
-publish = false
+license = "GPL-3.0-only"
+description = "Self-hosted passage search over curated sources"
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22.1"
-blake3 = "1"
-chrono = "0.4"
-clap = { version = "4.5", features = ["derive"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+bzip2 = "0.6"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+ego-tree = "0.10"
+encoding_rs = "0.8"
 flate2 = "1"
-quick-xml = "0.38"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "brotli", "deflate", "json"] }
-ring = "0.17"
-rusqlite = { version = "0.39", features = ["bundled", "functions", "backup"] }
-scraper = "0.24"
+fs4 = "0.13"
+memmap2 = "0.9"
+mimalloc = { version = "0.1", default-features = false }
+rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "http2", "blocking"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rust-stemmers = "1.2"
+safetensors = "0.6"
+scraper = { version = "0.24", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tiny_http = "0.12"
+sha2 = "0.10"
+tantivy = { version = "0.27", default-features = false, features = ["mmap", "zstd-compression"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 url = "2"
-zstd = "0.13"
-
-[target.'cfg(unix)'.dependencies]
-socket2 = "0.6"
-libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
-
-[profile.dev]
-debug = 0
 
 [profile.release]
+lto = "thin"
 strip = true

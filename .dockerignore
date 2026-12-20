@@ -1,14 +1,3 @@
-# Only ship build inputs. Stores, archives, local configuration and VCS stay out.
-**
-!Cargo.toml
-!Cargo.lock
-!src/
-!src/**
-!token-data/
-!token-data/**
-!licenses/
-!licenses/**
-!seeds/
-!seeds/starter.txt
-!docker/
-!docker/entrypoint.sh
+.git
+target
+sift-data
