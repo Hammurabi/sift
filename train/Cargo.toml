@@ -10,9 +10,14 @@ description = "Builds the statistics behind SIFT's lossless page codec"
 [dependencies]
 anyhow = "1"
 mimalloc = { version = "0.1", default-features = false }
+memmap2 = "0.9"
 rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+rust-stemmers = "1.2"
+safetensors = "0.6"
 serde_json = "1"
 sha2 = "0.10"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 zstd = "0.13"
 
 [profile.release]

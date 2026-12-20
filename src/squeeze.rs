@@ -8,10 +8,12 @@
 
 use crate::tokens::Dictionary;
 use anyhow::{bail, ensure, Context, Result};
+use rayon::prelude::*;
 use std::{borrow::Cow, sync::OnceLock};
 
 /// Type, heading and text of every passage, in page order.
-pub type Parts = Vec<(u64, String, String)>;
+pub type Part = (u64, String, String);
+pub type Parts = Vec<Part>;
 
 pub const LEAF: u32 = 1 << 31;
 pub const STATIC: usize = 6;
@@ -25,6 +27,10 @@ const WAYS: usize = 8;
 const MATCH: usize = 1 + STATIC + LOCAL;
 const LONGEST: usize = 1 << 21;
 const PLAIN: u8 = 255;
+const SPLIT: u8 = 254;
+/// Text bytes after which a long page continues in a new piece, so that a
+/// search never has to read far to show one passage.
+const PIECE: usize = 16_000;
 pub const LANGS: [&str; 31] = ["en", "ar", "fr", "de", "es", "it", "pt", "ru", "zh", "ja", "ko", "tr", "fa", "nl", "pl", "sv", "no", "da", "fi", "cs", "el", "he", "hu", "id",
     "ro", "uk", "vi", "hi", "ku", "ckb", "ur"];
 
@@ -103,6 +109,10 @@ pub fn fingerprint() -> String {
     F.get_or_init(|| Sha256::digest(&FILE.0)[..8].iter().map(|b| format!("{b:02x}")).collect()).clone()
 }
 
+/// One short text, such as an address.
+pub fn pack_line(s: &str) -> Vec<u8> { model().pack(&vec![(0, String::new(), s.to_owned())], "") }
+pub fn unpack_line(b: &[u8]) -> Result<String> { Ok(model().pick(b, &[0])?.pop().context("empty record")?.2) }
+
 impl Model {
     /// "SQZ1", packed length, full length, row count, packed header, padding, rows.
     pub fn load(file: &'static [u8]) -> Result<Self> {
@@ -149,7 +159,7 @@ impl Model {
     pub fn end(&self) -> u32 { self.kind() + 8 }
 
     /// Token ids with marks for a new heading, a passage of each type, and the end.
-    pub fn symbols(&self, parts: &Parts) -> Vec<u32> {
+    pub fn symbols(&self, parts: &[Part]) -> Vec<u32> {
         let mut out = Vec::new();
         let mut heading = "";
         for (k, h, t) in parts {
@@ -175,21 +185,68 @@ impl Model {
         Ok(out)
     }
 
-    /// Pack a page. The result is read back once, so a page that would not
-    /// survive is kept with plain compression instead.
+    /// Pack a page. Long pages become pieces that can be read on their own.
     pub fn pack(&self, parts: &Parts, lang: &str) -> Vec<u8> {
+        let mut pieces = vec![];
+        let (mut from, mut size) = (0, 0);
+        for (i, p) in parts.iter().enumerate() {
+            if i > from && size + p.2.len() > PIECE { pieces.push(&parts[from..i]); (from, size) = (i, 0); }
+            size += p.2.len();
+        }
+        pieces.push(&parts[from..]);
+        let packed: Vec<Vec<u8>> = pieces.par_iter().map(|p| self.pack_piece(p, lang)).collect();
+        if packed.len() == 1 && packed[0][0] != SPLIT { return packed.into_iter().next().unwrap(); }
+        let mut out = vec![SPLIT];
+        out.extend((packed.len() as u16).to_le_bytes());
+        for (p, b) in pieces.iter().zip(&packed) { out.extend((p.len() as u16).to_le_bytes()); out.extend(&(b.len() as u32).to_le_bytes()[..3]); }
+        out.extend(packed.into_iter().flatten());
+        out
+    }
+
+    /// The result is read back once, so a piece that would not survive is kept
+    /// with plain compression instead.
+    fn pack_piece(&self, parts: &[Part], lang: &str) -> Vec<u8> {
         let s = self.symbols(parts);
         if s.len() < LONGEST {
             let packed = self.encode(&s, lang);
-            if packed[0] != PLAIN && self.decode(&packed, usize::MAX).ok().as_ref() == Some(&s) && self.parts(&s).ok().as_ref() == Some(parts) { return packed; }
+            if packed[0] != PLAIN && self.decode(&packed, usize::MAX).ok().as_ref() == Some(&s) && self.parts(&s).is_ok_and(|p| p == parts) { return packed; }
         }
         let mut out = vec![PLAIN];
         out.extend(zstd::bulk::compress(&serde_json::to_vec(parts).expect("text is valid JSON"), 19).expect("compress in memory"));
         out
     }
 
-    /// Read back the first `count` passages.
-    pub fn unpack(&self, data: &[u8], count: usize) -> Result<Parts> {
+    /// First passage, end and bytes of every piece.
+    fn pieces<'a>(&self, data: &'a [u8]) -> Result<Vec<(usize, usize, &'a [u8])>> {
+        if data.first() != Some(&SPLIT) { return Ok(vec![(0, usize::MAX, data)]); }
+        let n = u16::from_le_bytes(data.get(1..3).context("short page record")?.try_into()?) as usize;
+        let (mut at, mut from) = (3 + n * 5, 0);
+        data.get(3..at).context("short page record")?.chunks_exact(5).map(|b| {
+            let (count, len) = (u16::from_le_bytes([b[0], b[1]]) as usize, u32::from_le_bytes([b[2], b[3], b[4], 0]) as usize);
+            let piece = (from, from + count, data.get(at..at + len).context("short page record")?);
+            (at, from) = (at + len, from + count);
+            Ok(piece)
+        }).collect()
+    }
+
+    /// Read back the whole page.
+    pub fn unpack(&self, data: &[u8]) -> Result<Parts> {
+        Ok(self.pieces(data)?.into_par_iter().map(|p| self.unpack_piece(p.2, usize::MAX)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+    }
+
+    /// Read back single passages, given in rising order. Missing ones are left out.
+    pub fn pick(&self, data: &[u8], want: &[usize]) -> Result<Parts> {
+        let pieces = self.pieces(data)?;
+        Ok(pieces.into_par_iter().map(|(from, to, b)| {
+            let here: Vec<usize> = want.iter().filter(|&&w| w >= from && w < to).map(|w| w - from).collect();
+            let Some(last) = here.iter().max() else { return Ok(vec![]) };
+            let parts = self.unpack_piece(b, last + 1)?;
+            Ok(here.iter().filter_map(|&i| parts.get(i).cloned()).collect())
+        }).collect::<Result<Vec<Parts>>>()?.into_iter().flatten().collect())
+    }
+
+    /// Read back the first `count` passages of a piece.
+    fn unpack_piece(&self, data: &[u8], count: usize) -> Result<Parts> {
         if data.first() == Some(&PLAIN) {
             let mut parts: Parts = serde_json::from_reader(zstd::stream::read::Decoder::new(&data[1..])?)?;
             parts.truncate(count);
@@ -393,8 +450,8 @@ mod tests {
         ] {
             for lang in ["en", "ar", "ur", "", "xx"] {
                 let b = m.pack(&p, lang);
-                assert_eq!(m.unpack(&b, usize::MAX).unwrap(), p);
-                for n in 0..=p.len() { assert_eq!(m.unpack(&b, n).unwrap(), p[..n]); }
+                assert_eq!(m.unpack(&b).unwrap(), p);
+                for n in 0..=p.len() { assert_eq!(m.pick(&b, &(0..n).collect::<Vec<_>>()).unwrap(), p[..n]); }
             }
         }
         assert!(m.pack(&page(&[(3, "", &long)]), "en").len() < 1_000);
@@ -408,14 +465,26 @@ mod tests {
     }
 
     #[test]
+    fn long_pages_are_read_in_pieces() {
+        let m = model();
+        let long: Parts = (0..90).map(|i| (3, format!("Part {}", i / 4), format!("Passage {i}. {}", "Soak the beans overnight. ".repeat(40)))).collect();
+        let b = m.pack(&long, "en");
+        assert_eq!(b[0], SPLIT);
+        assert_eq!(m.unpack(&b).unwrap(), long);
+        assert_eq!(m.pick(&b, &[0, 1, 17, 88]).unwrap(), [0, 1, 17, 88].map(|i| long[i].clone()));
+        assert!(m.pick(&b, &[90]).unwrap().is_empty());
+        for i in (0..b.len()).step_by(7) { let _ = m.unpack(&b[..i]); let mut c = b.clone(); c[i] ^= 64; let _ = m.unpack(&c); }
+    }
+
+    #[test]
     fn damaged_records_never_crash() {
         let m = model();
         let b = m.pack(&page(&[(0, "", "Title"), (3, "Heading", "Some ordinary text that is long enough to damage.")]), "en");
         for i in 0..b.len() {
-            let _ = m.unpack(&b[..i], usize::MAX);
-            for bit in 0..8 { let mut c = b.clone(); c[i] ^= 1 << bit; let _ = m.unpack(&c, usize::MAX); }
+            let _ = m.unpack(&b[..i]);
+            for bit in 0..8 { let mut c = b.clone(); c[i] ^= 1 << bit; let _ = m.unpack(&c); }
         }
-        assert!(m.unpack(&[], 1).is_err());
-        assert!(m.unpack(&[PLAIN, 1, 2, 3], 1).is_err());
+        assert!(m.unpack(&[]).is_err());
+        assert!(m.unpack(&[PLAIN, 1, 2, 3]).is_err());
     }
 }

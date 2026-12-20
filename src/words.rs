@@ -1,41 +1,20 @@
 //! Word splitting and normalization shared by indexing and queries.
 
 use rust_stemmers::{Algorithm, Stemmer};
-use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 
-#[derive(Clone, Default)]
-pub struct Words { tokens: Vec<Token> }
-
-pub struct Stream<'a> { tokens: &'a mut Vec<Token>, at: usize }
-
-impl TokenStream for Stream<'_> {
-    fn advance(&mut self) -> bool { self.at += 1; self.at <= self.tokens.len() }
-    fn token(&self) -> &Token { &self.tokens[self.at - 1] }
-    fn token_mut(&mut self) -> &mut Token { &mut self.tokens[self.at - 1] }
-}
-
-impl Tokenizer for Words {
-    type TokenStream<'a> = Stream<'a>;
-    fn token_stream<'a>(&'a mut self, text: &'a str) -> Stream<'a> {
-        self.tokens.clear();
-        let mut start = None;
-        let mut position = 0;
-        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
-            let wide = is_cjk(c);
-            if c.is_alphanumeric() && !wide { start.get_or_insert(i); continue; }
-            if let Some(s) = start.take() {
-                self.tokens.push(Token { offset_from: s, offset_to: i, position, text: normalize(&text[s..i]), position_length: 1 });
-                position += 1;
-            }
-            // Chinese and Japanese have no spaces, so every character is a token.
-            if wide {
-                self.tokens.push(Token { offset_from: i, offset_to: i + c.len_utf8(), position, text: c.to_string(), position_length: 1 });
-                position += 1;
-            }
-        }
-        self.tokens.retain(|t| !t.text.is_empty() && t.text.len() <= 64);
-        Stream { tokens: &mut self.tokens, at: 0 }
+/// Normalized words in order.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut push = |w: String| if !w.is_empty() && w.len() <= 64 { out.push(w); };
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        let wide = is_cjk(c);
+        if c.is_alphanumeric() && !wide { start.get_or_insert(i); continue; }
+        if let Some(s) = start.take() { push(normalize(&text[s..i])); }
+        // Chinese and Japanese have no spaces, so every character is a word.
+        if wide { push(c.to_string()); }
     }
+    out
 }
 
 fn is_cjk(c: char) -> bool { matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2ffff) }
@@ -91,10 +70,6 @@ mod tests {
         same("مكتبة", "المكتبه");
         same("café", "CAFE");
         same("٢٠٢٦", "2026");
-        let mut w = Words::default();
-        let mut s = w.token_stream("Hello 漢字, RTX-5090");
-        let mut got = vec![];
-        while s.advance() { got.push(s.token().text.clone()); }
-        assert_eq!(got, ["hello", "漢", "字", "rtx", "5090"]);
+        assert_eq!(words("Hello 漢字, RTX-5090"), ["hello", "漢", "字", "rtx", "5090"]);
     }
 }

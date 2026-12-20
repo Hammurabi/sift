@@ -50,7 +50,7 @@ async fn stats(State(app): State<Arc<App>>) -> Response {
     }).await;
     let Ok(Ok((pages, queue))) = counts else { return fail(StatusCode::INTERNAL_SERVER_ERROR, "stats failed") };
     let crawl = app.progress.lock().unwrap().clone();
-    Json(json!({"version": env!("CARGO_PKG_VERSION"), "pages": pages, "passages": app.reader.index.count(), "known_urls": queue, "crawl": crawl})).into_response()
+    Json(json!({"version": env!("CARGO_PKG_VERSION"), "pages": pages, "passages": app.reader.index.snapshot().passages(), "known_urls": queue, "crawl": crawl})).into_response()
 }
 
 async fn home() -> impl IntoResponse {

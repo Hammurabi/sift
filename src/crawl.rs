@@ -1,18 +1,12 @@
 //! Polite crawling of approved sites only. One request at a time per site.
 
-use crate::{embed::Embedder, html, net, robots::Rules, sources::Sources, store::{now, Ready, Writer}};
+use crate::{embed::Embedder, html, net, queue::{self, Job, Link, DAY, FEED, HOME, MAP, PAGE}, robots::Rules, sources::Sources, store::{now, Ready, Writer}};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
-use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use std::{collections::{BTreeMap, HashMap, VecDeque}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 use url::Url;
 
-const HOME: i64 = 0;
-const FEED: i64 = 1;
-const MAP: i64 = 2;
-const PAGE: i64 = 3;
-const DAY: i64 = 86_400;
 const AGENT: &str = "SkimBot";
 
 pub struct Config { pub dir: PathBuf, pub agent: String, pub workers: usize, pub delay: Duration, pub max_bytes: u64, pub min_free: u64, pub limit: usize }
@@ -23,11 +17,6 @@ pub struct Progress {
     pub failures: BTreeMap<String, u64>, pub sites_paused: usize, pub sites: usize, pub active: usize, pub disk_bytes: u64,
 }
 pub type Shared = Arc<Mutex<Progress>>;
-
-#[derive(Clone)]
-struct Job { id: i64, url: String, site: usize, kind: i64, depth: i64, fails: i64, same: i64, hash: i64, etag: Option<String>, modified: Option<String>, page: Option<i64> }
-
-struct Link { url: String, kind: i64, depth: i64, age: i64 }
 
 enum Outcome {
     Page(Box<Ready>, Vec<Link>),
@@ -41,7 +30,7 @@ enum Outcome {
     /// The whole site is unreachable or refusing us.
     SiteFailed(&'static str, String),
 }
-struct Done { job: Job, outcome: Outcome, etag: Option<String>, modified: Option<String>, delay: Duration }
+struct Done { site: usize, job: Job, outcome: Outcome, etag: Option<String>, modified: Option<String>, delay: Duration }
 
 struct Net { client: reqwest::Client, sources: Arc<Sources>, model: Arc<Embedder>, robots: Mutex<HashMap<String, (i64, Arc<Rules>)>>, agent: String, delay: Duration }
 
@@ -86,9 +75,9 @@ impl Net {
         Ok(rules)
     }
 
-    async fn run(self: Arc<Self>, job: Job) -> Done {
-        let mut done = Done { outcome: Outcome::Gone, etag: None, modified: None, delay: self.delay, job };
-        done.outcome = match self.fetch(&done.job).await {
+    async fn run(self: Arc<Self>, site: usize, job: Job) -> Done {
+        let mut done = Done { site, outcome: Outcome::Gone, etag: None, modified: None, delay: self.delay, job };
+        done.outcome = match self.fetch(site, &done.job).await {
             Ok((outcome, etag, modified, delay)) => { (done.etag, done.modified, done.delay) = (etag, modified, delay); outcome }
             Err(o) => o,
         };
@@ -96,7 +85,7 @@ impl Net {
     }
 
     #[allow(clippy::type_complexity)]
-    async fn fetch(self: &Arc<Self>, job: &Job) -> Result<(Outcome, Option<String>, Option<String>, Duration), Outcome> {
+    async fn fetch(self: &Arc<Self>, site: usize, job: &Job) -> Result<(Outcome, Option<String>, Option<String>, Duration), Outcome> {
         let mut u = Url::parse(&job.url).map_err(|e| Outcome::Failed("other", e.to_string()))?;
         for hop in 0..6 {
             if hop > 0 { tokio::time::sleep(self.delay).await; }
@@ -113,7 +102,7 @@ impl Net {
                 200 => {
                     let (net, job, sitemaps) = (self.clone(), job.clone(), if job.kind == HOME { rules.sitemaps.clone() } else { vec![] });
                     let (etag, modified) = (b.etag.clone(), b.modified.clone());
-                    let outcome = tokio::task::spawn_blocking(move || net.read(&job, u, b, sitemaps)).await
+                    let outcome = tokio::task::spawn_blocking(move || net.read(site, &job, u, b, sitemaps)).await
                         .unwrap_or_else(|e| Outcome::Failed("other", e.to_string()));
                     return Ok((outcome, etag, modified, delay));
                 }
@@ -128,8 +117,8 @@ impl Net {
         Err(Outcome::Failed("other", "too many redirects".into()))
     }
 
-    fn read(&self, job: &Job, u: Url, b: net::Body, sitemaps: Vec<String>) -> Outcome {
-        let site = &self.sources.sites[job.site];
+    fn read(&self, at: usize, job: &Job, u: Url, b: net::Body, sitemaps: Vec<String>) -> Outcome {
+        let site = &self.sources.sites[at];
         let ours = |x: &Url| self.sources.find(x).filter(|&i| self.sources.sites[i].crawlable());
         let mut data = b.data;
         if data.starts_with(&[0x1f, 0x8b]) {
@@ -157,7 +146,7 @@ impl Net {
         let mut links: Vec<Link> = Vec::new();
         if job.kind == HOME {
             links.extend(page.feeds.iter().filter(|x| ours(x).is_some()).map(|x| Link { url: x.to_string(), kind: FEED, depth: 1, age: 0 }));
-            let maps: Vec<_> = sitemaps.iter().filter_map(|s| Url::parse(s).ok()).filter(|x| ours(x) == Some(job.site)).collect();
+            let maps: Vec<_> = sitemaps.iter().filter_map(|s| Url::parse(s).ok()).filter(|x| ours(x) == Some(at)).collect();
             let wanted: Vec<_> = maps.iter().filter(|x| site.method != "rss" || x.as_str().contains("news")).collect();
             links.extend(wanted.iter().take(50).map(|x| Link { url: x.to_string(), kind: MAP, depth: 1, age: 0 }));
             if wanted.is_empty() && site.method == "sitemap" && site.path.is_empty() {
@@ -179,7 +168,7 @@ impl Net {
 }
 
 #[derive(Default)]
-struct Lane { busy: bool, next: Option<Instant>, fails: u32, ready: VecDeque<Job>, empty_until: Option<Instant>, queued: usize }
+struct Lane { id: i64, busy: bool, next: Option<Instant>, fails: u32, ready: VecDeque<Job>, empty_until: Option<Instant>, queued: usize }
 
 fn size_of(dir: &Path) -> u64 {
     std::fs::read_dir(dir).map(|d| d.flatten().map(|e| match e.metadata() { Ok(m) if m.is_dir() => size_of(&e.path()), Ok(m) => m.len(), _ => 0 }).sum()).unwrap_or(0)
@@ -189,14 +178,11 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
     let net = Arc::new(Net { client: net::client(&cfg.agent)?, sources: sources.clone(), model, robots: Mutex::default(), agent: cfg.agent.clone(), delay: cfg.delay });
     eprintln!("Crawling as {}", net.agent);
     let mut lanes: Vec<Lane> = sources.sites.iter().map(|_| Lane::default()).collect();
-    let names: HashMap<&str, usize> = sources.sites.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
-    {
-        let mut q = w.db.prepare("SELECT site,count(*) FROM queue WHERE kind=3 GROUP BY site")?;
-        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
-        for row in rows { let (s, n) = row?; if let Some(&i) = names.get(s.as_str()) { lanes[i].queued = n; } }
-    }
-    for s in sources.sites.iter().filter(|s| s.crawlable()) {
-        w.db.execute("INSERT OR IGNORE INTO queue(url,site,kind,depth,due) VALUES(?,?,0,0,0)", params![s.home(), s.name])?;
+    let queued: HashMap<i64, usize> = queue::queued(&w.db)?.into_iter().collect();
+    for (lane, s) in lanes.iter_mut().zip(&sources.sites).filter(|x| x.1.crawlable()) {
+        lane.id = w.site(&s.name, s.trust)?;
+        lane.queued = queued.get(&lane.id).copied().unwrap_or(0);
+        queue::add(&w.db, lane.id, [Link { url: s.home(), kind: HOME, depth: 0, age: 0 }].iter(), 1)?;
     }
     w.commit()?;
     {
@@ -217,12 +203,12 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
                 if active >= cfg.workers || finished + active >= cfg.limit { break; }
                 let lane = &mut lanes[i];
                 if lane.busy || !site.crawlable() || lane.next.is_some_and(|n| n > t) || lane.empty_until.is_some_and(|n| n > t) { continue; }
-                if lane.ready.is_empty() { lane.ready = due(&w, &site.name, i)?; }
+                if lane.ready.is_empty() { lane.ready = queue::due(&w.db, lane.id, 50, |p| w.url(p))?.into(); }
                 let Some(job) = lane.ready.pop_front() else { lane.empty_until = Some(t + Duration::from_secs(20)); continue };
                 lane.busy = true;
                 active += 1;
                 let (net, tx) = (net.clone(), tx.clone());
-                rt.spawn(async move { let d = net.run(job).await; let _ = tx.send(d); });
+                rt.spawn(async move { let d = net.run(i, job).await; let _ = tx.send(d); });
             }
         }
         let mut batch: Vec<Done> = rx.recv_timeout(Duration::from_millis(50)).into_iter().collect();
@@ -230,7 +216,7 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
         for d in batch {
             active -= 1;
             finished += 1;
-            let i = d.job.site;
+            let i = d.site;
             lanes[i].busy = false;
             lanes[i].next = Some(Instant::now() + d.delay);
             settle(&mut w, &sources, &mut lanes, d, &progress, &mut last)?;
@@ -264,20 +250,8 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
     w.finish()
 }
 
-fn due(w: &Writer, site: &str, i: usize) -> Result<VecDeque<Job>> {
-    // Entry points first: they lead to new pages.
-    let mut q = w.db.prepare_cached("SELECT id,url,kind,depth,fails,same,hash,etag,modified,page FROM queue WHERE site=?1 AND kind=?2 AND due<=?3 ORDER BY due LIMIT 50")?;
-    let mut out = VecDeque::new();
-    for kind in [HOME, FEED, MAP, PAGE] {
-        let rows = q.query_map(params![site, kind, now()], |r| Ok(Job { id: r.get(0)?, url: r.get(1)?, site: i, kind: r.get(2)?, depth: r.get(3)?, fails: r.get(4)?, same: r.get(5)?, hash: r.get(6)?, etag: r.get(7)?, modified: r.get(8)?, page: r.get(9)? }))?;
-        for r in rows { out.push_back(r?); }
-        if out.len() >= 50 { break; }
-    }
-    Ok(out)
-}
-
 fn settle(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], d: Done, progress: &Shared, last: &mut VecDeque<(String, &'static str, String)>) -> Result<()> {
-    let site = &sources.sites[d.job.site];
+    let site = &sources.sites[d.site];
     let entry = match (d.job.kind, site.priority) {
         (FEED, 1) => 3_600,
         (PAGE, _) => site.interval().max(7 * DAY),
@@ -286,80 +260,70 @@ fn settle(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], d: Done, progre
     let mut p = progress.lock().unwrap();
     p.fetched += 1;
     let ok = !matches!(d.outcome, Outcome::Wait(..) | Outcome::Failed(..) | Outcome::SiteFailed(..));
-    if ok { lanes[d.job.site].fails = 0; }
-    // (next visit, hash, page id)
-    let (next, hash, page, same) = match d.outcome {
+    if ok { lanes[d.site].fails = 0; }
+    let mut job = d.job;
+    // (next visit, page id, visits without a change)
+    let (next, page, same) = match d.outcome {
         Outcome::Page(ready, links) => {
-            let changed = ready.hash != d.job.hash || d.job.page.is_none();
+            let changed = match job.page { Some(old) => w.hash(old)? != Some(ready.hash), None => true };
             let page = if changed {
-                match w.put(&ready)? { Some(id) => { p.indexed += 1; Some(id as i64) } None => { p.duplicates += 1; None } }
-            } else { p.unchanged += 1; d.job.page };
-            if let (Some(old), true) = (d.job.page, page != d.job.page) { release(w, old, d.job.id)?; }
+                let inside = ready.url == job.url;
+                match w.put(*ready)? { Some(id) => { p.indexed += 1; job.inside = inside; Some(id as i64) } None => { p.duplicates += 1; None } }
+            } else { p.unchanged += 1; job.page };
             add(w, sources, lanes, links)?;
-            let same = if changed { 0 } else { d.job.same + 1 };
-            (entry << same.min(4), ready.hash, page, same)
+            let same = if changed { 0 } else { job.same + 1 };
+            (entry << same.min(4), page, same)
         }
-        Outcome::Links(links) => { add(w, sources, lanes, links)?; if let Some(old) = d.job.page { release(w, old, d.job.id)?; } (entry, 0, None, 0) }
-        Outcome::Same => { p.unchanged += 1; (entry << (d.job.same + 1).min(4), d.job.hash, d.job.page, d.job.same + 1) }
+        Outcome::Links(links) => { add(w, sources, lanes, links)?; (entry, None, 0) }
+        Outcome::Same => { p.unchanged += 1; (entry << (job.same + 1).min(4), job.page, job.same + 1) }
         Outcome::Gone | Outcome::Disallowed => {
             if matches!(d.outcome, Outcome::Disallowed) { p.disallowed += 1; } else { *p.failures.entry("not found".into()).or_default() += 1; p.failed += 1; }
-            if let Some(old) = d.job.page { release(w, old, d.job.id)?; }
-            (90 * DAY, 0, None, 0)
+            (90 * DAY, None, 0)
         }
         Outcome::Wait(secs, why) => {
             *p.failures.entry("slow down".into()).or_default() += 1;
             p.failed += 1;
-            let lane = &mut lanes[d.job.site];
+            let lane = &mut lanes[d.site];
             lane.fails += 1;
             let wait = secs.clamp(60 << lane.fails.min(6), DAY);
             lane.next = Some(Instant::now() + Duration::from_secs(wait as u64));
             note(last, &site.name, "slow down", why);
-            lane.ready.push_front(d.job);
+            lane.ready.push_front(job);
             return Ok(());
         }
         Outcome::SiteFailed(short, why) => {
             *p.failures.entry(short.into()).or_default() += 1;
             p.failed += 1;
-            let lane = &mut lanes[d.job.site];
+            let lane = &mut lanes[d.site];
             lane.fails += 1;
             // One bad page can look like a bad site, so the first pauses are short.
             let wait = (30_i64 << lane.fails.min(12)).min(DAY);
             lane.next = Some(Instant::now() + Duration::from_secs(wait as u64));
-            note(last, &site.name, short, format!("{why}, {}", d.job.url));
+            note(last, &site.name, short, format!("{why}, {}", job.url));
             // Some sites answer only with www, which the source list leaves out.
-            if d.job.kind == HOME && d.job.fails == 0 && !d.job.url.starts_with("https://www.") && matches!(short, "DNS" | "connection" | "certificate" | "timeout") {
-                w.db.execute("INSERT OR IGNORE INTO queue(url,site,kind,depth,due) VALUES(?,?,0,0,0)", params![d.job.url.replacen("https://", "https://www.", 1), site.name])?;
+            if job.kind == HOME && job.fails == 0 && !job.url.starts_with("https://www.") && matches!(short, "DNS" | "connection" | "certificate" | "timeout") {
+                queue::add(&w.db, lane.id, [Link { url: job.url.replacen("https://", "https://www.", 1), kind: HOME, depth: 0, age: 0 }].iter(), 1)?;
                 lane.next = Some(Instant::now() + Duration::from_secs(5));
             }
-            (if d.job.kind == PAGE { DAY << d.job.fails.min(5) } else { wait }, d.job.hash, d.job.page, d.job.same)
+            (if job.kind == PAGE { DAY << job.fails.min(5) } else { wait }, job.page, job.same)
         }
         Outcome::Failed(short, why) => {
             *p.failures.entry(short.into()).or_default() += 1;
             p.failed += 1;
-            note(last, &site.name, short, format!("{why}, {}", d.job.url));
-            (DAY << d.job.fails.min(5), d.job.hash, d.job.page, d.job.same)
+            note(last, &site.name, short, format!("{why}, {}", job.url));
+            (DAY << job.fails.min(5), job.page, job.same)
         }
     };
     drop(p);
-    let fails = if ok { 0 } else { d.job.fails + 1 };
-    if fails >= 6 && d.job.kind == PAGE {
-        if let Some(old) = d.job.page { release(w, old, d.job.id)?; }
-        w.db.execute("UPDATE queue SET due=?,fails=?,page=NULL,hash=0 WHERE id=?", params![now() + 90 * DAY, fails, d.job.id])?;
-        return Ok(());
-    }
-    let (etag, modified) = if ok { (d.etag, d.modified) } else { (d.job.etag, d.job.modified) };
+    job.fails = if ok { 0 } else { job.fails + 1 };
+    let lost = job.fails >= 6 && job.kind == PAGE;
+    let (next, page) = if lost { (90 * DAY, None) } else { (next, page) };
+    w.refer(job.page, page)?;
+    if ok { (job.etag, job.modified) = (d.etag, d.modified); }
+    (job.page, job.same, job.inside) = (page, same, job.inside && page.is_some());
     // Validators are only useful while we still hold the content they describe.
-    let keep = page.is_some() || matches!(d.job.kind, FEED | MAP);
-    w.db.prepare_cached("UPDATE queue SET due=?,hash=?,page=?,same=?,fails=?,etag=?,modified=? WHERE id=?")?
-        .execute(params![now() + next, hash, page, same, fails, etag.filter(|_| keep), modified.filter(|_| keep), d.job.id])?;
-    Ok(())
-}
-
-/// Remove a page unless another address still leads to it.
-fn release(w: &mut Writer, page: i64, except: i64) -> Result<()> {
-    let used: Option<i64> = w.db.prepare_cached("SELECT id FROM queue WHERE page=? AND id<>? LIMIT 1")?.query_row([page, except], |r| r.get(0)).optional()?;
-    if used.is_none() { w.remove(page)?; }
-    Ok(())
+    if page.is_none() && !matches!(job.kind, FEED | MAP) { (job.etag, job.modified) = (None, None); }
+    queue::done(&w.db, &job, now() + next)
 }
 
 fn note(last: &mut VecDeque<(String, &'static str, String)>, site: &str, short: &'static str, full: String) {
@@ -368,16 +332,18 @@ fn note(last: &mut VecDeque<(String, &'static str, String)>, site: &str, short: 
 }
 
 fn add(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], links: Vec<Link>) -> Result<()> {
-    let t = now();
-    let mut q = w.db.prepare_cached("INSERT OR IGNORE INTO queue(url,site,kind,depth,due) VALUES(?,?,?,?,?)")?;
+    let mut by_site: HashMap<usize, [Vec<Link>; 2]> = HashMap::new();
     for l in links {
         let Some(i) = Url::parse(&l.url).ok().and_then(|u| sources.find(&u)) else { continue };
-        if l.kind == PAGE && lanes[i].queued >= sources.sites[i].max_pages { continue; }
-        // Newest first. Pages found in feeds and sitemaps precede deeper links.
-        let due = t - DAY * 365 + l.depth * DAY + l.age;
-        let new = q.execute(params![l.url, sources.sites[i].name, l.kind, l.depth, due]).context("queue a link")? > 0;
-        if new && l.kind == PAGE { lanes[i].queued += 1; }
-        if new { lanes[i].empty_until = None; }
+        by_site.entry(i).or_default()[(l.kind == PAGE) as usize].push(l);
+    }
+    for (i, [entries, pages]) in by_site {
+        let lane = &mut lanes[i];
+        let room = sources.sites[i].max_pages.saturating_sub(lane.queued);
+        let new = queue::add(&w.db, lane.id, entries.iter(), usize::MAX)?;
+        let found = queue::add(&w.db, lane.id, pages.iter(), room).context("queue links")?;
+        lane.queued += found;
+        if new + found > 0 { lane.empty_until = None; }
     }
     Ok(())
 }

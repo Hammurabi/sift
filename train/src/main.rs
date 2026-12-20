@@ -1,6 +1,7 @@
 //! Builds model/pages.sqz from pages written by `sift export`.
 //!
 //! usage: sift-train OLD.sqz NEW.sqz [--hold] [--mb 32] pages.jsonl...
+//!        sift-train lists NEW.bin MODEL_FOLDER pages.jsonl...
 //!
 //! --hold keeps every page of 8% of the sites out of training and measures on
 //! them. Without it only single pages are held out, and all sites are learned.
@@ -12,6 +13,18 @@ mod squeeze;
 #[path = "../../src/tokens.rs"]
 mod tokens;
 mod tree;
+mod lists;
+#[allow(dead_code)]
+#[path = "../../src/embed.rs"]
+mod embed;
+#[allow(dead_code)]
+#[path = "../../src/rans.rs"]
+mod rans;
+#[allow(dead_code)]
+#[path = "../../src/segment.rs"]
+mod segment;
+#[path = "../../src/words.rs"]
+mod words;
 
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
@@ -254,17 +267,18 @@ fn report(m: &Model, test: &[Doc]) {
         let mut blocks = vec![vec![]];
         for t in &text { if blocks.last().unwrap().len() > 32_768 { blocks.push(vec![]); } blocks.last_mut().unwrap().extend(t); }
         let zstd = |v: &[Vec<u8>], level| v.par_iter().map(|b| zstd::bulk::compress(b, level).unwrap().len()).sum::<usize>() / docs.len();
-        let packed: usize = docs.par_iter().map(|d| { let p = m.pack(&d.parts, &d.lang); assert!(m.unpack(&p, usize::MAX).unwrap() == d.parts, "page changed"); p.len() }).sum();
+        let packed: usize = docs.par_iter().map(|d| { let p = m.pack(&d.parts, &d.lang); assert!(m.unpack(&p).unwrap() == d.parts, "page changed"); p.len() }).sum();
         println!("{name:<20}{:>8}{:>10}{:>14}{:>10}{:>10}", docs.len(), text.iter().map(Vec::len).sum::<usize>() / docs.len(), zstd(&blocks, 9), zstd(&text, 19), packed / docs.len());
     }
     let packed: Vec<_> = test.iter().step_by(test.len() / 300 + 1).map(|d| m.pack(&d.parts, &d.lang)).collect();
     let t = Instant::now();
-    for p in &packed { m.unpack(p, usize::MAX).unwrap(); }
+    for p in &packed { m.unpack(p).unwrap(); }
     println!("{:.2} ms to read one page", t.elapsed().as_secs_f64() * 1e3 / packed.len() as f64);
 }
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "lists") { return { ensure!(args.len() > 3, "usage: sift-train lists NEW.bin MODEL_FOLDER pages.jsonl..."); lists::run(&args[1], &args[2], &args[3..]) }; }
     let hold = args.iter().position(|a| a == "--hold").map(|i| args.remove(i)).is_some();
     let mb = args.iter().position(|a| a == "--mb").map(|i| { args.remove(i); args.remove(i).parse() }).transpose()?.unwrap_or(32);
     ensure!(args.len() >= 3, "usage: sift-train OLD.sqz NEW.sqz [--hold] [--mb 32] pages.jsonl...");

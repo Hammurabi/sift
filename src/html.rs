@@ -7,6 +7,13 @@ use url::Url;
 #[repr(u64)]
 pub enum Kind { Title = 0, Summary = 1, Heading = 2, Text = 3, List = 4, Table = 5, Code = 6, Quote = 7 }
 
+impl From<u64> for Kind {
+    fn from(v: u64) -> Self {
+        use Kind::*;
+        [Title, Summary, Heading, Text, List, Table, Code, Quote].get(v as usize).copied().unwrap_or(Text)
+    }
+}
+
 impl Kind {
     pub fn name(v: u64) -> &'static str {
         ["title", "summary", "heading", "text", "list", "table", "code", "quote"].get(v as usize).unwrap_or(&"text")

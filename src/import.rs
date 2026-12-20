@@ -1,6 +1,6 @@
 //! Bulk loaders: OpenAlex, Wikipedia search dumps and plain JSON Lines.
 
-use crate::{embed::Embedder, html::{passages, Kind}, sources::{Sources, RESEARCH}, store::{Ready, Writer}};
+use crate::{embed::Embedder, html::{passages, Kind, Passage}, sources::{Sources, RESEARCH}, store::{Ready, Writer}};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, OptionalExtension};
@@ -44,7 +44,7 @@ impl<'a> Loader<'a> {
             for (i, r) in ready.into_iter().enumerate() {
                 let Some(r) = r else { continue };
                 if self.full() { used = i; break; }
-                if self.w.put(&r)?.is_some() { self.kept += 1; }
+                if self.w.put(r)?.is_some() { self.kept += 1; }
             }
             self.seen += used;
             let done = ended && used == batch.len();
@@ -152,12 +152,15 @@ fn record(model: &Embedder, sources: &Sources, line: &str) -> Option<Ready> {
     let v: Value = serde_json::from_str(line).ok()?;
     let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
     let url = web(&s("url"))?;
+    // Files written by `sift export` already carry their passages.
+    let ready: Option<Vec<Passage>> = v["passages"].as_array().map(|a| a.iter().filter_map(|p| Some(Passage {
+        kind: Kind::from(p[0].as_u64()?), heading: p[1].as_str()?.to_owned(), text: p[2].as_str()?.to_owned() })).collect());
     let (title, text) = (s("title"), if v["text"].is_string() { s("text") } else { s("body") });
-    if title.is_empty() && text.is_empty() { return None; }
+    if title.is_empty() && text.is_empty() && ready.as_ref().is_none_or(Vec::is_empty) { return None; }
     let site = sources.find(&url).map(|i| &sources.sites[i]);
     let blocks = text.split('\n').map(str::trim).filter(|t| !t.is_empty()).map(|t| (Kind::Text, t.to_owned())).collect::<Vec<_>>();
     let name = site.map_or_else(|| url.host_str().unwrap_or("").to_owned(), |s| s.name.clone());
-    let parts = passages(&title, "", blocks);
+    let parts = ready.unwrap_or_else(|| passages(&title, "", blocks));
     Some(Ready::new(model, url.into(), title, name, s("lang"), s("published"), site.map_or(50, |s| s.trust), parts))
 }
 

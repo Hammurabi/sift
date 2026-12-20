@@ -5,7 +5,10 @@ mod html;
 mod import;
 mod index;
 mod net;
+mod queue;
+mod rans;
 mod robots;
+mod segment;
 mod server;
 mod sources;
 mod squeeze;
@@ -139,6 +142,7 @@ fn real() -> Result<()> {
     let dir: &Path = &cli.dir;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     ensure!(!dir.join("sift.db").exists(), "{} belongs to an older SIFT version, choose a new folder", dir.display());
+    ensure!(!dir.join("passages").exists(), "{} was written by an earlier 0.27 alpha. Run `export` with that version, then `import` the file into a new folder", dir.display());
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let reading = matches!(cli.action, Some(Action::Search { .. } | Action::Stats | Action::Export | Action::Eval { .. }));
@@ -151,7 +155,7 @@ fn real() -> Result<()> {
     if cli.model.is_none() { embed::download(at)?; }
     let model = Arc::new(embed::Embedder::open(at)?);
     if let Some(Action::Eval { data }) = &cli.action { return eval::run(dir, data, model, &sources); }
-    let index = Arc::new(index::Passages::open(&dir.join("passages"))?);
+    let index = Arc::new(index::Index::open(&dir.join("index"))?);
     let loading = match &cli.action {
         Some(Action::Openalex { limit, .. } | Action::Wikipedia { limit, .. }) => Some(*limit),
         Some(Action::Import { .. }) => Some(usize::MAX),
@@ -185,7 +189,17 @@ fn real() -> Result<()> {
         }
         Some(Action::Stats) => {
             let (p, q) = reader.counts()?;
-            println!("{p} pages, {} passages, {q} known URLs", index.count());
+            let now = index.snapshot();
+            println!("{p} pages, {} passages, {q} known URLs", now.passages());
+            let file = |f: &str| std::fs::metadata(dir.join(f)).map_or(0, |m| m.len());
+            let mut sizes = vec![("page text", file("text.db")), ("page table and URLs", file("pages.db"))];
+            for s in now.segments() {
+                for (name, n) in s.sizes() {
+                    match sizes.iter_mut().find(|x| x.0 == name) { Some(x) => x.1 += n as u64, None => sizes.push((name, n as u64)) }
+                }
+            }
+            sizes.push(("total", sizes.iter().map(|x| x.1).sum()));
+            for (name, n) in sizes { println!("{name:<20} {:>9.1} MB {:>7} bytes per page", n as f64 / 1e6, n / p.max(1) as u64); }
             return Ok(());
         }
         _ => {}

@@ -3,3 +3,4 @@
 Dockerfile text eol=lf
 compose.yaml text eol=lf
 *.sqz binary
+*.bin binary

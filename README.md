@@ -2,7 +2,12 @@
 
 SIFT is a self-hosted search engine for a hand-picked list of sources. It crawls only the sites in [sources.json](sources.json), splits every page into passages, and finds the passages that answer a search. It runs as one Linux program and needs no GPU.
 
-This version is a new engine. It cannot open data folders from 0.26 or earlier, or from the first 0.27 alpha, so start with a new folder.
+This version is a new engine. It cannot open data folders from 0.26 or earlier, or from earlier 0.27 alphas, so start with a new folder. If your earlier 0.27 alpha has the `export` command (the first one does not), its pages can be moved. The crawl queue is not moved, so the crawler finds its links again.
+
+```bash
+./old-sift --dir /data/old export > pages.jsonl
+./sift --dir /data/new import pages.jsonl
+```
 
 ## Run it
 
@@ -21,10 +26,10 @@ To share the search page on your network, add the machine's own address, for exa
 | `crawl` | Crawl without serving search |
 | `wikipedia ar` | Load Wikipedia in one language |
 | `openalex --min-citations 10 --limit 1000000` | Load research papers from the OpenAlex snapshot |
-| `import file.jsonl` | Load records with `url`, `title` and `text` |
+| `import file.jsonl` | Load records with `url`, `title` and `text`, or a file made by `export` |
 | `search "words"` | Search from the terminal |
 | `export` | Print every stored page as JSON Lines, exactly as saved |
-| `stats` | Count pages and passages |
+| `stats` | Count pages and passages, and show the size of each part |
 | `sites` | List approved sites and their trust |
 | `eval folder` | Measure search quality on a judged data set in BEIR format |
 
@@ -32,9 +37,11 @@ Only one process can write to a folder. Stop the crawler before `wikipedia`, `op
 
 ## How it stores pages
 
-- `pages.db` is an SQLite file with one row per page: id, URL, title, site, language and dates. It also holds the crawl queue.
-- `text.db` holds the text of each page as one compressed record. Titles, headings and passages come back exactly.
-- `passages/` is the search index. For each passage it keeps the page id, position, type, trust, searchable words and a 256-bit meaning code. The first 64 bits of that code stay in memory as a fast filter.
+- `pages.db` is an SQLite file with one small row per page: id, site, language, dates, and short hashes used to find a page by URL or content. A hash match is always checked against the real page. This file also holds the crawl queue.
+- `text.db` holds each page's URL, title, headings and passages as one compressed record. All of it comes back exactly.
+- `index/` holds the search index as numbered files that are never changed once written. For each passage it keeps its type, searchable words with their exact positions, and a 256-bit meaning code. Small files are merged in the background, and a newer version of a page hides the older one.
+
+New pages and their index file become visible in the same SQLite commit, so a crash cannot leave one without the other.
 
 Each passage is encoded together with its page title and heading, so a paragraph keeps its subject.
 
@@ -56,9 +63,9 @@ Bytes per page, on pages kept out of training:
 | Arabic Wikipedia | 3,999 | 1,217 | 1,194 | 1,320 | **581** |
 | Research papers | 1,588 | 641 | 597 | 596 | **317** |
 
-The first alpha used the Zstandard blocks. Reading a page back takes about 2.4 ms on one core. The shipped file was trained the same way, with all sites included.
+The first alpha used the Zstandard blocks. Pages longer than 16,000 bytes are split into pieces that are read back in parallel. The shipped file was trained the same way, with all sites included.
 
-The statistics are in [model/pages.sqz](model/pages.sqz) and built into the program. **Text can only be read with the same file that wrote it**, so SIFT marks each data folder with it and refuses to open one that does not match.
+The statistics are in [model/pages.sqz](model/pages.sqz) and built into the program.
 
 To rebuild the file, export pages from a large folder and train on them. This needs about 70 GB of memory. Use the result only with new data folders.
 
@@ -69,6 +76,37 @@ cargo run --release -- ../model/pages.sqz new.sqz --hold pages.jsonl
 ```
 
 `--hold` keeps 8% of the sites out of training, to measure on sites the model has not seen. Leave it out for the final file.
+
+## How the index is compressed
+
+- Pages are sorted by site, so neighbouring pages share words and their gaps are small.
+- A word lists each page once, then the passages inside it. Titles and headings are listed once, not once per passage.
+- Every number is written by an arithmetic coder (rANS) using trained tables in [model/lists.bin](model/lists.bin).
+- The first 64 bits of each meaning code are stored as they are, for fast scanning. The other 192 are predicted from earlier passages of the same page.
+
+Nothing the previous alpha used for searching is dropped. Bytes per page on the same 116,564 web pages, about 20 passages each:
+
+| Part | Previous alpha | Now |
+|---|---:|---:|
+| Page text | 1,486 | 1,521 |
+| Word lists with positions | 3,289 | 1,501 |
+| Meaning codes and passage facts | 685 | 559 |
+| Dictionary | 370 | 331 |
+| Page table | 321 | 65 |
+| Length table and other stored fields | 122 | 0 |
+| **Total** | **6,275** | **3,981** |
+
+Page text grew slightly because it now includes the URL, title and dates.
+
+The crawl queue went from about 267 to 29 bytes per known URL.
+
+To rebuild the tables, run this in `train`. The folder is the one with the language model.
+
+```bash
+cargo run --release -- lists ../model/lists.bin /data/sift27/model pages.jsonl
+```
+
+**A data folder can only be read with the same `pages.sqz` and `lists.bin` that wrote it.** SIFT marks each folder with them and refuses to open one that does not match.
 
 ## How it searches
 
@@ -85,9 +123,9 @@ nDCG@10 on public question sets, where 1.0 is perfect. Run `sift eval` to repeat
 
 | Test | Words only | 64-bit only | 256-bit only | Combined |
 |---|---:|---:|---:|---:|
-| SciFact, English science claims | 0.653 | 0.118 | 0.367 | **0.655** |
-| XQuAD, Arabic questions and text | 0.917 | 0.181 | 0.656 | **0.921** |
-| XQuAD, Arabic questions on English text | 0.075 | 0.100 | 0.471 | **0.496** |
+| SciFact, English science claims | 0.653 | 0.119 | 0.370 | **0.656** |
+| XQuAD, Arabic questions and text | 0.917 | 0.184 | 0.673 | **0.921** |
+| XQuAD, Arabic questions on English text | 0.075 | 0.104 | 0.486 | **0.496** |
 
 These sets are small, with 240 to 5,183 documents. The code settings and the half-and-half weighting were chosen using them, so expect somewhat lower numbers on new data.
 

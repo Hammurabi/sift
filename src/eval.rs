@@ -1,6 +1,6 @@
 //! Retrieval quality on judged questions, through the same code as live search.
 
-use crate::{embed::Embedder, import::Loader, index::{Mode, Passages}, sources::Sources, store::{Reader, Writer}};
+use crate::{embed::Embedder, import::Loader, index::{Index, Mode}, sources::Sources, store::{Reader, Writer}};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
@@ -8,7 +8,7 @@ use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
 /// Reads the BEIR layout: corpus.jsonl, queries.jsonl and qrels/test.tsv.
 pub fn run(dir: &Path, data: &Path, model: Arc<Embedder>, sources: &Sources) -> Result<()> {
     ensure!(!dir.join("pages.db").exists(), "eval needs a new --dir");
-    let index = Arc::new(Passages::open(&dir.join("passages"))?);
+    let index = Arc::new(Index::open(&dir.join("index"))?);
     let address = |id: &str| format!("https://eval.example/{id}");
     let corpus = dir.join("corpus.jsonl");
     let text = std::fs::read_to_string(data.join("corpus.jsonl")).context("read corpus.jsonl")?;
@@ -23,7 +23,6 @@ pub fn run(dir: &Path, data: &Path, model: Arc<Embedder>, sources: &Sources) -> 
     load.jsonl(&corpus)?;
     let kept = load.kept;
     load.w.finish()?;
-    index.reload()?;
     let reader = Reader::new(dir, index.clone(), model)?;
     let mut judged: HashMap<String, HashSet<String>> = HashMap::new();
     for l in std::fs::read_to_string(data.join("qrels/test.tsv"))?.lines().skip(1) {
@@ -35,7 +34,7 @@ pub fn run(dir: &Path, data: &Path, model: Arc<Embedder>, sources: &Sources) -> 
         Some((v["_id"].as_str()?.to_owned(), v["text"].as_str()?.to_owned()))
     }).filter(|q| judged.contains_key(&q.0)).collect();
     ensure!(!questions.is_empty(), "no judged questions");
-    println!("{} documents, {} passages, {} questions", kept, index.count(), questions.len());
+    println!("{} documents, {} passages, {} questions", kept, index.snapshot().passages(), questions.len());
     println!("{:<10} {:>8} {:>8} {:>8} {:>9} {:>9}", "mode", "nDCG@10", "R@10", "top 1", "p50 ms", "p95 ms");
     for mode in [Mode::Keywords, Mode::Filter, Mode::Vectors, Mode::Hybrid] {
         let (mut ndcg, mut recall, mut first, mut ms) = (0.0, 0.0, 0.0, Vec::new());
