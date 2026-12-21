@@ -1,20 +1,30 @@
 //! Polite crawling of approved sites only. One request at a time per site.
 
-use crate::{embed::Embedder, html, net, queue::{self, Job, Link, DAY, FEED, HOME, MAP, PAGE}, robots::Rules, sources::Sources, store::{now, Ready, Writer}};
+use crate::{embed::Embedder, html, import::Batch, net, queue::{self, Job, Link, DAY, FEED, HOME, MAP, PAGE}, render::Browser, robots::Rules, sources::Sources, store::{now, Ready, Writer}};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use serde::Serialize;
 use std::{collections::{BTreeMap, HashMap, VecDeque}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 use url::Url;
 
-const AGENT: &str = "SkimBot";
-
-pub struct Config { pub dir: PathBuf, pub agent: String, pub workers: usize, pub delay: Duration, pub max_bytes: u64, pub min_free: u64, pub limit: usize }
+pub struct Config {
+    pub dir: PathBuf, pub agent: String, pub workers: usize, pub delay: Duration, pub max_bytes: u64, pub min_free: u64, pub limit: usize,
+    pub browser: Option<Arc<Browser>>,
+    /// Pages from the Wikipedia and OpenAlex loaders, stored between crawl results.
+    pub bulk: Option<mpsc::Receiver<Batch>>,
+}
 
 #[derive(Default, Clone, Serialize)]
 pub struct Progress {
     pub state: String, pub started: i64, pub fetched: u64, pub indexed: u64, pub unchanged: u64, pub duplicates: u64, pub disallowed: u64, pub failed: u64,
     pub failures: BTreeMap<String, u64>, pub sites_paused: usize, pub sites: usize, pub active: usize, pub disk_bytes: u64,
+    /// Pages that needed JavaScript and were opened in the browser.
+    pub rendered: u64,
+    /// Sites whose robots.txt does not allow this crawler.
+    pub sites_refused: usize,
+    pub browser: String,
+    /// What the Wikipedia and OpenAlex loaders are doing, and the pages they added.
+    pub bulk: String, pub bulk_added: u64,
 }
 pub type Shared = Arc<Mutex<Progress>>;
 
@@ -25,6 +35,8 @@ enum Outcome {
     Same,
     Gone,
     Disallowed,
+    /// robots.txt keeps this crawler away from the whole site.
+    Refused,
     Wait(i64, String),
     Failed(&'static str, String),
     /// The whole site is unreachable or refusing us.
@@ -32,7 +44,21 @@ enum Outcome {
 }
 struct Done { site: usize, job: Job, outcome: Outcome, etag: Option<String>, modified: Option<String>, delay: Duration }
 
-struct Net { client: reqwest::Client, sources: Arc<Sources>, model: Arc<Embedder>, robots: Mutex<HashMap<String, (i64, Arc<Rules>)>>, agent: String, delay: Duration }
+pub struct Net {
+    pub client: reqwest::Client, sources: Arc<Sources>, model: Arc<Embedder>, robots: Mutex<HashMap<String, (i64, Arc<Rules>)>>,
+    agent: String, bot: String, delay: Duration, browser: Option<Arc<Browser>>,
+}
+
+/// A page built in the browser, or one whose text is mostly empty without scripts.
+fn needs_script(html: &str, page: &html::Page) -> bool {
+    let text: usize = page.passages.iter().skip(1).map(|p| p.text.len()).sum();
+    if text >= 1_500 { return false; }
+    let low = html[..html.len().min(300_000)].to_ascii_lowercase();
+    let scripts = low.matches("<script").count();
+    let app = ["id=\"root\"", "id=\"app\"", "id=\"__next\"", "id=\"__nuxt\"", "ng-version", "data-reactroot", "enable javascript", "requires javascript", "javascript is disabled", "javascript to run"]
+        .iter().any(|m| low.contains(m));
+    scripts >= 1 && (app || text < 300 || (page.links.len() < 10 && scripts >= 3))
+}
 
 /// One spelling per page, without tracking parameters.
 fn tidy(mut u: Url) -> Url {
@@ -53,6 +79,11 @@ fn looks_like_page(u: &Url) -> bool {
 }
 
 impl Net {
+    /// Whether robots.txt allows this address, for requests made by scripts in the browser.
+    pub async fn allowed(&self, u: &Url) -> bool {
+        self.rules(u).await.is_ok_and(|r| r.allows(&u[url::Position::BeforePath..url::Position::AfterQuery]))
+    }
+
     async fn rules(&self, u: &Url) -> Result<Arc<Rules>, Outcome> {
         let origin = u.origin().ascii_serialization();
         if let Some((until, r)) = self.robots.lock().unwrap().get(&origin) { if *until > now() { return Ok(r.clone()); } }
@@ -62,7 +93,7 @@ impl Net {
             let b = net::get(&self.client, &at, None, None).await.map_err(|e| { let (a, b) = net::reason(&e); Outcome::SiteFailed(a, b) })?;
             match b.status {
                 // A web page here parses to no rules, which allows crawling.
-                200 => { rules = Rules::parse(&String::from_utf8_lossy(&b.data[..b.data.len().min(512 << 10)]), AGENT); break; }
+                200 => { rules = Rules::parse(&String::from_utf8_lossy(&b.data[..b.data.len().min(512 << 10)]), &self.bot); break; }
                 429 | 503 => return Err(Outcome::Wait(b.retry, format!("robots.txt answered {}", b.status))),
                 500.. => return Err(Outcome::SiteFailed("server error", format!("robots.txt answered {}", b.status))),
                 _ => match b.location { Some(l) if matches!(l.scheme(), "http" | "https") => at = l, _ => break },
@@ -93,40 +124,54 @@ impl Net {
             let rules = self.rules(&u).await?;
             let delay = self.delay.max(Duration::from_millis(rules.delay_ms.min(30_000)));
             let path = &u[url::Position::BeforePath..url::Position::AfterQuery];
-            if !rules.allows(path) { return Ok((Outcome::Disallowed, None, None, delay)); }
+            if !rules.allows(path) {
+                let home = self.sources.find(&u).map(|i| self.sources.sites[i].home()).and_then(|h| Url::parse(&h).ok());
+                // Only a site whose own home page is off limits is skipped as a whole.
+                let closed = hop == 0 && home.is_some_and(|h| h.origin() == u.origin() && !rules.allows(h.path()));
+                return Ok((if closed { Outcome::Refused } else { Outcome::Disallowed }, None, None, delay));
+            }
             let b = match net::get(&self.client, &u, job.etag.as_deref(), job.modified.as_deref()).await {
                 Ok(b) => b,
                 Err(e) => { let (a, b) = net::reason(&e); return Err(if matches!(a, "too large" | "other") { Outcome::Failed(a, b) } else { Outcome::SiteFailed(a, b) }) }
             };
             match b.status {
                 200 => {
-                    let (net, job, sitemaps) = (self.clone(), job.clone(), if job.kind == HOME { rules.sitemaps.clone() } else { vec![] });
-                    let (etag, modified) = (b.etag.clone(), b.modified.clone());
-                    let outcome = tokio::task::spawn_blocking(move || net.read(site, &job, u, b, sitemaps)).await
-                        .unwrap_or_else(|e| Outcome::Failed("other", e.to_string()));
+                    let sitemaps = if job.kind == HOME { rules.sitemaps.clone() } else { vec![] };
+                    let (etag, modified, kind, noindex) = (b.etag.clone(), b.modified.clone(), b.kind.clone(), b.noindex);
+                    let text = text(b).map_err(|e| Outcome::Failed("other", e))?;
+                    let read = |text: String, rendered: bool| {
+                        let (net, job, u, kind, sitemaps) = (self.clone(), job.clone(), u.clone(), kind.clone(), sitemaps.clone());
+                        async move {
+                            tokio::task::spawn_blocking(move || net.read(site, &job, u, &text, &kind, noindex, sitemaps, rendered)).await
+                                .unwrap_or_else(|e| (Outcome::Failed("other", e.to_string()), false))
+                        }
+                    };
+                    let (mut outcome, script) = read(text.clone(), false).await;
+                    if let (true, Some(b)) = (script, &self.browser) {
+                        // A page the browser cannot build is still kept as it came.
+                        if let Ok(html) = b.render(self, &u, &text).await {
+                            let (built, _) = read(html, true).await;
+                            if matches!(built, Outcome::Page(..)) || !matches!(outcome, Outcome::Page(..)) { outcome = built; }
+                        }
+                    }
                     return Ok((outcome, etag, modified, delay));
                 }
                 304 => return Ok((Outcome::Same, job.etag.clone(), job.modified.clone(), delay)),
                 404 | 410 => return Ok((Outcome::Gone, None, None, delay)),
                 429 | 503 => return Err(Outcome::Wait(b.retry, format!("answered {}", b.status))),
-                401 | 403 => return Err(Outcome::SiteFailed("blocked", format!("answered {}", b.status))),
-                202 | 406 => return Err(Outcome::Failed("blocked", format!("answered {}", b.status))),
+                // 202 and 406 are what bot walls usually answer. The site is paused, not fought.
+                401 | 403 | 202 | 406 | 451 => return Err(Outcome::SiteFailed("blocked", format!("answered {}", b.status))),
                 s => match b.location { Some(l) => u = tidy(l), None => return Err(Outcome::Failed("server error", format!("answered {s}"))) },
             }
         }
         Err(Outcome::Failed("other", "too many redirects".into()))
     }
 
-    fn read(&self, at: usize, job: &Job, u: Url, b: net::Body, sitemaps: Vec<String>) -> Outcome {
+    /// The outcome, and whether the page seems to need scripts to show its text.
+    #[allow(clippy::too_many_arguments)]
+    fn read(&self, at: usize, job: &Job, u: Url, text: &str, kind: &str, noindex: bool, sitemaps: Vec<String>, rendered: bool) -> (Outcome, bool) {
         let site = &self.sources.sites[at];
         let ours = |x: &Url| self.sources.find(x).filter(|&i| self.sources.sites[i].crawlable());
-        let mut data = b.data;
-        if data.starts_with(&[0x1f, 0x8b]) {
-            let mut out = Vec::new();
-            if GzDecoder::new(&data[..]).take(50 << 20).read_to_end(&mut out).is_err() { return Outcome::Failed("other", "damaged gzip".into()); }
-            data = out;
-        }
-        let text = html::decode(&data, &b.kind);
         if job.kind == FEED || job.kind == MAP {
             let index = text.contains("<sitemapindex");
             let mut list = html::entries(&text);
@@ -138,11 +183,12 @@ impl Net {
                 if index { return (age < 200 && job.depth < 3 && (!news_only || x.path().contains("news"))).then(|| Link { url: x.into(), kind: MAP, depth: job.depth + 1, age: age as i64 }); }
                 looks_like_page(&x).then(|| Link { url: x.into(), kind: PAGE, depth: 1, age: age as i64 })
             }).collect();
-            return Outcome::Links(links);
+            return (Outcome::Links(links), false);
         }
-        let kind = b.kind.to_ascii_lowercase();
-        if !(kind.is_empty() || kind.contains("html") || kind.contains("text/plain")) { return Outcome::Links(vec![]); }
-        let page = html::parse(&u, &text);
+        let kind = kind.to_ascii_lowercase();
+        if !(kind.is_empty() || kind.contains("html") || kind.contains("text/plain")) { return (Outcome::Links(vec![]), false); }
+        let page = html::parse(&u, text);
+        let script = !rendered && kind.contains("html") && needs_script(text, &page);
         let mut links: Vec<Link> = Vec::new();
         if job.kind == HOME {
             links.extend(page.feeds.iter().filter(|x| ours(x).is_some()).map(|x| Link { url: x.to_string(), kind: FEED, depth: 1, age: 0 }));
@@ -158,25 +204,80 @@ impl Net {
                 .map(|x| Link { url: x.into(), kind: PAGE, depth: job.depth + 1, age: 0 }));
         }
         let size: usize = page.passages.iter().skip(1).map(|p| p.text.len()).sum();
-        if page.noindex || b.noindex || size < 200 { return Outcome::Links(links); }
+        if page.noindex || noindex || size < 200 { return (Outcome::Links(links), script); }
         // Trust a canonical address unless it collapses everything onto the home page.
         let url = page.canonical.filter(|c| ours(c) == ours(&u) && (c.path() != "/" || u.path() == "/")).map(tidy).unwrap_or(u);
         let lang = if page.lang.is_empty() { site.lang.clone() } else { page.lang };
-        let ready = Ready::new(&self.model, url.into(), page.title, site.name.clone(), lang, page.published, site.trust, page.passages);
-        Outcome::Page(Box::new(ready), links)
+        let mut ready = Ready::new(&self.model, url.into(), page.title, site.name.clone(), lang, page.published, site.trust, page.passages);
+        ready.rendered = rendered;
+        (Outcome::Page(Box::new(ready), links), script)
     }
 }
 
+/// The body as text, unpacking gzip files such as compressed sitemaps.
+fn text(b: net::Body) -> Result<String, String> {
+    let mut data = b.data;
+    if data.starts_with(&[0x1f, 0x8b]) {
+        let mut out = Vec::new();
+        if GzDecoder::new(&data[..]).take(50 << 20).read_to_end(&mut out).is_err() { return Err("damaged gzip".into()); }
+        data = out;
+    }
+    Ok(html::decode(&data, &b.kind))
+}
+
 #[derive(Default)]
-struct Lane { id: i64, busy: bool, next: Option<Instant>, fails: u32, ready: VecDeque<Job>, empty_until: Option<Instant>, queued: usize }
+struct Lane { id: i64, busy: bool, next: Option<Instant>, fails: u32, ready: VecDeque<Job>, empty_until: Option<Instant>, queued: usize, refused: bool }
+
+/// Show what the crawler reads from one page, with and without its JavaScript.
+pub async fn show(agent: &str, sources: Arc<Sources>, model: Arc<Embedder>, browser: Option<Arc<Browser>>, url: &str) -> Result<()> {
+    let net = Arc::new(Net { client: net::client(agent)?, sources: sources.clone(), model, robots: Mutex::default(),
+        agent: net::header(agent), bot: net::bot(agent).to_owned(), delay: Duration::from_secs(1), browser: browser.clone() });
+    let u = Url::parse(url).context("not a web address")?;
+    match sources.find(&u) { Some(i) => println!("site       {} (trust {})", sources.sites[i].name, sources.sites[i].trust), None => println!("site       not on the site list, so the crawler would not fetch it") }
+    let allowed = net.allowed(&u).await;
+    println!("robots.txt {}", if allowed { format!("allows {}", net.bot) } else { format!("does not allow {}, so the crawler would skip it", net.bot) });
+    let began = Instant::now();
+    let b = net::get(&net.client, &u, None, None).await?;
+    println!("answer     {} in {} ms, {} bytes", b.status, began.elapsed().as_millis(), b.data.len());
+    if b.status != 200 { return Ok(()); }
+    let html = text(b).map_err(|e| anyhow::anyhow!(e))?;
+    let page = html::parse(&u, &html);
+    let size = |p: &html::Page| p.passages.iter().skip(1).map(|x| x.text.len()).sum::<usize>();
+    println!("as fetched {} passages, {} bytes of text, {} links", page.passages.len(), size(&page), page.links.len());
+    let mut best = page;
+    if needs_script(&html, &best) {
+        match &browser {
+            None => println!("JavaScript the page seems to need it, but no browser is running"),
+            Some(b) => {
+                let began = Instant::now();
+                match b.render(&net, &u, &html).await {
+                    Ok(built) => {
+                        let p = html::parse(&u, &built);
+                        println!("JavaScript {} passages, {} bytes of text, {} links, in {} ms", p.passages.len(), size(&p), p.links.len(), began.elapsed().as_millis());
+                        if size(&p) > size(&best) || p.links.len() > best.links.len() { best = p; }
+                    }
+                    Err(e) => println!("JavaScript failed: {e:#}"),
+                }
+            }
+        }
+    } else { println!("JavaScript not needed"); }
+    println!("title      {}", best.title);
+    for p in best.passages.iter().skip(1).take(5) { println!("  [{}] {}", html::Kind::name(p.kind as u64), p.text.chars().take(160).collect::<String>()); }
+    Ok(())
+}
 
 fn size_of(dir: &Path) -> u64 {
     std::fs::read_dir(dir).map(|d| d.flatten().map(|e| match e.metadata() { Ok(m) if m.is_dir() => size_of(&e.path()), Ok(m) => m.len(), _ => 0 }).sum()).unwrap_or(0)
 }
 
 pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writer, rt: tokio::runtime::Handle, progress: Shared, stop: Arc<AtomicBool>) -> Result<()> {
-    let net = Arc::new(Net { client: net::client(&cfg.agent)?, sources: sources.clone(), model, robots: Mutex::default(), agent: cfg.agent.clone(), delay: cfg.delay });
-    eprintln!("Crawling as {}", net.agent);
+    let net = Arc::new(Net { client: net::client(&cfg.agent)?, sources: sources.clone(), model, robots: Mutex::default(),
+        agent: net::header(&cfg.agent), bot: net::bot(&cfg.agent).to_owned(), delay: cfg.delay, browser: cfg.browser.clone() });
+    eprintln!("Crawling as {}, with {} sites at a time", net.agent, cfg.workers);
+    progress.lock().unwrap().browser = match &cfg.browser { Some(b) => format!("{} pages at a time", b.slots()), None => "off".into() };
+    // Pages from the loaders wait here, a few at a time, so crawling never stalls behind them.
+    let mut bulk: VecDeque<Ready> = VecDeque::new();
+    let mut mark: Option<(String, usize, bool, String)> = None;
     let mut lanes: Vec<Lane> = sources.sites.iter().map(|_| Lane::default()).collect();
     let queued: HashMap<i64, usize> = queue::queued(&w.db)?.into_iter().collect();
     for (lane, s) in lanes.iter_mut().zip(&sources.sites).filter(|x| x.1.crawlable()) {
@@ -196,6 +297,7 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
     let mut last: VecDeque<(String, &'static str, String)> = VecDeque::new();
     loop {
         let stopping = stop.load(Relaxed) || finished + active >= cfg.limit;
+        if let (true, Some(b)) = (stopping, &cfg.browser) { b.close(); }
         if stopping && active == 0 { break; }
         if !stopping && !paused {
             let t = Instant::now();
@@ -211,7 +313,15 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
                 rt.spawn(async move { let d = net.run(i, job).await; let _ = tx.send(d); });
             }
         }
-        let mut batch: Vec<Done> = rx.recv_timeout(Duration::from_millis(50)).into_iter().collect();
+        if !paused && !stopping {
+            if bulk.is_empty() {
+                if let Some((name, lines, done, _)) = mark.take().filter(|m| !m.0.is_empty()) { crate::import::mark(&w.db, &name, lines, done)?; }
+                if let Some(b) = cfg.bulk.as_ref().and_then(|r| r.try_recv().ok()) { bulk = b.pages.into(); mark = Some((b.name, b.lines, b.done, b.about)); }
+            }
+            for r in bulk.drain(..bulk.len().min(64)) { if w.put(r)?.is_some() { progress.lock().unwrap().bulk_added += 1; } }
+            if let Some(m) = &mark { progress.lock().unwrap().bulk.clone_from(&m.3); }
+        }
+        let mut batch: Vec<Done> = rx.recv_timeout(Duration::from_millis(if bulk.is_empty() { 50 } else { 1 })).into_iter().collect();
         batch.extend(rx.try_iter().take(256));
         for d in batch {
             active -= 1;
@@ -237,15 +347,22 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
             let mut p = progress.lock().unwrap();
             p.active = active;
             p.sites_paused = lanes.iter().filter(|l| l.fails > 0 && l.next.is_some_and(|n| n > t)).count();
+            p.sites_refused = lanes.iter().filter(|l| l.refused).count();
             if told.elapsed() > Duration::from_secs(30) {
                 let why = p.failures.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ");
-                eprintln!("{} fetched, {} indexed, {} failed{}{}", p.fetched, p.indexed, p.failed, if why.is_empty() { String::new() } else { format!(" ({why})") },
-                    if p.sites_paused > 0 { format!(", {} sites paused", p.sites_paused) } else { String::new() });
+                let mut also = String::new();
+                if p.rendered > 0 { also += &format!(", {} built with JavaScript", p.rendered); }
+                if let Some(b) = &cfg.browser { let n = b.busy.load(Relaxed); if n > 0 { also += &format!(" ({n} more while the browser was busy)"); } }
+                if p.sites_paused > 0 { also += &format!(", {} sites paused", p.sites_paused); }
+                if p.sites_refused > 0 { also += &format!(", {} sites refuse crawlers", p.sites_refused); }
+                if p.bulk_added > 0 || !p.bulk.is_empty() { also += &format!(", {} loaded ({})", p.bulk_added, p.bulk); }
+                eprintln!("{} fetched, {} indexed, {} failed{}{also}", p.fetched, p.indexed, p.failed, if why.is_empty() { String::new() } else { format!(" ({why})") });
                 for (site, _, full) in last.drain(..) { eprintln!("  {site}: {full}"); }
                 told = Instant::now();
             }
         }
     }
+    // Loaded pages that were not stored yet are read again on the next start.
     progress.lock().unwrap().state = "stopped".into();
     w.finish()
 }
@@ -261,6 +378,8 @@ fn settle(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], d: Done, progre
     p.fetched += 1;
     let ok = !matches!(d.outcome, Outcome::Wait(..) | Outcome::Failed(..) | Outcome::SiteFailed(..));
     if ok { lanes[d.site].fails = 0; }
+    if !matches!(d.outcome, Outcome::Refused | Outcome::Wait(..) | Outcome::SiteFailed(..)) { lanes[d.site].refused = false; }
+    if let Outcome::Page(r, _) = &d.outcome { if r.rendered { p.rendered += 1; } }
     let mut job = d.job;
     // (next visit, page id, visits without a change)
     let (next, page, same) = match d.outcome {
@@ -276,6 +395,16 @@ fn settle(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], d: Done, progre
         }
         Outcome::Links(links) => { add(w, sources, lanes, links)?; (entry, None, 0) }
         Outcome::Same => { p.unchanged += 1; (entry << (job.same + 1).min(4), job.page, job.same + 1) }
+        Outcome::Refused => {
+            p.disallowed += 1;
+            let lane = &mut lanes[d.site];
+            if !lane.refused { eprintln!("  {}: robots.txt does not allow this crawler, so the site is skipped. It is checked again daily", site.name); }
+            lane.refused = true;
+            // robots.txt is read again a day later, when its cached copy expires.
+            lane.next = Some(Instant::now() + Duration::from_secs(DAY as u64));
+            lane.ready.clear();
+            (DAY, job.page, job.same)
+        }
         Outcome::Gone | Outcome::Disallowed => {
             if matches!(d.outcome, Outcome::Disallowed) { p.disallowed += 1; } else { *p.failures.entry("not found".into()).or_default() += 1; p.failed += 1; }
             (90 * DAY, None, 0)
@@ -300,10 +429,16 @@ fn settle(w: &mut Writer, sources: &Sources, lanes: &mut [Lane], d: Done, progre
             let wait = (30_i64 << lane.fails.min(12)).min(DAY);
             lane.next = Some(Instant::now() + Duration::from_secs(wait as u64));
             note(last, &site.name, short, format!("{why}, {}", job.url));
-            // Some sites answer only with www, which the source list leaves out.
-            if job.kind == HOME && job.fails == 0 && !job.url.starts_with("https://www.") && matches!(short, "DNS" | "connection" | "certificate" | "timeout") {
-                queue::add(&w.db, lane.id, [Link { url: job.url.replacen("https://", "https://www.", 1), kind: HOME, depth: 0, age: 0 }].iter(), 1)?;
-                lane.next = Some(Instant::now() + Duration::from_secs(5));
+            // Some sites answer only with www, which the source list leaves out, and some
+            // send an incomplete certificate chain but also serve plain HTTP.
+            if job.kind == HOME && job.fails == 0 {
+                let other = if short == "certificate" && job.url.starts_with("https://") { Some(job.url.replacen("https://", "http://", 1)) }
+                    else if !job.url.contains("://www.") && matches!(short, "DNS" | "connection" | "certificate" | "timeout") { Some(job.url.replacen("://", "://www.", 1)) }
+                    else { None };
+                if let Some(url) = other {
+                    queue::add(&w.db, lane.id, [Link { url, kind: HOME, depth: 0, age: 0 }].iter(), 1)?;
+                    lane.next = Some(Instant::now() + Duration::from_secs(5));
+                }
             }
             (if job.kind == PAGE { DAY << job.fails.min(5) } else { wait }, job.page, job.same)
         }

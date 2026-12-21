@@ -3,29 +3,133 @@
 use crate::{embed::Embedder, html::{passages, Kind, Passage}, sources::{Sources, RESEARCH}, store::{Ready, Writer}};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use std::{io::{BufRead, BufReader, Read}, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, Arc}, time::{Duration, Instant}};
+use std::{io::{BufRead, BufReader, Read}, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc::{sync_channel, Receiver, SyncSender}, Arc}, time::{Duration, Instant}};
 use url::Url;
 
-pub struct Loader<'a> {
-    pub w: Writer, pub kept: usize,
+/// Where loaded pages go: straight into a writer, or to the crawler, which stores
+/// them between its own pages.
+pub trait Sink {
+    /// Lines of this input already stored, or for whole loads the time they finished.
+    fn lines(&mut self, name: &str) -> Result<usize>;
+    fn finished(&mut self, name: &str) -> Result<bool>;
+    /// Store pages and how far the input has been read, in the same commit. Returns how many were kept.
+    fn store(&mut self, pages: Vec<Ready>, name: &str, lines: usize, done: bool, about: &str) -> Result<usize>;
+    /// Read this input from the start next time.
+    fn forget(&mut self, name: &str) -> Result<()>;
+}
+
+fn progress(db: &Connection, name: &str) -> Result<Option<(usize, bool)>> {
+    Ok(db.query_row("SELECT lines,done FROM imports WHERE name=?", [name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+pub fn mark(db: &Connection, name: &str, lines: usize, done: bool) -> Result<()> {
+    db.execute("INSERT INTO imports(name,lines,done) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET lines=max(lines,?2),done=?3", params![name, lines, done])?;
+    Ok(())
+}
+
+impl Sink for Writer {
+    fn lines(&mut self, name: &str) -> Result<usize> { Ok(progress(&self.db, name)?.map_or(0, |p| p.0)) }
+    fn finished(&mut self, name: &str) -> Result<bool> { Ok(progress(&self.db, name)?.is_some_and(|p| p.1)) }
+    fn store(&mut self, pages: Vec<Ready>, name: &str, lines: usize, done: bool, _: &str) -> Result<usize> {
+        let mut kept = 0;
+        for r in pages { if self.put(r)?.is_some() { kept += 1; } }
+        mark(&self.db, name, lines, done)?;
+        if self.pending >= 50_000 { self.commit()?; }
+        Ok(kept)
+    }
+    fn forget(&mut self, name: &str) -> Result<()> { self.db.execute("DELETE FROM imports WHERE name=?", [name])?; Ok(()) }
+}
+
+/// Pages on their way to the crawler, with how far their input has been read.
+pub struct Batch { pub pages: Vec<Ready>, pub name: String, pub lines: usize, pub done: bool, pub about: String }
+
+/// Sends loaded pages to the crawler. Progress is read from the data folder,
+/// where the crawler writes it once the pages before it are stored.
+pub struct Feed { db: Connection, tx: SyncSender<Batch> }
+
+impl Sink for Feed {
+    fn lines(&mut self, name: &str) -> Result<usize> { Ok(progress(&self.db, name)?.map_or(0, |p| p.0)) }
+    fn finished(&mut self, name: &str) -> Result<bool> { Ok(progress(&self.db, name)?.is_some_and(|p| p.1)) }
+    fn store(&mut self, pages: Vec<Ready>, name: &str, lines: usize, done: bool, about: &str) -> Result<usize> {
+        let n = pages.len();
+        self.tx.send(Batch { pages, name: name.to_owned(), lines, done, about: about.to_owned() }).map_err(|_| anyhow::anyhow!("the crawler stopped"))?;
+        Ok(n)
+    }
+    fn forget(&mut self, _: &str) -> Result<()> { bail!("files are only imported with the import command") }
+}
+
+/// What the crawler loads besides crawling.
+pub struct Plan { pub wikipedia: Vec<String>, pub openalex: Option<u64> }
+
+/// A Wikipedia language is loaded again once its last full load is this old.
+const REFRESH: i64 = 30 * 86_400;
+
+/// Load Wikipedia and OpenAlex while the crawler runs, one file at a time, straight
+/// from the download. Nothing is written to disk but the pages themselves, and an
+/// interrupted file continues where it stopped.
+pub fn background(dir: &Path, model: Arc<Embedder>, sources: Arc<Sources>, stop: Arc<AtomicBool>, plan: Plan) -> Result<Receiver<Batch>> {
+    let db = Connection::open_with_flags(dir.join("pages.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(30))?;
+    let (tx, rx) = sync_channel(1);
+    // Half the threads, at low priority, so loading uses only what crawling leaves.
+    let threads = (rayon::current_num_threads() / 2).max(1);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("loader-{i}")).start_handler(|_| {
+        #[cfg(target_os = "linux")]
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); }
+    }).build()?;
+    std::thread::spawn(move || pool.install(|| {
+        let mut l = Loader::new(Feed { db, tx }, &model, &sources, stop.clone(), usize::MAX);
+        while !stop.load(Relaxed) {
+            let mut failed = false;
+            for lang in &plan.wikipedia {
+                if stop.load(Relaxed) { return; }
+                let last = l.sink.lines(&format!("wikipedia/{lang}")).unwrap_or(0) as i64;
+                if crate::store::now() - last < REFRESH { continue; }
+                if let Err(e) = l.wikipedia(lang) {
+                    if stop.load(Relaxed) { return; }
+                    eprintln!("Loading Wikipedia {lang}: {e:#}. Trying again later");
+                    failed = true;
+                }
+            }
+            if let Some(c) = plan.openalex {
+                if stop.load(Relaxed) { return; }
+                // New and updated works arrive as new files, so this only reads what changed.
+                if let Err(e) = l.openalex(c) {
+                    if stop.load(Relaxed) { return; }
+                    eprintln!("Loading OpenAlex: {e:#}. Trying again later");
+                    failed = true;
+                }
+            }
+            l.about = "waiting for new dumps".into();
+            if l.sink.store(vec![], "", 0, false, &l.about).is_err() { return; }
+            // Look again in an hour after a failure, otherwise once a day.
+            let wait = Instant::now() + Duration::from_secs(if failed { 3_600 } else { 86_400 });
+            while Instant::now() < wait && !stop.load(Relaxed) { std::thread::sleep(Duration::from_secs(1)); }
+        }
+    }));
+    Ok(rx)
+}
+
+pub struct Loader<'a, S: Sink> {
+    pub sink: S, pub kept: usize, pub about: String,
     model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize, seen: usize, began: Instant, told: Instant,
 }
 
 type Make<'m> = &'m (dyn Fn(&str) -> Option<Ready> + Sync);
 const BATCH: usize = 2_000;
 
-impl<'a> Loader<'a> {
-    pub fn new(w: Writer, model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize) -> Self {
-        Self { w, model, sources, stop, limit, kept: 0, seen: 0, began: Instant::now(), told: Instant::now() }
+impl<'a, S: Sink> Loader<'a, S> {
+    pub fn new(sink: S, model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize) -> Self {
+        Self { sink, model, sources, stop, limit, kept: 0, seen: 0, about: String::new(), began: Instant::now(), told: Instant::now() }
     }
 
     fn full(&self) -> bool { self.kept >= self.limit || self.stop.load(Relaxed) }
 
     /// Stream one named input. Progress is saved with the data, so reruns continue.
     fn stream(&mut self, name: &str, input: impl Read, make: Make) -> Result<()> {
-        let skip = self.w.db.query_row("SELECT lines FROM imports WHERE name=?", [name], |r| r.get::<_, usize>(0)).optional()?.unwrap_or(0);
+        let skip = self.sink.lines(name)?;
         let mut input = BufReader::with_capacity(1 << 20, input);
         let mut at = 0;
         let mut raw = Vec::new();
@@ -40,17 +144,18 @@ impl<'a> Loader<'a> {
             }
             let ready: Vec<Option<Ready>> = batch.par_iter().map(|l| make(l)).collect();
             let first = at - batch.len();
+            let room = self.limit.saturating_sub(self.kept);
             let mut used = batch.len();
+            let mut pages = Vec::new();
             for (i, r) in ready.into_iter().enumerate() {
                 let Some(r) = r else { continue };
-                if self.full() { used = i; break; }
-                if self.w.put(r)?.is_some() { self.kept += 1; }
+                if pages.len() >= room || self.stop.load(Relaxed) { used = i; break; }
+                pages.push(r);
             }
             self.seen += used;
             let done = ended && used == batch.len();
-            self.w.db.execute("INSERT INTO imports(name,lines,done) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET lines=max(lines,?2),done=?3", params![name, first + used, done])?;
-            if self.w.pending >= 50_000 || self.full() { self.w.commit()?; }
-            if self.told.elapsed() > Duration::from_secs(10) {
+            self.kept += self.sink.store(pages, name, first + used, done, &self.about)?;
+            if self.told.elapsed() > Duration::from_secs(10) && self.about.is_empty() {
                 eprintln!("{} read, {} added, {:.0} added/s", self.seen, self.kept, self.kept as f64 / self.began.elapsed().as_secs_f64());
                 self.told = Instant::now();
             }
@@ -60,8 +165,7 @@ impl<'a> Loader<'a> {
 
     /// Retry whole files, because long downloads do get cut off.
     fn remote(&mut self, client: &reqwest::blocking::Client, name: &str, url: &str, bz: bool, make: Make) -> Result<()> {
-        let done = self.w.db.query_row("SELECT done FROM imports WHERE name=?", [name], |r| r.get::<_, bool>(0)).optional()?;
-        if done == Some(true) { return Ok(()); }
+        if self.sink.finished(name)? { return Ok(()); }
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -90,9 +194,12 @@ impl<'a> Loader<'a> {
         files.reverse();
         let model = self.model;
         let release = manifest["date"].as_str().unwrap_or("").to_owned();
-        for f in files {
+        let count = files.len();
+        for (i, f) in files.into_iter().enumerate() {
             if self.full() { break; }
             let name = format!("openalex/{release}/{citations}/{}", f.trim_start_matches("data/jsonl/works/"));
+            if self.sink.finished(&name)? { continue; }
+            self.about = format!("OpenAlex, file {} of {count}", i + 1);
             self.remote(&client, &name, &format!("{base}{f}"), false, &|l| work(model, l, citations))?;
         }
         Ok(())
@@ -114,10 +221,14 @@ impl<'a> Loader<'a> {
             if !files.iter().any(|f| f == "_SUCCESS") { continue; }
             let model = self.model;
             let trust = self.sources.sites.iter().find(|s| s.name == "wikipedia.org").map_or(90, |s| s.trust);
-            for f in files.iter().filter(|f| f.ends_with(".json.bz2")) {
-                if self.full() { break; }
+            let parts: Vec<_> = files.iter().filter(|f| f.ends_with(".json.bz2")).collect();
+            for (i, f) in parts.iter().enumerate() {
+                if self.full() { return Ok(()); }
+                self.about = format!("Wikipedia {lang}, file {} of {}", i + 1, parts.len());
                 self.remote(&client, &format!("wikipedia/{f}"), &format!("{dir}{f}"), true, &|l| article(model, l, lang, trust))?;
             }
+            // Remember when this language was last loaded in full.
+            self.sink.store(vec![], &format!("wikipedia/{lang}"), crate::store::now() as usize, true, &self.about)?;
             return Ok(());
         }
         bail!("no complete Wikipedia dump found for language {lang}")
@@ -130,7 +241,7 @@ impl<'a> Loader<'a> {
         let bad = AtomicUsize::new(0);
         // Local files may change between runs, so always read them from the start.
         let name = format!("file/{}", path.display());
-        self.w.db.execute("DELETE FROM imports WHERE name=?", [&name])?;
+        self.sink.forget(&name)?;
         self.stream(&name, input, &|l| {
             let r = record(model, sources, l);
             if r.is_none() && !l.trim().is_empty() { bad.fetch_add(1, Relaxed); }

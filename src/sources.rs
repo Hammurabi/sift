@@ -24,9 +24,14 @@ pub struct Site {
 }
 
 impl Site {
-    /// Sites published as dumps or APIs are never fetched page by page.
+    /// Sites SIFT loads from their own dumps are not fetched page by page.
+    /// Other dump and API sites are crawled like any site, within robots.txt.
     pub fn crawlable(&self) -> bool {
-        !matches!(self.method.as_str(), "dump" | "api")
+        !(matches!(self.method.as_str(), "dump" | "api") && self.loaded())
+    }
+    /// OpenAlex and Wikipedia have loaders.
+    pub fn loaded(&self) -> bool {
+        self.host == "openalex.org" || self.host == "wikipedia.org" || self.host.ends_with(".wikipedia.org")
     }
     pub fn interval(&self) -> i64 {
         86_400 * match self.priority { 1 => 1, 2 => 7, _ => 30 }
@@ -45,7 +50,9 @@ pub struct Sources {
 fn trust(path: &str) -> u64 {
     let has = |s: &str| path.contains(s);
     match path.split('/').next().unwrap_or("") {
-        "research_and_science" | "law" => 100,
+        "research_and_science" => if has("science_news") { 90 } else { 100 },
+        "law" => 100,
+        "government" => if has("directories") { 60 } else if has("press_releases") { 90 } else { 100 },
         "reference" => if has("government") || has("standards") { 100 } else { 90 },
         "news" => 95,
         "everyday_topics" => if has("health") { 100 } else { 60 },
@@ -53,7 +60,8 @@ fn trust(path: &str) -> u64 {
         "history" | "patents" | "open_data" | "security_and_changelogs" => 85,
         "education" | "books_and_long_texts" => 75,
         "businesses" | "code" => 50,
-        "podcasts" => 30,
+        "podcasts" | "gaming" => 30,
+        "shopping" => if has("reviews") { 60 } else { 25 },
         "small_web_and_blogs" => 15,
         "community" => if has("qa_sites") { 20 } else { 10 },
         _ => 50,
@@ -149,6 +157,12 @@ mod tests {
         let of = |n: &str| s.sites.iter().find(|x| x.name == n).unwrap();
         assert_eq!(of("who.int").trust, 100);
         assert!(of("reuters.com").trust > of("paulgraham.com").trust);
-        assert!(!of("arxiv.org").crawlable());
+        assert!(of("arxiv.org").crawlable());
+        assert!(!of("openalex.org").crawlable());
+        assert!(!of("ar.wikipedia.org").crawlable());
+        assert_eq!(of("sciencedaily.com").trust, 90);
+        assert_eq!(of("usembassy.gov").trust, 100);
+        assert_eq!(at(&s, "https://iq.usembassy.gov/news/").as_deref(), Some("iq.usembassy.gov"));
+        assert!(of("ign.com").trust < of("rtings.com").trust && of("amazon.com").trust < of("ign.com").trust);
     }
 }

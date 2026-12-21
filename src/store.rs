@@ -89,7 +89,7 @@ fn body(text: &Connection, id: i64) -> Result<Option<Vec<u8>>> {
 }
 
 /// One page ready to store. Everything costly happens on the caller's threads.
-pub struct Ready { pub url: String, site: String, lang: String, trust: u64, pub hash: i64, doc: Doc, body: Vec<u8> }
+pub struct Ready { pub url: String, site: String, lang: String, trust: u64, pub hash: i64, doc: Doc, body: Vec<u8>, pub rendered: bool }
 
 impl Ready {
     #[allow(clippy::too_many_arguments)]
@@ -104,7 +104,7 @@ impl Ready {
             let context = if p.text == title { title.clone() } else { format!("{title}. {}. {}", p.heading, p.text) };
             (p.kind as u8, p.heading.as_str(), p.text.as_str(), code(&model.embed(&context)))
         }));
-        Self { url, site, lang, trust, hash, doc, body }
+        Self { url, site, lang, trust, hash, doc, body, rendered: false }
     }
 }
 

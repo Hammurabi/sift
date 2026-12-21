@@ -22,7 +22,7 @@ pub fn run(dir: &Path, data: &Path, model: Arc<Embedder>, sources: &Sources) -> 
     let mut load = Loader::new(Writer::open(dir, index.clone(), 256)?, &model, sources, Arc::default(), usize::MAX);
     load.jsonl(&corpus)?;
     let kept = load.kept;
-    load.w.finish()?;
+    load.sink.finish()?;
     let reader = Reader::new(dir, index.clone(), model)?;
     let mut judged: HashMap<String, HashSet<String>> = HashMap::new();
     for l in std::fs::read_to_string(data.join("qrels/test.tsv"))?.lines().skip(1) {

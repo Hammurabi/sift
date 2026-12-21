@@ -34,8 +34,27 @@ impl Resolve for Public {
     }
 }
 
+/// The bot's name as robots.txt files address it, such as `SkimBot`.
+pub fn bot(agent: &str) -> &str {
+    let inner = agent.split_once("compatible;").map_or(agent, |x| x.1);
+    inner.trim().split(|c: char| c == '/' || c == ';' || c == ')' || c.is_whitespace()).next().unwrap_or("")
+}
+
+/// Crawlers that write their name in the common browser form are turned away less often.
+/// `SkimBot/0.4 (+https://a.example)` becomes `Mozilla/5.0 (compatible; SkimBot/0.4; +https://a.example)`.
+pub fn header(agent: &str) -> String {
+    let agent = agent.trim();
+    if agent.starts_with("Mozilla/") { return agent.to_owned(); }
+    let (name, rest) = agent.split_once(' ').unwrap_or((agent, ""));
+    let rest = rest.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    if rest.is_empty() { format!("Mozilla/5.0 (compatible; {name})") } else { format!("Mozilla/5.0 (compatible; {name}; {rest})") }
+}
+
 pub fn client(agent: &str) -> Result<Client> {
-    Ok(Client::builder().user_agent(agent).no_proxy().redirect(reqwest::redirect::Policy::none()).dns_resolver(Arc::new(Public))
+    let mut h = header::HeaderMap::new();
+    h.insert(header::ACCEPT_LANGUAGE, header::HeaderValue::from_static("en;q=1.0, *;q=0.8"));
+    // Cookies let consent and load-balancer redirects settle instead of looping.
+    Ok(Client::builder().user_agent(self::header(agent)).default_headers(h).cookie_store(true).no_proxy().redirect(reqwest::redirect::Policy::none()).dns_resolver(Arc::new(Public))
         .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).pool_idle_timeout(Duration::from_secs(30)).build()?)
 }
 
@@ -83,5 +102,15 @@ mod tests {
             assert!(!super::public(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["1.1.1.1", "2606:4700::1111", "2001:4860:4860::8888"] { assert!(super::public(ip.parse().unwrap()), "{ip}"); }
+    }
+
+    #[test]
+    fn agent_names() {
+        assert_eq!(super::header("SkimBot/0.4 (+https://a.example)"), "Mozilla/5.0 (compatible; SkimBot/0.4; +https://a.example)");
+        assert_eq!(super::header("SkimBot/0.4"), "Mozilla/5.0 (compatible; SkimBot/0.4)");
+        for a in ["SkimBot/0.4", "SkimBot/0.4 (+https://a.example)", "Mozilla/5.0 (compatible; SkimBot/0.4; +https://a.example)", "SkimBot"] {
+            assert_eq!(super::bot(&super::header(a)), "SkimBot");
+            assert_eq!(super::bot(a), "SkimBot");
+        }
     }
 }

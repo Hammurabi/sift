@@ -17,6 +17,15 @@ This version is a new engine. It cannot open data folders from 0.26 or earlier, 
 
 Open http://127.0.0.1:8787. The first start downloads a 531 MB language model and checks it. Press Ctrl+C to stop. Use the same folder to continue later.
 
+While it crawls, SIFT also loads Wikipedia in Kurdish, Arabic, Egyptian Arabic and English, and research papers from OpenAlex. It reads each file straight from the download, so nothing is saved but the index, and an interrupted file continues where it stopped. English Wikipedia and OpenAlex take days. They use spare processor time at low priority.
+
+To read pages that need JavaScript, install Chrome or Chromium. SIFT finds it by itself:
+
+```bash
+wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+sudo apt install ./google-chrome-stable_current_amd64.deb
+```
+
 To share the search page on your network, add the machine's own address, for example `--bind 192.168.1.50:8787`. There is no login or encryption, so keep it on a trusted network.
 
 | Command | What it does |
@@ -28,12 +37,24 @@ To share the search page on your network, add the machine's own address, for exa
 | `openalex --min-citations 10 --limit 1000000` | Load research papers from the OpenAlex snapshot |
 | `import file.jsonl` | Load records with `url`, `title` and `text`, or a file made by `export` |
 | `search "words"` | Search from the terminal |
+| `page URL` | Show what the crawler reads from one page, with and without JavaScript |
 | `export` | Print every stored page as JSON Lines, exactly as saved |
 | `stats` | Count pages and passages, and show the size of each part |
 | `sites` | List approved sites and their trust |
 | `eval folder` | Measure search quality on a judged data set in BEIR format |
 
 Only one process can write to a folder. Stop the crawler before `wikipedia`, `openalex` or `import`. Interrupted Wikipedia and OpenAlex loads continue where they stopped. `sift --help` lists every setting.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `--workers` (or `--crawl-workers`) | 256 | Sites fetched at the same time. Each site still gets one request at a time |
+| `--threads` | every core | Threads for reading pages and building the index |
+| `--browser` | `auto` | Chrome or Chromium for JavaScript pages: `auto`, `off`, or a path |
+| `--render-workers` | half the cores, at most 16 | Pages open in the browser at the same time |
+| `--wikipedia` | `ckb,ku,ar,arz,en` | Wikipedia languages loaded while crawling, or `none` |
+| `--openalex-min-citations` | 10 | Papers loaded from OpenAlex while crawling need this many citations |
+| `--no-openalex` | | Do not load OpenAlex while crawling |
+| `--delay-ms` | 1500 | Pause between requests to one site |
 
 ## How it stores pages
 
@@ -133,9 +154,21 @@ These sets are small, with 240 to 5,183 documents. The code settings and the hal
 
 Trust comes from the category in `sources.json`. Research, law, health, government and standards get 100, news 95, reference 90, Q&A sites 20, blogs 15 and forums 10. Add `"trust": 0` to `100` to any entry to override it. Use `--sources file.json` to change the list without rebuilding.
 
-Sites marked `dump` or `api` are not crawled page by page. Wikipedia and OpenAlex have loaders. The other dumps and APIs, including Wikidata, OpenStreetMap and GitHub, have none yet.
+Science news gets 90, government sites and embassies 100, government press releases and state news agencies 90, embassy directories 60, shopping reviews 60, gaming 30 and shops 25.
 
-The crawler follows robots.txt, sends one request at a time to each site, and pauses a site that fails or refuses.
+Wikipedia and OpenAlex are loaded from their dumps. Every other site is crawled, including those marked `dump` or `api`, such as arXiv, PubMed and Stack Exchange.
+
+## How it crawls
+
+- It follows robots.txt under the name in `--user-agent`. A site whose robots.txt closes its home page to that name is skipped, and checked again daily. Single pages that robots.txt closes are skipped too.
+- It sends one request at a time to each site, with at least `--delay-ms` between them, or longer if robots.txt asks.
+- It introduces itself as `Mozilla/5.0 (compatible; SkimBot/0.4; +your-site)`, the usual form for crawlers. Put a contact page in `--user-agent`.
+- It keeps cookies, accepts compressed answers, and tries `www.` or plain `http://` when a home page fails.
+- A site that refuses with 401, 403, 429 or a bot check is paused, first briefly, then for up to a day. SIFT does not try to get past bot checks.
+
+Pages that show little text without JavaScript, or are built by scripts, are opened in headless Chrome. The browser has no network of its own. Every request it makes goes through SIFT, which checks robots.txt and refuses private addresses. Images, fonts, media, analytics and advertising are never fetched, and every page gets a new private profile. If every browser tab is busy, the page is kept as fetched, so the crawl never waits for the browser. Raise `--render-workers` to build more of them.
+
+Chrome runs in its own sandbox. Where the sandbox cannot start, as in most containers, SIFT says so and runs it without one. The network rules still apply.
 
 ## Build
 

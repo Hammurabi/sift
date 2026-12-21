@@ -7,6 +7,7 @@ mod index;
 mod net;
 mod queue;
 mod rans;
+mod render;
 mod robots;
 mod segment;
 mod server;
@@ -49,9 +50,27 @@ struct Run {
     /// Address for the search page. Use the machine's LAN address to share it
     #[arg(long, global = true, default_value = "127.0.0.1:8787")]
     bind: SocketAddr,
-    /// Sites fetched at the same time
-    #[arg(long, global = true, default_value_t = 64)]
+    /// Sites fetched at the same time. Each site still gets one request at a time
+    #[arg(long, visible_alias = "crawl-workers", global = true, default_value_t = 256)]
     workers: usize,
+    /// Processor threads for reading pages and building the index. 0 uses every core
+    #[arg(long, global = true, default_value_t = 0)]
+    threads: usize,
+    /// Chromium or Chrome for pages that need JavaScript: auto, off, or a path
+    #[arg(long, global = true, default_value = "auto")]
+    browser: String,
+    /// Pages open in the browser at the same time. 0 uses half the cores, at most 16
+    #[arg(long, global = true, default_value_t = 0)]
+    render_workers: usize,
+    /// Wikipedia languages loaded while crawling, comma separated, or none
+    #[arg(long, global = true, default_value = "ckb,ku,ar,arz,en")]
+    wikipedia: String,
+    /// Research papers from OpenAlex loaded while crawling need this many citations
+    #[arg(long, global = true, default_value_t = 10)]
+    openalex_min_citations: u64,
+    /// Do not load OpenAlex while crawling
+    #[arg(long, global = true)]
+    no_openalex: bool,
     /// Pause between requests to one site, in milliseconds
     #[arg(long, global = true, default_value_t = 1_500)]
     delay_ms: u64,
@@ -101,6 +120,8 @@ enum Action {
     },
     /// Print every stored page as JSON Lines, with all passages
     Export,
+    /// Show what the crawler reads from one web page, running its JavaScript if needed
+    Page { url: String },
     /// Show how much is indexed
     Stats,
     /// Show the approved sites and their trust
@@ -121,6 +142,20 @@ fn bytes(s: &str) -> Result<u64, String> {
     Ok((n * unit) as u64)
 }
 
+fn open_browser(run: &Run) -> Option<Arc<render::Browser>> {
+    match render::find(&run.browser) {
+        Some(p) => match render::Browser::open(p.clone(), &net::header(&run.user_agent), if run.render_workers == 0 { (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(2, 16) } else { run.render_workers }) {
+            Ok(b) => { eprintln!("Pages that need JavaScript open in {}, {} at a time", p.display(), b.slots()); Some(Arc::new(b)) }
+            Err(e) => { eprintln!("Could not start {}: {e:#}. Pages are read without running their JavaScript", p.display()); None }
+        },
+        None if run.browser == "auto" => {
+            eprintln!("No Chromium or Chrome found, so pages are read without running their JavaScript. Install one, for example with: sudo apt install chromium-browser");
+            None
+        }
+        None => None,
+    }
+}
+
 fn main() {
     if let Err(e) = real() {
         eprintln!("Error: {e:#}");
@@ -130,6 +165,9 @@ fn main() {
 
 fn real() -> Result<()> {
     let cli = Cli::parse();
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = if cli.run.threads == 0 { cores } else { cli.run.threads };
+    rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
     let sources = match &cli.sources {
         Some(p) => std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
         None => sources::DEFAULT.to_owned(),
@@ -145,7 +183,7 @@ fn real() -> Result<()> {
     ensure!(!dir.join("passages").exists(), "{} was written by an earlier 0.27 alpha. Run `export` with that version, then `import` the file into a new folder", dir.display());
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    let reading = matches!(cli.action, Some(Action::Search { .. } | Action::Stats | Action::Export | Action::Eval { .. }));
+    let reading = matches!(cli.action, Some(Action::Search { .. } | Action::Stats | Action::Export | Action::Eval { .. } | Action::Page { .. }));
     ctrlc::set_handler(move || {
         if reading || flag.swap(true, SeqCst) { std::process::exit(130); }
         eprintln!("Saving and stopping. Press Ctrl+C again to quit at once");
@@ -170,7 +208,7 @@ fn real() -> Result<()> {
             _ => Ok(()),
         };
         let n = l.kept;
-        l.w.finish()?;
+        l.sink.finish()?;
         println!("Added {n} pages");
         return result;
     }
@@ -206,21 +244,30 @@ fn real() -> Result<()> {
     }
     // Unpacking the page model takes a moment, so do it before the first search.
     squeeze::model();
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(threads * 2).build()?;
+    if let Some(Action::Page { url }) = &cli.action {
+        let browser = open_browser(&cli.run);
+        return rt.block_on(crawl::show(&cli.run.user_agent, sources.clone(), model.clone(), browser, url));
+    }
     let progress: crawl::Shared = Arc::new(Mutex::new(crawl::Progress { state: "off".into(), ..Default::default() }));
     let mut job = None;
     if let Some(w) = writer {
+        let browser = open_browser(&cli.run);
+        let plan = import::Plan {
+            wikipedia: cli.run.wikipedia.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "none").collect(),
+            openalex: (!cli.run.no_openalex).then_some(cli.run.openalex_min_citations),
+        };
+        let bulk = (!plan.wikipedia.is_empty() || plan.openalex.is_some()).then(|| import::background(dir, model.clone(), sources.clone(), stop.clone(), plan)).transpose()?;
         let cfg = crawl::Config {
-            dir: dir.to_owned(), agent: cli.run.user_agent.clone(), workers: cli.run.workers.clamp(1, 1_000),
+            dir: dir.to_owned(), agent: cli.run.user_agent.clone(), workers: cli.run.workers.clamp(1, 10_000),
             delay: Duration::from_millis(cli.run.delay_ms.clamp(500, 60_000)),
-            max_bytes: cli.run.max_storage, min_free: cli.run.min_disk_free, limit: cli.run.max_fetches,
+            max_bytes: cli.run.max_storage, min_free: cli.run.min_disk_free, limit: cli.run.max_fetches, browser, bulk,
         };
         let (s, m, h, p, f) = (sources.clone(), model.clone(), rt.handle().clone(), progress.clone(), stop.clone());
         job = Some(std::thread::spawn(move || crawl::run(cfg, s, m, w, h, p, f)));
     }
     let mut served = Ok(());
     if !matches!(cli.action, Some(Action::Crawl)) {
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let app = Arc::new(server::App { reader, progress, counts: Mutex::default(), gate: tokio::sync::Semaphore::new(threads) });
         let f = stop.clone();
         let quit = async move { while !f.load(SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; } };
