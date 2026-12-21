@@ -64,6 +64,8 @@ impl Sink for Feed {
 pub struct Plan {
     pub wikipedia: Vec<String>, pub openalex: Option<u64>, pub arxiv: bool, pub pubmed: bool,
     pub stackexchange: Option<i64>, pub gutenberg: bool,
+    /// The crawler's storage limit and minimum free space, which sorting files also respect.
+    pub room: (u64, u64),
 }
 
 impl Plan {
@@ -110,11 +112,11 @@ pub fn background(dir: &Path, model: Arc<Embedder>, sources: Arc<Sources>, stop:
     for (label, mut job) in jobs {
         let db = Connection::open_with_flags(dir.join("pages.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(30))?;
-        let (tx, model, sources, stop, pool, scratch) = (tx.clone(), model.clone(), sources.clone(), stop.clone(), pool.clone(), dir.join("tmp"));
+        let (tx, model, sources, stop, pool, scratch, folder, room) = (tx.clone(), model.clone(), sources.clone(), stop.clone(), pool.clone(), dir.join("tmp"), dir.to_owned(), plan.room);
         std::thread::Builder::new().name(format!("load {label}")).spawn(move || {
             lower();
             let mut l = Loader::new(Feed { db, tx }, &model, &sources, stop.clone(), usize::MAX);
-            (l.pool, l.scratch) = (Some(pool), scratch);
+            (l.pool, l.scratch, l.room) = (Some(pool), scratch, Some((folder, room.0, room.1)));
             while !stop.load(Relaxed) {
                 let failed = match job(&mut l) {
                     Ok(()) => false,
@@ -144,6 +146,8 @@ pub struct Loader<'a, S: Sink> {
     pub scratch: std::path::PathBuf,
     pub(crate) model: &'a Embedder, pub(crate) sources: &'a Sources, pub(crate) stop: Arc<AtomicBool>,
     pub(crate) pool: Option<Arc<rayon::ThreadPool>>, limit: usize, seen: usize, began: Instant, told: Instant,
+    /// Data folder, storage limit and minimum free space, when loading beside the crawler.
+    pub(crate) room: Option<(std::path::PathBuf, u64, u64)>,
 }
 
 /// Turns one record into pages: usually one, a long book several, a bad record none.
@@ -153,10 +157,16 @@ pub(crate) const BATCH: usize = 2_000;
 impl<'a, S: Sink> Loader<'a, S> {
     pub fn new(sink: S, model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize) -> Self {
         Self { sink, model, sources, stop, limit, kept: 0, seen: 0, about: String::new(), began: Instant::now(), told: Instant::now(),
-            pool: None, scratch: std::env::temp_dir().join(format!("sift-load-{}", std::process::id())) }
+            pool: None, scratch: std::env::temp_dir().join(format!("sift-load-{}", std::process::id())), room: None }
     }
 
     pub(crate) fn full(&self) -> bool { self.kept >= self.limit || self.stop.load(Relaxed) }
+
+    /// True when the data folder has reached the storage limit or the disk the minimum free space.
+    pub(crate) fn no_room(&self) -> bool {
+        let Some((dir, max, min)) = &self.room else { return false };
+        crate::crawl::size_of(dir) >= *max || fs4::available_space(dir).unwrap_or(u64::MAX) < *min
+    }
 
     /// Load one named input, record by record. `next` gives the next record, and is
     /// told when the record will be skipped because an earlier run stored it, so it

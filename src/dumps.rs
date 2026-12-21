@@ -147,6 +147,9 @@ impl<S: Sink> Loader<'_, S> {
     /// The scratch file is removed once the site is loaded.
     #[allow(clippy::too_many_arguments)]
     fn stack_site(&mut self, client: &reqwest::blocking::Client, url: &str, name: &str, host: &str, site: &str, lang: &str, trust: u64, min_score: i64) -> Result<()> {
+        // Sorting a large site takes gigabytes, so wait for room before starting.
+        while self.no_room() && !self.stop.load(Relaxed) { pause(&self.stop, Duration::from_secs(60)); }
+        if self.stop.load(Relaxed) { return Ok(()); }
         std::fs::create_dir_all(&self.scratch)?;
         let path = self.scratch.join(format!("stackexchange-{host}.db"));
         let db = Connection::open(&path)?;
@@ -156,7 +159,11 @@ impl<S: Sink> Loader<'_, S> {
         let sorted = db.query_row("SELECT v FROM state WHERE k='source'", [], |r| r.get::<_, String>(0)).optional()?.is_some_and(|v| v == url);
         if !sorted {
             db.execute_batch("DELETE FROM posts; DELETE FROM state; DROP INDEX IF EXISTS answers;")?;
-            let n = self.sort_posts(&db, client, url, min_score)?;
+            let n = match self.sort_posts(&db, client, url, min_score) {
+                Ok(n) => n,
+                // A half-sorted file is no use later, and its space is what ran out.
+                Err(e) => { drop(db); std::fs::remove_file(&path).ok(); return Err(e); }
+            };
             if self.stop.load(Relaxed) { return Ok(()); }
             db.execute_batch("CREATE INDEX answers ON posts(parent, score)")?;
             db.execute("INSERT INTO state VALUES('source',?)", [url])?;
@@ -202,6 +209,7 @@ impl<S: Sink> Loader<'_, S> {
         let blocks: Vec<Option<usize>> = a.files.iter().enumerate().map(|(i, _)| a.stream_map.file_block_index[i]).collect();
         let names: Vec<String> = a.files.iter().map(|f| f.name().to_owned()).collect();
         let stop = self.stop.clone();
+        let no_room = || self.no_room();
         let mut add = db.prepare("INSERT OR REPLACE INTO posts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         db.execute_batch("BEGIN")?;
         let (mut n, mut failure) = (0, None);
@@ -222,6 +230,7 @@ impl<S: Sink> Loader<'_, S> {
                 let body = match deflate(&p.body) { Ok(b) => b, Err(e) => { failure = Some(e); break } };
                 if let Err(e) = add.execute(params![p.id, p.parent, p.score, p.accepted, p.title, p.tags, p.date, body]) { failure = Some(e.into()); break; }
                 n += 1;
+                if n % 20_000 == 0 && no_room() { failure = Some(anyhow!("the storage limit or minimum free space was reached while sorting")); break; }
             }
             Ok(EntryDecision::Stop)
         }).map_err(|e| anyhow!("{url}: {e}"))?;

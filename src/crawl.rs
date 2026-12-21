@@ -270,7 +270,7 @@ pub async fn show(agent: &str, sources: Arc<Sources>, model: Arc<Embedder>, brow
     Ok(())
 }
 
-fn size_of(dir: &Path) -> u64 {
+pub(crate) fn size_of(dir: &Path) -> u64 {
     std::fs::read_dir(dir).map(|d| d.flatten().map(|e| match e.metadata() { Ok(m) if m.is_dir() => size_of(&e.path()), Ok(m) => m.len(), _ => 0 }).sum()).unwrap_or(0)
 }
 
@@ -289,7 +289,9 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
     for (lane, s) in lanes.iter_mut().zip(&sources.sites).filter(|x| x.1.crawlable()) {
         lane.id = w.site(&s.name, s.trust)?;
         lane.queued = queued.get(&lane.id).copied().unwrap_or(0);
-        queue::add(&w.db, lane.id, [Link { url: s.home(), kind: HOME, depth: 0, age: 0 }].iter(), 1)?;
+        let feeds = s.feeds.iter().filter(|f| Url::parse(f).ok().and_then(|u| sources.find(&u)).is_some_and(|i| sources.sites[i].name == s.name));
+        let links: Vec<Link> = [Link { url: s.home(), kind: HOME, depth: 0, age: 0 }].into_iter().chain(feeds.map(|f| Link { url: f.clone(), kind: FEED, depth: 1, age: 0 })).collect();
+        queue::add(&w.db, lane.id, links.iter(), links.len())?;
     }
     w.commit()?;
     {

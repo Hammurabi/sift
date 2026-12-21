@@ -1,6 +1,6 @@
 # SIFT 0.27 alpha
 
-SIFT is a self-hosted search engine for a hand-picked list of sources. It crawls only the sites in [sources.json](sources.json), splits every page into passages, and finds the passages that answer a search. It runs as one Linux program and needs no GPU.
+SIFT is a self-hosted search engine for a hand-picked list of sources. It crawls only the sites in its lists ([sources.json](sources.json), [threat sources](seeds/thread_sources.json) and [shops](seeds/commerce.csv)), splits every page into passages, and finds the passages that answer a search. It runs as one Linux program and needs no GPU.
 
 This version is a new engine. It cannot open data folders from 0.26 or earlier, or from earlier 0.27 alphas, so start with a new folder. If your earlier 0.27 alpha has the `export` command (the first one does not), its pages can be moved. The crawl queue is not moved, so the crawler finds its links again.
 
@@ -28,7 +28,7 @@ While it crawls, SIFT also loads six collections from the bulk downloads they pu
 | Stack Exchange | Each question with its accepted and best answers, for the sites in the source list | The quarterly data dump on archive.org |
 | Project Gutenberg | Every book, in pages of about 150 KB | Gutenberg's catalog and its pglaf.org mirror |
 
-Files are read straight from the download, and an interrupted file continues where it stopped. The only scratch files are for Stack Exchange, whose answers come before their questions in the dump: one site's posts are kept in the `tmp` folder inside the data folder until that site is loaded, then deleted. A paper in OpenAlex and PubMed or arXiv is stored once. English Wikipedia, OpenAlex, PubMed and Stack Overflow each take days. Loading uses spare processor time at low priority. New dumps are picked up daily.
+Files are read straight from the download, and an interrupted file continues where it stopped. The only scratch files are for Stack Exchange, whose answers come before their questions in the dump: one site's posts are kept in the `tmp` folder inside the data folder until that site is loaded, then deleted. Sorting waits while the folder is at `--max-storage` or the disk below `--min-disk-free`, and a sort that reaches either limit is deleted and tried again an hour later. A paper in OpenAlex and PubMed or arXiv is stored once. English Wikipedia, OpenAlex, PubMed and Stack Overflow each take days. Loading uses spare processor time at low priority. New dumps are picked up daily.
 
 To read pages that need JavaScript, install Chrome or Chromium. SIFT finds it by itself:
 
@@ -68,6 +68,9 @@ Only one process can write to a folder. Stop the crawler before loading or impor
 | `--no-openalex`, `--no-arxiv`, `--no-pubmed`, `--no-stackexchange`, `--no-gutenberg` | | Do not load that source while crawling |
 | `--stackexchange-min-score` | 1 | Stack Exchange questions and answers need at least this score |
 | `--delay-ms` | 1500 | Pause between requests to one site |
+| `--max-storage` | 100GB | Crawling and loading pause when the data folder reaches this size |
+| `--min-disk-free` | 20GB | Crawling and loading pause when the disk has less free space than this |
+| `--sources` | the built-in lists | Use these lists instead: JSON with `categories`, or CSV with a `domain` column. Repeat to combine |
 
 ## How it stores pages
 
@@ -165,9 +168,20 @@ These sets are small, with 240 to 5,183 documents. The code settings and the hal
 
 ## Sources and trust
 
-Trust comes from the category in `sources.json`. Research, law, health, government and standards get 100, news 95, reference 90, Q&A sites 20, blogs 15 and forums 10. Add `"trust": 0` to `100` to any entry to override it. Use `--sources file.json` to change the list without rebuilding.
+Three lists are built into the program, about 10,900 sites in all:
 
-Science news gets 90, government sites and embassies 100, government press releases and state news agencies 90, embassy directories 60, shopping reviews 60, gaming 30 and shops 25.
+- [sources.json](sources.json): 6,754 sites in news, research, law, health, government, reference, documentation, data and everyday topics.
+- [seeds/thread_sources.json](seeds/thread_sources.json): 566 vulnerability and threat sources, such as CVE records, government alerts, vendor advisories and security research. Feeds named in the list are read along with those a home page links to.
+- [seeds/commerce.csv](seeds/commerce.csv): 4,047 shops, makers and marketplaces. They are read monthly, at most 2,000 pages each. Rows marked doubtful are left out.
+
+Trust follows each entry's tier: A (primary or authoritative) 100, B (edited and accountable) 90, C (expert or specialist) 75, D (general, user-generated or state-controlled) 45, E (commercial) 25. Forums, blogs, podcasts, gaming and shops cannot rise above their category: forums 10, Q&A sites 20, blogs 15, podcasts and gaming 30, shops 25 and shop reviews 60. Entries without a tier get their category's trust. Add `"trust": 0` to `100` to any entry to override it. A site in several lists keeps its best standing.
+
+Some sources are never read:
+
+- Lists of live malicious addresses, marked `"handling": "signal_only"` or with "do not index" in their note. Their hosts are left out even if another list includes them.
+- Sources that need a key or an account (`auth`).
+
+On code and social hosts such as GitHub, Medium and Reddit, a threat source covers only its own address and the pages below it, not the whole host.
 
 Wikipedia, OpenAlex, arXiv, PubMed, Stack Exchange and Project Gutenberg are loaded from their dumps and never crawled. Turning one off with its `--no-` setting leaves it out entirely. Gutenberg in particular bans automated use of its main site. Every other site is crawled, including those marked `dump` or `api`, such as Europe PMC. Loaded pages get the trust of their site in the list: arXiv and PubMed 100, Gutenberg 90, Stack Exchange 20.
 

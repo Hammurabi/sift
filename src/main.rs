@@ -31,9 +31,9 @@ struct Cli {
     /// Folder for the index, page table and language model
     #[arg(long, global = true, default_value = "sift-data")]
     dir: PathBuf,
-    /// Use this site list instead of the built-in one
+    /// Use these site lists instead of the built-in ones: JSON with `categories`, or CSV with a `domain` column. Repeat to combine
     #[arg(long, global = true, value_name = "FILE")]
-    sources: Option<PathBuf>,
+    sources: Vec<PathBuf>,
     /// Folder with model.safetensors and tokenizer.json. Downloaded into --dir by default
     #[arg(long, global = true, value_name = "PATH")]
     model: Option<PathBuf>,
@@ -208,11 +208,14 @@ fn real() -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = if cli.run.threads == 0 { cores } else { cli.run.threads };
     rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
-    let sources = match &cli.sources {
-        Some(p) => std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
-        None => sources::DEFAULT.to_owned(),
+    let sources = if cli.sources.is_empty() { sources::Sources::bundled()? } else {
+        let texts = cli.sources.iter().map(|p| {
+            let csv = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+            Ok((csv, std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?))
+        }).collect::<Result<Vec<_>>>()?;
+        sources::Sources::read(&texts).with_context(|| format!("read {}", cli.sources.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")))?
     };
-    let sources = Arc::new(sources::Sources::parse(&sources)?);
+    let sources = Arc::new(sources);
     if let Some(Action::Sites) = cli.action {
         for s in &sources.sites { println!("{:>3}  {:<8} {}", s.trust, s.method, s.name); }
         return Ok(());
@@ -303,6 +306,7 @@ fn real() -> Result<()> {
             openalex: (!cli.run.no_openalex).then_some(cli.run.openalex_min_citations),
             arxiv: !cli.run.no_arxiv, pubmed: !cli.run.no_pubmed, gutenberg: !cli.run.no_gutenberg,
             stackexchange: (!cli.run.no_stackexchange).then_some(cli.run.stackexchange_min_score),
+            room: (cli.run.max_storage, cli.run.min_disk_free),
         };
         let bulk = plan.any().then(|| import::background(dir, model.clone(), sources.clone(), stop.clone(), plan)).transpose()?;
         let cfg = crawl::Config {
