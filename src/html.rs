@@ -134,6 +134,12 @@ fn blocks(root: ego_tree::NodeRef<'_, Node>, all: bool) -> Vec<(Kind, String)> {
     b.out
 }
 
+/// The text blocks of an HTML fragment, such as a forum post body.
+pub fn fragment(html: &str) -> Vec<(Kind, String)> {
+    let doc = Html::parse_fragment(html);
+    blocks(*doc.root_element(), true)
+}
+
 /// Split long text at sentence ends, or at a word when no sentence ends in time.
 pub fn split(text: &str) -> Vec<&str> {
     let mut out = Vec::new();

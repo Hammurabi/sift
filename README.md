@@ -17,7 +17,18 @@ This version is a new engine. It cannot open data folders from 0.26 or earlier, 
 
 Open http://127.0.0.1:8787. The first start downloads a 531 MB language model and checks it. Press Ctrl+C to stop. Use the same folder to continue later.
 
-While it crawls, SIFT also loads Wikipedia in Kurdish, Arabic, Egyptian Arabic and English, and research papers from OpenAlex. It reads each file straight from the download, so nothing is saved but the index, and an interrupted file continues where it stopped. English Wikipedia and OpenAlex take days. They use spare processor time at low priority.
+While it crawls, SIFT also loads six collections from the bulk downloads they publish, each in its own background thread:
+
+| Source | What | From |
+|---|---|---|
+| Wikipedia | Kurdish, Arabic, Egyptian Arabic and English | Wikimedia's search dumps |
+| OpenAlex | Research papers cited at least 10 times | The OpenAlex snapshot |
+| arXiv | Every abstract | arXiv's OAI-PMH interface, a month at a time, 3 seconds between requests |
+| PubMed | Every citation with an abstract, except retracted ones | NIH's yearly baseline, then the daily update files |
+| Stack Exchange | Each question with its accepted and best answers, for the sites in the source list | The quarterly data dump on archive.org |
+| Project Gutenberg | Every book, in pages of about 150 KB | Gutenberg's catalog and its pglaf.org mirror |
+
+Files are read straight from the download, and an interrupted file continues where it stopped. The only scratch files are for Stack Exchange, whose answers come before their questions in the dump: one site's posts are kept in the `tmp` folder inside the data folder until that site is loaded, then deleted. A paper in OpenAlex and PubMed or arXiv is stored once. English Wikipedia, OpenAlex, PubMed and Stack Overflow each take days. Loading uses spare processor time at low priority. New dumps are picked up daily.
 
 To read pages that need JavaScript, install Chrome or Chromium. SIFT finds it by itself:
 
@@ -35,6 +46,7 @@ To share the search page on your network, add the machine's own address, for exa
 | `crawl` | Crawl without serving search |
 | `wikipedia ar` | Load Wikipedia in one language |
 | `openalex --min-citations 10 --limit 1000000` | Load research papers from the OpenAlex snapshot |
+| `arxiv`, `pubmed`, `stackexchange`, `gutenberg` | Load one of these on its own. Each takes `--limit` |
 | `import file.jsonl` | Load records with `url`, `title` and `text`, or a file made by `export` |
 | `search "words"` | Search from the terminal |
 | `page URL` | Show what the crawler reads from one page, with and without JavaScript |
@@ -43,7 +55,7 @@ To share the search page on your network, add the machine's own address, for exa
 | `sites` | List approved sites and their trust |
 | `eval folder` | Measure search quality on a judged data set in BEIR format |
 
-Only one process can write to a folder. Stop the crawler before `wikipedia`, `openalex` or `import`. Interrupted Wikipedia and OpenAlex loads continue where they stopped. `sift --help` lists every setting.
+Only one process can write to a folder. Stop the crawler before loading or importing on their own. Interrupted loads continue where they stopped. `sift --help` lists every setting.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -53,7 +65,8 @@ Only one process can write to a folder. Stop the crawler before `wikipedia`, `op
 | `--render-workers` | half the cores, at most 16 | Pages open in the browser at the same time |
 | `--wikipedia` | `ckb,ku,ar,arz,en` | Wikipedia languages loaded while crawling, or `none` |
 | `--openalex-min-citations` | 10 | Papers loaded from OpenAlex while crawling need this many citations |
-| `--no-openalex` | | Do not load OpenAlex while crawling |
+| `--no-openalex`, `--no-arxiv`, `--no-pubmed`, `--no-stackexchange`, `--no-gutenberg` | | Do not load that source while crawling |
+| `--stackexchange-min-score` | 1 | Stack Exchange questions and answers need at least this score |
 | `--delay-ms` | 1500 | Pause between requests to one site |
 
 ## How it stores pages
@@ -156,7 +169,7 @@ Trust comes from the category in `sources.json`. Research, law, health, governme
 
 Science news gets 90, government sites and embassies 100, government press releases and state news agencies 90, embassy directories 60, shopping reviews 60, gaming 30 and shops 25.
 
-Wikipedia and OpenAlex are loaded from their dumps. Every other site is crawled, including those marked `dump` or `api`, such as arXiv, PubMed and Stack Exchange.
+Wikipedia, OpenAlex, arXiv, PubMed, Stack Exchange and Project Gutenberg are loaded from their dumps and never crawled. Turning one off with its `--no-` setting leaves it out entirely. Gutenberg in particular bans automated use of its main site. Every other site is crawled, including those marked `dump` or `api`, such as Europe PMC. Loaded pages get the trust of their site in the list: arXiv and PubMed 100, Gutenberg 90, Stack Exchange 20.
 
 ## How it crawls
 

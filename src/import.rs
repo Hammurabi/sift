@@ -61,106 +61,153 @@ impl Sink for Feed {
 }
 
 /// What the crawler loads besides crawling.
-pub struct Plan { pub wikipedia: Vec<String>, pub openalex: Option<u64> }
+pub struct Plan {
+    pub wikipedia: Vec<String>, pub openalex: Option<u64>, pub arxiv: bool, pub pubmed: bool,
+    pub stackexchange: Option<i64>, pub gutenberg: bool,
+}
+
+impl Plan {
+    pub fn any(&self) -> bool {
+        !self.wikipedia.is_empty() || self.openalex.is_some() || self.arxiv || self.pubmed || self.stackexchange.is_some() || self.gutenberg
+    }
+}
 
 /// A Wikipedia language is loaded again once its last full load is this old.
 const REFRESH: i64 = 30 * 86_400;
 
-/// Load Wikipedia and OpenAlex while the crawler runs, one file at a time, straight
-/// from the download. Nothing is written to disk but the pages themselves, and an
-/// interrupted file continues where it stopped.
+type Job = Box<dyn FnMut(&mut Loader<Feed>) -> Result<()> + Send>;
+
+/// Load the dumps while the crawler runs, each source in its own thread, so a
+/// source that takes days does not hold up the others. Files are read straight
+/// from the download, and an interrupted file continues where it stopped.
 pub fn background(dir: &Path, model: Arc<Embedder>, sources: Arc<Sources>, stop: Arc<AtomicBool>, plan: Plan) -> Result<Receiver<Batch>> {
-    let db = Connection::open_with_flags(dir.join("pages.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(30))?;
     let (tx, rx) = sync_channel(1);
     // Half the threads, at low priority, so loading uses only what crawling leaves.
     let threads = (rayon::current_num_threads() / 2).max(1);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("loader-{i}")).start_handler(|_| {
-        #[cfg(target_os = "linux")]
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); }
-    }).build()?;
-    std::thread::spawn(move || pool.install(|| {
-        let mut l = Loader::new(Feed { db, tx }, &model, &sources, stop.clone(), usize::MAX);
-        while !stop.load(Relaxed) {
-            let mut failed = false;
-            for lang in &plan.wikipedia {
-                if stop.load(Relaxed) { return; }
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("loader-{i}")).start_handler(|_| lower()).build()?);
+    let mut jobs: Vec<(&str, Job)> = Vec::new();
+    if !plan.wikipedia.is_empty() {
+        let langs = plan.wikipedia.clone();
+        jobs.push(("Wikipedia", Box::new(move |l| {
+            let mut failed = None;
+            for lang in &langs {
                 let last = l.sink.lines(&format!("wikipedia/{lang}")).unwrap_or(0) as i64;
                 if crate::store::now() - last < REFRESH { continue; }
                 if let Err(e) = l.wikipedia(lang) {
-                    if stop.load(Relaxed) { return; }
-                    eprintln!("Loading Wikipedia {lang}: {e:#}. Trying again later");
-                    failed = true;
+                    if l.full() { return Ok(()); }
+                    failed = Some(e.context(format!("language {lang}")));
                 }
             }
-            if let Some(c) = plan.openalex {
-                if stop.load(Relaxed) { return; }
-                // New and updated works arrive as new files, so this only reads what changed.
-                if let Err(e) = l.openalex(c) {
-                    if stop.load(Relaxed) { return; }
-                    eprintln!("Loading OpenAlex: {e:#}. Trying again later");
-                    failed = true;
-                }
+            failed.map_or(Ok(()), Err)
+        })));
+    }
+    // New and updated works arrive as new files, so later passes only read what changed.
+    if let Some(c) = plan.openalex { jobs.push(("OpenAlex", Box::new(move |l| l.openalex(c)))); }
+    if plan.arxiv { jobs.push(("arXiv", Box::new(|l| l.arxiv()))); }
+    if plan.pubmed { jobs.push(("PubMed", Box::new(|l| l.pubmed()))); }
+    if let Some(s) = plan.stackexchange { jobs.push(("Stack Exchange", Box::new(move |l| l.stackexchange(s)))); }
+    if plan.gutenberg { jobs.push(("Project Gutenberg", Box::new(|l| l.gutenberg()))); }
+    for (label, mut job) in jobs {
+        let db = Connection::open_with_flags(dir.join("pages.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(30))?;
+        let (tx, model, sources, stop, pool, scratch) = (tx.clone(), model.clone(), sources.clone(), stop.clone(), pool.clone(), dir.join("tmp"));
+        std::thread::Builder::new().name(format!("load {label}")).spawn(move || {
+            lower();
+            let mut l = Loader::new(Feed { db, tx }, &model, &sources, stop.clone(), usize::MAX);
+            (l.pool, l.scratch) = (Some(pool), scratch);
+            while !stop.load(Relaxed) {
+                let failed = match job(&mut l) {
+                    Ok(()) => false,
+                    Err(_) if stop.load(Relaxed) => return,
+                    Err(e) => { eprintln!("Loading {label}: {e:#}. Trying again in an hour"); true }
+                };
+                l.about = format!("{label}, waiting for new files");
+                if l.sink.store(vec![], "", 0, false, &l.about).is_err() { return; }
+                // Look again in an hour after a failure, otherwise once a day.
+                let wait = Instant::now() + Duration::from_secs(if failed { 3_600 } else { 86_400 });
+                while Instant::now() < wait && !stop.load(Relaxed) { std::thread::sleep(Duration::from_secs(1)); }
             }
-            l.about = "waiting for new dumps".into();
-            if l.sink.store(vec![], "", 0, false, &l.about).is_err() { return; }
-            // Look again in an hour after a failure, otherwise once a day.
-            let wait = Instant::now() + Duration::from_secs(if failed { 3_600 } else { 86_400 });
-            while Instant::now() < wait && !stop.load(Relaxed) { std::thread::sleep(Duration::from_secs(1)); }
-        }
-    }));
+        })?;
+    }
     Ok(rx)
+}
+
+/// Loading runs below crawling and search.
+fn lower() {
+    #[cfg(target_os = "linux")]
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); }
 }
 
 pub struct Loader<'a, S: Sink> {
     pub sink: S, pub kept: usize, pub about: String,
-    model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize, seen: usize, began: Instant, told: Instant,
+    /// Where a source that must sort its input keeps it until loaded. Removed after.
+    pub scratch: std::path::PathBuf,
+    pub(crate) model: &'a Embedder, pub(crate) sources: &'a Sources, pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) pool: Option<Arc<rayon::ThreadPool>>, limit: usize, seen: usize, began: Instant, told: Instant,
 }
 
-type Make<'m> = &'m (dyn Fn(&str) -> Option<Ready> + Sync);
-const BATCH: usize = 2_000;
+/// Turns one record into pages: usually one, a long book several, a bad record none.
+pub(crate) type Make<'m> = &'m (dyn Fn(&str) -> Vec<Ready> + Sync);
+pub(crate) const BATCH: usize = 2_000;
 
 impl<'a, S: Sink> Loader<'a, S> {
     pub fn new(sink: S, model: &'a Embedder, sources: &'a Sources, stop: Arc<AtomicBool>, limit: usize) -> Self {
-        Self { sink, model, sources, stop, limit, kept: 0, seen: 0, about: String::new(), began: Instant::now(), told: Instant::now() }
+        Self { sink, model, sources, stop, limit, kept: 0, seen: 0, about: String::new(), began: Instant::now(), told: Instant::now(),
+            pool: None, scratch: std::env::temp_dir().join(format!("sift-load-{}", std::process::id())) }
     }
 
-    fn full(&self) -> bool { self.kept >= self.limit || self.stop.load(Relaxed) }
+    pub(crate) fn full(&self) -> bool { self.kept >= self.limit || self.stop.load(Relaxed) }
 
-    /// Stream one named input. Progress is saved with the data, so reruns continue.
-    fn stream(&mut self, name: &str, input: impl Read, make: Make) -> Result<()> {
+    /// Load one named input, record by record. `next` gives the next record, and is
+    /// told when the record will be skipped because an earlier run stored it, so it
+    /// can avoid expensive work. Progress is saved with the pages, so reruns continue.
+    /// Reaching the end marks the input done only when `ends` is set; inputs that
+    /// keep growing are read again from where they stopped.
+    pub(crate) fn feed(&mut self, name: &str, size: usize, ends: bool, next: &mut dyn FnMut(bool) -> Result<Option<String>>, make: Make) -> Result<()> {
         let skip = self.sink.lines(name)?;
-        let mut input = BufReader::with_capacity(1 << 20, input);
         let mut at = 0;
-        let mut raw = Vec::new();
         loop {
-            let mut batch = Vec::with_capacity(BATCH);
+            let mut batch = Vec::with_capacity(size);
             let mut ended = false;
-            while batch.len() < BATCH {
-                raw.clear();
-                if input.read_until(b'\n', &mut raw)? == 0 { ended = true; break; }
-                at += 1;
-                if at > skip { batch.push(String::from_utf8_lossy(&raw).into_owned()); }
+            while batch.len() < size {
+                if self.stop.load(Relaxed) { return Ok(()); }
+                match next(at < skip)? {
+                    None => { ended = true; break; }
+                    Some(r) => { at += 1; if at > skip { batch.push(r); } }
+                }
             }
-            let ready: Vec<Option<Ready>> = batch.par_iter().map(|l| make(l)).collect();
+            let ready: Vec<Vec<Ready>> = match &self.pool {
+                Some(p) => p.install(|| batch.par_iter().map(|l| make(l)).collect()),
+                None => batch.par_iter().map(|l| make(l)).collect(),
+            };
             let first = at - batch.len();
             let room = self.limit.saturating_sub(self.kept);
             let mut used = batch.len();
             let mut pages = Vec::new();
             for (i, r) in ready.into_iter().enumerate() {
-                let Some(r) = r else { continue };
-                if pages.len() >= room || self.stop.load(Relaxed) { used = i; break; }
-                pages.push(r);
+                if pages.len() + r.len() > room || self.stop.load(Relaxed) { used = i; break; }
+                pages.extend(r);
             }
             self.seen += used;
             let done = ended && used == batch.len();
-            self.kept += self.sink.store(pages, name, first + used, done, &self.about)?;
-            if self.told.elapsed() > Duration::from_secs(10) && self.about.is_empty() {
-                eprintln!("{} read, {} added, {:.0} added/s", self.seen, self.kept, self.kept as f64 / self.began.elapsed().as_secs_f64());
+            self.kept += self.sink.store(pages, name, first + used, done && ends, &self.about)?;
+            if self.told.elapsed() > Duration::from_secs(10) && self.pool.is_none() {
+                eprintln!("{} read, {} added, {:.0} added/s{}", self.seen, self.kept, self.kept as f64 / self.began.elapsed().as_secs_f64(),
+                    if self.about.is_empty() { String::new() } else { format!(" ({})", self.about) });
                 self.told = Instant::now();
             }
             if done || self.full() { return Ok(()); }
         }
+    }
+
+    /// One record per line.
+    fn stream(&mut self, name: &str, input: impl Read, make: Make) -> Result<()> {
+        let mut input = BufReader::with_capacity(1 << 20, input);
+        let mut raw = Vec::new();
+        self.feed(name, BATCH, true, &mut |_| {
+            raw.clear();
+            Ok((input.read_until(b'\n', &mut raw)? > 0).then(|| String::from_utf8_lossy(&raw).into_owned()))
+        }, make)
     }
 
     /// Retry whole files, because long downloads do get cut off.
@@ -200,7 +247,7 @@ impl<'a, S: Sink> Loader<'a, S> {
             let name = format!("openalex/{release}/{citations}/{}", f.trim_start_matches("data/jsonl/works/"));
             if self.sink.finished(&name)? { continue; }
             self.about = format!("OpenAlex, file {} of {count}", i + 1);
-            self.remote(&client, &name, &format!("{base}{f}"), false, &|l| work(model, l, citations))?;
+            self.remote(&client, &name, &format!("{base}{f}"), false, &|l| work(model, l, citations).into_iter().collect())?;
         }
         Ok(())
     }
@@ -225,7 +272,7 @@ impl<'a, S: Sink> Loader<'a, S> {
             for (i, f) in parts.iter().enumerate() {
                 if self.full() { return Ok(()); }
                 self.about = format!("Wikipedia {lang}, file {} of {}", i + 1, parts.len());
-                self.remote(&client, &format!("wikipedia/{f}"), &format!("{dir}{f}"), true, &|l| article(model, l, lang, trust))?;
+                self.remote(&client, &format!("wikipedia/{f}"), &format!("{dir}{f}"), true, &|l| article(model, l, lang, trust).into_iter().collect())?;
             }
             // Remember when this language was last loaded in full.
             self.sink.store(vec![], &format!("wikipedia/{lang}"), crate::store::now() as usize, true, &self.about)?;
@@ -245,7 +292,7 @@ impl<'a, S: Sink> Loader<'a, S> {
         self.stream(&name, input, &|l| {
             let r = record(model, sources, l);
             if r.is_none() && !l.trim().is_empty() { bad.fetch_add(1, Relaxed); }
-            r
+            r.into_iter().collect()
         })?;
         let bad = bad.into_inner();
         if bad > 0 { eprintln!("Skipped {bad} records without a web address, title or text"); }
@@ -253,11 +300,11 @@ impl<'a, S: Sink> Loader<'a, S> {
     }
 }
 
-fn http() -> Result<reqwest::blocking::Client> {
-    Ok(reqwest::blocking::Client::builder().user_agent("sift/0.27").no_gzip().no_brotli().connect_timeout(Duration::from_secs(20)).timeout(None).build()?)
+pub(crate) fn http() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder().user_agent("sift/0.27").no_gzip().no_brotli().no_zstd().no_deflate().connect_timeout(Duration::from_secs(20)).tcp_keepalive(Duration::from_secs(60)).timeout(None).build()?)
 }
 
-fn web(u: &str) -> Option<Url> { Url::parse(u).ok().filter(|u| matches!(u.scheme(), "http" | "https")) }
+pub(crate) fn web(u: &str) -> Option<Url> { Url::parse(u).ok().filter(|u| matches!(u.scheme(), "http" | "https")) }
 
 fn record(model: &Embedder, sources: &Sources, line: &str) -> Option<Ready> {
     let v: Value = serde_json::from_str(line).ok()?;
@@ -287,6 +334,8 @@ fn work(model: &Embedder, line: &str, citations: u64) -> Option<Ready> {
     let text = words.iter().map(|x| x.1).collect::<Vec<_>>().join(" ");
     if title.is_empty() || text.len() < 200 { return None; }
     let url = web(v["doi"].as_str().or_else(|| v["primary_location"]["landing_page_url"].as_str()).or_else(|| v["id"].as_str())?)?;
+    // arXiv papers get the address the arXiv loader gives them, so each is stored once.
+    let url = url.as_str().strip_prefix("https://doi.org/10.48550/arxiv.").and_then(|id| web(&format!("https://arxiv.org/abs/{id}"))).unwrap_or(url);
     let authors: Vec<_> = v["authorships"].as_array().into_iter().flatten().filter_map(|a| a["author"]["display_name"].as_str()).take(6).collect();
     let mut about = authors.join(", ");
     for extra in [v["primary_location"]["source"]["display_name"].as_str(), v["primary_topic"]["display_name"].as_str()].into_iter().flatten() {

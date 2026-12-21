@@ -23,15 +23,23 @@ pub struct Site {
     pub lang: String,
 }
 
+/// A site of the Stack Exchange network, which publishes its posts as data dumps.
+pub fn stack_exchange(host: &str) -> bool {
+    matches!(host, "stackoverflow.com" | "superuser.com" | "serverfault.com" | "askubuntu.com" | "mathoverflow.net" | "stackapps.com")
+        || host.ends_with(".stackexchange.com") || host.ends_with(".stackoverflow.com")
+}
+
 impl Site {
     /// Sites SIFT loads from their own dumps are not fetched page by page.
     /// Other dump and API sites are crawled like any site, within robots.txt.
     pub fn crawlable(&self) -> bool {
         !(matches!(self.method.as_str(), "dump" | "api") && self.loaded())
     }
-    /// OpenAlex and Wikipedia have loaders.
+    /// These have loaders: OpenAlex, Wikipedia, arXiv, PubMed, Stack Exchange and
+    /// Project Gutenberg, whose main site bans automated access anyway.
     pub fn loaded(&self) -> bool {
-        self.host == "openalex.org" || self.host == "wikipedia.org" || self.host.ends_with(".wikipedia.org")
+        matches!(self.host.as_str(), "openalex.org" | "wikipedia.org" | "arxiv.org" | "pubmed.ncbi.nlm.nih.gov" | "gutenberg.org")
+            || self.host.ends_with(".wikipedia.org") || stack_exchange(&self.host)
     }
     pub fn interval(&self) -> i64 {
         86_400 * match self.priority { 1 => 1, 2 => 7, _ => 30 }
@@ -157,7 +165,8 @@ mod tests {
         let of = |n: &str| s.sites.iter().find(|x| x.name == n).unwrap();
         assert_eq!(of("who.int").trust, 100);
         assert!(of("reuters.com").trust > of("paulgraham.com").trust);
-        assert!(of("arxiv.org").crawlable());
+        assert!(!of("arxiv.org").crawlable() && !of("gutenberg.org").crawlable() && !of("math.stackexchange.com").crawlable());
+        assert!(of("biorxiv.org").crawlable() && of("europepmc.org").crawlable());
         assert!(!of("openalex.org").crawlable());
         assert!(!of("ar.wikipedia.org").crawlable());
         assert_eq!(of("sciencedaily.com").trust, 90);

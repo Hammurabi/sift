@@ -278,6 +278,8 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
     // Pages from the loaders wait here, a few at a time, so crawling never stalls behind them.
     let mut bulk: VecDeque<Ready> = VecDeque::new();
     let mut mark: Option<(String, usize, bool, String)> = None;
+    // What each loader is doing, by source, for the status line.
+    let mut loading: std::collections::BTreeMap<String, String> = Default::default();
     let mut lanes: Vec<Lane> = sources.sites.iter().map(|_| Lane::default()).collect();
     let queued: HashMap<i64, usize> = queue::queued(&w.db)?.into_iter().collect();
     for (lane, s) in lanes.iter_mut().zip(&sources.sites).filter(|x| x.1.crawlable()) {
@@ -319,7 +321,13 @@ pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writ
                 if let Some(b) = cfg.bulk.as_ref().and_then(|r| r.try_recv().ok()) { bulk = b.pages.into(); mark = Some((b.name, b.lines, b.done, b.about)); }
             }
             for r in bulk.drain(..bulk.len().min(64)) { if w.put(r)?.is_some() { progress.lock().unwrap().bulk_added += 1; } }
-            if let Some(m) = &mark { progress.lock().unwrap().bulk.clone_from(&m.3); }
+            if let Some(m) = mark.as_ref().filter(|m| !m.3.is_empty()) {
+                let source = m.3.split(',').next().unwrap_or("").to_owned();
+                if loading.get(&source) != Some(&m.3) {
+                    loading.insert(source, m.3.clone());
+                    progress.lock().unwrap().bulk = loading.values().cloned().collect::<Vec<_>>().join("; ");
+                }
+            }
         }
         let mut batch: Vec<Done> = rx.recv_timeout(Duration::from_millis(if bulk.is_empty() { 50 } else { 1 })).into_iter().collect();
         batch.extend(rx.try_iter().take(256));

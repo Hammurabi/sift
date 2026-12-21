@@ -1,4 +1,5 @@
 mod crawl;
+mod dumps;
 mod embed;
 mod eval;
 mod html;
@@ -71,6 +72,21 @@ struct Run {
     /// Do not load OpenAlex while crawling
     #[arg(long, global = true)]
     no_openalex: bool,
+    /// Do not load arXiv abstracts while crawling
+    #[arg(long, global = true)]
+    no_arxiv: bool,
+    /// Do not load PubMed abstracts while crawling
+    #[arg(long, global = true)]
+    no_pubmed: bool,
+    /// Do not load Stack Exchange questions and answers while crawling
+    #[arg(long, global = true)]
+    no_stackexchange: bool,
+    /// Stack Exchange questions and answers need at least this score
+    #[arg(long, global = true, default_value_t = 1)]
+    stackexchange_min_score: i64,
+    /// Do not load Project Gutenberg books while crawling
+    #[arg(long, global = true)]
+    no_gutenberg: bool,
     /// Pause between requests to one site, in milliseconds
     #[arg(long, global = true, default_value_t = 1_500)]
     delay_ms: u64,
@@ -106,6 +122,30 @@ enum Action {
     /// Load Wikipedia in one language, for example en, ar or ckb
     Wikipedia {
         lang: String,
+        /// Stop after adding this many
+        #[arg(long, default_value_t = usize::MAX, hide_default_value = true)]
+        limit: usize,
+    },
+    /// Load arXiv abstracts through arXiv's OAI-PMH interface
+    Arxiv {
+        /// Stop after adding this many
+        #[arg(long, default_value_t = usize::MAX, hide_default_value = true)]
+        limit: usize,
+    },
+    /// Load PubMed abstracts from the NIH baseline and update files
+    Pubmed {
+        /// Stop after adding this many
+        #[arg(long, default_value_t = usize::MAX, hide_default_value = true)]
+        limit: usize,
+    },
+    /// Load the Stack Exchange sites in the source list from their data dump
+    Stackexchange {
+        /// Stop after adding this many
+        #[arg(long, default_value_t = usize::MAX, hide_default_value = true)]
+        limit: usize,
+    },
+    /// Load Project Gutenberg books from Gutenberg's mirror
+    Gutenberg {
         /// Stop after adding this many
         #[arg(long, default_value_t = usize::MAX, hide_default_value = true)]
         limit: usize,
@@ -195,15 +235,20 @@ fn real() -> Result<()> {
     if let Some(Action::Eval { data }) = &cli.action { return eval::run(dir, data, model, &sources); }
     let index = Arc::new(index::Index::open(&dir.join("index"))?);
     let loading = match &cli.action {
-        Some(Action::Openalex { limit, .. } | Action::Wikipedia { limit, .. }) => Some(*limit),
+        Some(Action::Openalex { limit, .. } | Action::Wikipedia { limit, .. } | Action::Arxiv { limit } | Action::Pubmed { limit } | Action::Stackexchange { limit } | Action::Gutenberg { limit }) => Some(*limit),
         Some(Action::Import { .. }) => Some(usize::MAX),
         _ => None,
     };
     if let Some(limit) = loading {
         let mut l = import::Loader::new(store::Writer::open(dir, index, cli.ram_mb)?, &model, &sources, stop, limit);
+        l.scratch = dir.join("tmp");
         let result = match &cli.action {
             Some(Action::Openalex { min_citations, .. }) => l.openalex(*min_citations),
             Some(Action::Wikipedia { lang, .. }) => l.wikipedia(lang),
+            Some(Action::Arxiv { .. }) => l.arxiv(),
+            Some(Action::Pubmed { .. }) => l.pubmed(),
+            Some(Action::Stackexchange { .. }) => l.stackexchange(cli.run.stackexchange_min_score),
+            Some(Action::Gutenberg { .. }) => l.gutenberg(),
             Some(Action::Import { file }) => l.jsonl(file),
             _ => Ok(()),
         };
@@ -256,8 +301,10 @@ fn real() -> Result<()> {
         let plan = import::Plan {
             wikipedia: cli.run.wikipedia.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "none").collect(),
             openalex: (!cli.run.no_openalex).then_some(cli.run.openalex_min_citations),
+            arxiv: !cli.run.no_arxiv, pubmed: !cli.run.no_pubmed, gutenberg: !cli.run.no_gutenberg,
+            stackexchange: (!cli.run.no_stackexchange).then_some(cli.run.stackexchange_min_score),
         };
-        let bulk = (!plan.wikipedia.is_empty() || plan.openalex.is_some()).then(|| import::background(dir, model.clone(), sources.clone(), stop.clone(), plan)).transpose()?;
+        let bulk = plan.any().then(|| import::background(dir, model.clone(), sources.clone(), stop.clone(), plan)).transpose()?;
         let cfg = crawl::Config {
             dir: dir.to_owned(), agent: cli.run.user_agent.clone(), workers: cli.run.workers.clamp(1, 10_000),
             delay: Duration::from_millis(cli.run.delay_ms.clamp(500, 60_000)),
