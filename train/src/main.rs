@@ -291,6 +291,10 @@ fn main() -> Result<()> {
     drop(data.train);
     let m = fit(old, tree, base, &entries, mb, &data.tune);
     save(&m, &args[1])?;
+    println!("New model");
     report(&m, &data.test);
+    // The same pages with the model this one replaces, for a fair comparison.
+    println!("Old model");
+    report(&Model::load(std::fs::read(&args[0])?.leak())?, &data.test);
     Ok(())
 }
