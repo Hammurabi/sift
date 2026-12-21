@@ -2,7 +2,7 @@
 
 SIFT is a self-hosted search engine for a hand-picked list of sources. It crawls only the sites in its lists ([sources.json](sources.json), [threat sources](seeds/thread_sources.json) and [shops](seeds/commerce.csv)), splits every page into passages, and finds the passages that answer a search. It runs as one Linux program and needs no GPU.
 
-This version is a new engine. It cannot open data folders from 0.26 or earlier, or from earlier 0.27 alphas, so start with a new folder. If your earlier 0.27 alpha has the `export` command (the first one does not), its pages can be moved. The crawl queue is not moved, so the crawler finds its links again.
+This version is a new engine. It cannot open data folders from 0.26 or earlier, or from earlier 0.27 alphas, including builds from before 22 December 2026, whose text model differs. Start with a new folder. If your earlier 0.27 alpha has the `export` command (the first one does not), its pages can be moved. The crawl queue is not moved, so the crawler finds its links again.
 
 ```bash
 ./old-sift --dir /data/old export > pages.jsonl
@@ -100,7 +100,22 @@ Bytes per page, on pages kept out of training:
 | Arabic Wikipedia | 3,999 | 1,217 | 1,194 | 1,320 | **581** |
 | Research papers | 1,588 | 641 | 597 | 596 | **317** |
 
-The first alpha used the Zstandard blocks. Pages longer than 16,000 bytes are split into pieces that are read back in parallel. The shipped file was trained the same way, with all sites included.
+The first alpha used the Zstandard blocks. Pages longer than 16,000 bytes are split into pieces that are read back in parallel.
+
+The shipped file was trained again for this release, on 250,000 freshly crawled web pages and on pages from every bulk source, with all sites included. Bytes per page on pages left out of training, against the file before it:
+
+| Pages | Plain text | Before | Now |
+|---|---:|---:|---:|
+| arXiv abstracts | 800 | 191 | **155** |
+| PubMed abstracts | 1,100 | 244 | **204** |
+| Stack Exchange questions | 2,489 | 548 | **478** |
+| Gutenberg books, per 150 KB page | 168,505 | 40,470 | **36,260** |
+| OpenAlex papers | 1,592 | 314 | **304** |
+| Web | 6,571 | 1,271 | **1,256** |
+| English Wikipedia | 4,411 | 898 | 904 |
+| Arabic Wikipedia | 5,369 | 815 | 831 |
+
+The earlier file had seen most of these Wikipedia and web pages in training, so those rows favour it. On 41,877 crawled pages that neither file had seen, page text went from 1,427 to 1,420 bytes per page. Word list tables trained on the same pages were 0.2% larger than the shipped ones, so `lists.bin` is unchanged.
 
 The statistics are in [model/pages.sqz](model/pages.sqz) and built into the program.
 
