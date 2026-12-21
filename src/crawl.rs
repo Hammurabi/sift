@@ -47,6 +47,8 @@ struct Done { site: usize, job: Job, outcome: Outcome, etag: Option<String>, mod
 pub struct Net {
     pub client: reqwest::Client, sources: Arc<Sources>, model: Arc<Embedder>, robots: Mutex<HashMap<String, (i64, Arc<Rules>)>>,
     agent: String, bot: String, delay: Duration, browser: Option<Arc<Browser>>,
+    /// Text each site repeats on most of its pages, by site.
+    repeats: Mutex<HashMap<usize, html::Repeats>>,
 }
 
 /// A page built in the browser, or one whose text is mostly empty without scripts.
@@ -187,7 +189,7 @@ impl Net {
         }
         let kind = kind.to_ascii_lowercase();
         if !(kind.is_empty() || kind.contains("html") || kind.contains("text/plain")) { return (Outcome::Links(vec![]), false); }
-        let page = html::parse(&u, text);
+        let mut page = html::parse(&u, text);
         let script = !rendered && kind.contains("html") && needs_script(text, &page);
         let mut links: Vec<Link> = Vec::new();
         if job.kind == HOME {
@@ -203,6 +205,8 @@ impl Net {
             links.extend(page.links.iter().cloned().map(tidy).filter(|x| ours(x).is_some() && looks_like_page(x))
                 .map(|x| Link { url: x.into(), kind: PAGE, depth: job.depth + 1, age: 0 }));
         }
+        // Footers and notices the site repeats everywhere, once the site is known well enough to tell.
+        self.repeats.lock().unwrap().entry(at).or_default().sift(u.as_str(), &mut page.passages);
         let size: usize = page.passages.iter().skip(1).map(|p| p.text.len()).sum();
         if page.noindex || noindex || size < 200 { return (Outcome::Links(links), script); }
         // Trust a canonical address unless it collapses everything onto the home page.
@@ -231,7 +235,7 @@ struct Lane { id: i64, busy: bool, next: Option<Instant>, fails: u32, ready: Vec
 /// Show what the crawler reads from one page, with and without its JavaScript.
 pub async fn show(agent: &str, sources: Arc<Sources>, model: Arc<Embedder>, browser: Option<Arc<Browser>>, url: &str) -> Result<()> {
     let net = Arc::new(Net { client: net::client(agent)?, sources: sources.clone(), model, robots: Mutex::default(),
-        agent: net::header(agent), bot: net::bot(agent).to_owned(), delay: Duration::from_secs(1), browser: browser.clone() });
+        agent: net::header(agent), bot: net::bot(agent).to_owned(), delay: Duration::from_secs(1), browser: browser.clone(), repeats: Mutex::default() });
     let u = Url::parse(url).context("not a web address")?;
     match sources.find(&u) { Some(i) => println!("site       {} (trust {})", sources.sites[i].name, sources.sites[i].trust), None => println!("site       not on the site list, so the crawler would not fetch it") }
     let allowed = net.allowed(&u).await;
@@ -272,7 +276,7 @@ fn size_of(dir: &Path) -> u64 {
 
 pub fn run(cfg: Config, sources: Arc<Sources>, model: Arc<Embedder>, mut w: Writer, rt: tokio::runtime::Handle, progress: Shared, stop: Arc<AtomicBool>) -> Result<()> {
     let net = Arc::new(Net { client: net::client(&cfg.agent)?, sources: sources.clone(), model, robots: Mutex::default(),
-        agent: net::header(&cfg.agent), bot: net::bot(&cfg.agent).to_owned(), delay: cfg.delay, browser: cfg.browser.clone() });
+        agent: net::header(&cfg.agent), bot: net::bot(&cfg.agent).to_owned(), delay: cfg.delay, browser: cfg.browser.clone(), repeats: Mutex::default() });
     eprintln!("Crawling as {}, with {} sites at a time", net.agent, cfg.workers);
     progress.lock().unwrap().browser = match &cfg.browser { Some(b) => format!("{} pages at a time", b.slots()), None => "off".into() };
     // Pages from the loaders wait here, a few at a time, so crawling never stalls behind them.

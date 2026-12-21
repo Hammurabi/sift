@@ -183,6 +183,15 @@ Pages that show little text without JavaScript, or are built by scripts, are ope
 
 Chrome runs in its own sandbox. Where the sandbox cannot start, as in most containers, SIFT says so and runs it without one. The network rules still apply.
 
+## What is kept from a page
+
+Only the content is indexed: the title, the description, and the article or main text with its headings, lists, tables and quotes. Links are still followed from the parts that are left out.
+
+- **Left out by tag:** scripts, styles, hidden elements, forms, navigation, footers, sidebars, and a site header outside the article.
+- **Left out by role, class or id:** cookie and consent banners, newsletter and sign-up boxes, related and "you may also like" blocks, share buttons, comments, ads and sponsored blocks, breadcrumbs, and "most read" lists.
+- **Left out because it repeats:** once SIFT has seen 20 pages of a site, text that appears on at least 10 of them and on 30% of the site's pages is dropped. This catches footers, disclaimers and site-wide popups with no telling class. Popups and dialogs are not judged by their class, because sites also put key points and figures in them. A teaser on a few listing pages is kept. The counts are kept in memory and start again after a restart. A page stored before its site was known is cleaned the next time the site sends it in full.
+- **Never lost:** inline styles are not judged, because closed FAQ answers and tabs hide real content with them. Utility classes such as `md:grid-cols-sidebar` are not read as names. A container whose class only looks like furniture, such as `post has-comments`, is caught by comparing the page with and without these rules. If the rules would leave almost nothing, the page is read without them.
+
 ## Build
 
 ```bash

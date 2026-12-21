@@ -79,6 +79,39 @@ fn block(tag: &str) -> Option<Kind> {
 const SKIP: &[&str] = &["script", "style", "noscript", "template", "svg", "iframe", "nav", "footer", "aside",
     "form", "button", "select", "textarea", "dialog", "canvas", "video", "audio", "math", "head"];
 
+/// Roles that mark page furniture rather than content.
+const JUNK_ROLES: &[&str] = &["navigation", "banner", "contentinfo", "complementary", "search", "menu", "menubar", "toolbar", "tooltip"];
+
+/// Words in a class or id that mark banners, popups, related links, sharing, comments and ads.
+const JUNK_WORDS: &[&str] = &[
+    "cookie", "cookies", "consent", "gdpr", "ccpa", "onetrust", "cookiebar", "newsletter", "subscribe", "subscription", "signup",
+    "related", "recommended", "recommendations", "recirc", "recirculation",
+    "outbrain", "taboola", "promo", "sponsor", "sponsored", "advert", "advertisement", "ad", "ads", "adslot", "dfp",
+    "share", "sharing", "social", "sharebar", "comments", "commentlist", "disqus", "respond", "sidebar", "breadcrumb", "breadcrumbs",
+    "masthead", "navbar", "menu", "toolbar", "skiplink", "banner", "trending", "popular", "mostread",
+];
+
+/// Joined phrases that the word list would miss, such as "you-may-also-like".
+const JUNK_PHRASES: &[&str] = &["youmayalsolike", "youmightalsolike", "mayalsolike", "readmore", "readnext", "morestories",
+    "moreonthis", "alsoread", "siteheader", "sitefooter", "globalheader", "globalfooter", "pagefooter", "cookienotice"];
+
+/// Whether an element is furniture by its role, class or id. Inline styles are
+/// not judged: closed FAQ answers, tabs and accordions hide real content with them. The page's
+/// main containers are never judged this way, because their classes often
+/// mention sidebars or comments that are elsewhere on the page.
+fn junk(e: &scraper::node::Element) -> bool {
+    let name = e.name();
+    if matches!(name, "html" | "body" | "main" | "article") { return false; }
+    if e.attr("role").is_some_and(|r| JUNK_ROLES.contains(&r.trim().to_ascii_lowercase().as_str())) { return true; }
+    let names = format!("{} {}", e.attr("class").unwrap_or(""), e.attr("id").unwrap_or("")).to_ascii_lowercase();
+    // Utility classes such as "md:grid-cols-sidebar" or "ad-free:xl:h-[540px]" describe layout, not purpose.
+    names.split_whitespace().filter(|n| !n.contains([':', '[', '/'])).any(|n| {
+        let joined: String = n.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        JUNK_PHRASES.iter().any(|p| joined.contains(p))
+            || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| JUNK_WORDS.contains(&w))
+    })
+}
+
 #[derive(Default)]
 struct Blocks { out: Vec<(Kind, String)>, buf: String, linked: usize }
 
@@ -94,10 +127,21 @@ impl Blocks {
     }
 }
 
+/// The text blocks under `root`, without page furniture. A page whose content
+/// sits in a container that only looks like furniture is read again without
+/// the class and role hints, so content is never lost to a badly named wrapper.
 fn blocks(root: ego_tree::NodeRef<'_, Node>, all: bool) -> Vec<(Kind, String)> {
+    let size = |b: &[(Kind, String)]| b.iter().map(|(_, t)| t.len()).sum::<usize>();
+    let tidy = read(root, all, true);
+    if size(&tidy) >= 500 { return tidy; }
+    let plain = read(root, all, false);
+    if size(&tidy) < 200 || size(&plain) > 4 * size(&tidy) { plain } else { tidy }
+}
+
+fn read(root: ego_tree::NodeRef<'_, Node>, all: bool, hints: bool) -> Vec<(Kind, String)> {
     use ego_tree::iter::Edge;
     let mut b = Blocks::default();
-    let (mut skip, mut links) = (0usize, 0usize);
+    let (mut skip, mut links, mut inside) = (0usize, 0usize, 0usize);
     let mut kinds = vec![Kind::Text];
     for edge in root.traverse() {
         match edge {
@@ -108,8 +152,11 @@ fn blocks(root: ego_tree::NodeRef<'_, Node>, all: bool) -> Vec<(Kind, String)> {
                 }
                 Node::Element(e) => {
                     let name = e.name();
+                    // A header inside an article holds its title and byline; one outside is the site's.
+                    let furniture = hints && (junk(e) || name == "header" && inside == 0 && !all);
                     if skip > 0 || SKIP.contains(&name) && !(all && name == "form") || e.attr("hidden").is_some()
-                        || e.attr("aria-hidden") == Some("true") { skip += 1; continue; }
+                        || e.attr("aria-hidden") == Some("true") || furniture { skip += 1; continue; }
+                    if matches!(name, "article" | "main") { inside += 1; }
                     if name == "a" { links += 1; }
                     if let Some(k) = block(name) {
                         b.flush(*kinds.last().unwrap());
@@ -123,6 +170,7 @@ fn blocks(root: ego_tree::NodeRef<'_, Node>, all: bool) -> Vec<(Kind, String)> {
             Edge::Close(n) => if let Node::Element(e) = n.value() {
                 if skip > 0 { skip -= 1; continue; }
                 if e.name() == "a" { links = links.saturating_sub(1); }
+                if matches!(e.name(), "article" | "main") { inside = inside.saturating_sub(1); }
                 if block(e.name()).is_some() {
                     b.flush(*kinds.last().unwrap());
                     if kinds.len() > 1 { kinds.pop(); }
@@ -283,9 +331,114 @@ pub fn entries(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Text a site repeats on most of its pages: footers, disclaimers, author
+/// boxes and banners that no tag or class gives away. Kept per site, in memory.
+#[derive(Default)]
+pub struct Repeats { pages: u32, texts: std::collections::HashMap<u64, (u32, u32)> }
+
+impl Repeats {
+    /// Pages of a site seen before anything is judged as repeated.
+    const SETTLE: u32 = 20;
+    /// Pages a passage must be on, and the share of the site's pages.
+    const LEAST: u32 = 10;
+    const SHARE: u32 = 30;
+    const KEEP: usize = 8_000;
+
+    /// Count this page's passages and drop the ones the site repeats everywhere.
+    /// A teaser shown on a few listing pages stays: it is not on most pages.
+    pub fn sift(&mut self, url: &str, passages: &mut Vec<Passage>) {
+        use std::hash::{Hash, Hasher};
+        let key = |s: &str| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            // Dates and counters change from page to page in otherwise identical text.
+            for c in s.chars().filter(|c| c.is_alphabetic()) { c.to_lowercase().for_each(|c| c.hash(&mut h)); }
+            h.finish()
+        };
+        let page = { let mut h = std::collections::hash_map::DefaultHasher::new(); url.hash(&mut h); (h.finish() as u32).max(1) };
+        self.pages += 1;
+        let mut counts = Vec::with_capacity(passages.len());
+        for p in passages.iter() {
+            if p.kind == Kind::Title { counts.push(0); continue; }
+            let e = self.texts.entry(key(&p.text)).or_insert((0, 0));
+            if e.1 != page { (e.0, e.1) = (e.0 + 1, page); }
+            counts.push(e.0);
+        }
+        if self.texts.len() > Self::KEEP {
+            let mut least = 2;
+            while self.texts.len() > Self::KEEP / 2 { self.texts.retain(|_, v| v.0 >= least); least += 1; }
+        }
+        if self.pages < Self::SETTLE { return; }
+        let pages = self.pages;
+        let mut i = 0;
+        passages.retain(|_| { let n = counts[i]; i += 1; !(n >= Self::LEAST && n * 100 >= pages * Self::SHARE) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn furniture_is_left_out() {
+        let u = Url::parse("https://news.example.org/story").unwrap();
+        let body = "The council voted on Tuesday to rebuild the old bridge across the river, after years of delays and rising costs. ".repeat(3);
+        let p = parse(&u, &format!(r#"<html><head><title>Bridge vote</title></head><body>
+            <header class="site-header"><p>The Example Times, independent news since 1901 for the whole valley</p></header>
+            <div id="onetrust-banner"><p>We use cookies to improve your experience on our website and for advertising.</p></div>
+            <div class="newsletter-signup"><p>Sign up for our morning newsletter and get the news in your inbox every day.</p></div>
+            <article><header><h1>Bridge vote</h1><p>By A. Writer, reporting from the town hall meeting room</p></header><p>{body}</p>
+            <div class="share-tools"><p>Share this story with your friends on every social network you use today.</p></div>
+            <section class="related-articles"><p>Ten other bridges in the valley that also need repairs very soon</p></section>
+            <div class="live-comment"><p>09:21 Fog closes the motorway north of the bridge for two hours this morning</p></div>
+            <div class="faq-answer" style="display: none"><p>The bridge will cost forty million and open to traffic in the spring of next year.</p></div>
+            <div id="comments"><p>I think this is a terrible idea and the money should go to schools instead.</p></div></article>
+            <div role="complementary"><p>Most read: a cat was elected mayor of a small town in the north last week.</p></div>
+            </body></html>"#));
+        let text: Vec<_> = p.passages.iter().map(|x| x.text.as_str()).collect();
+        assert!(text.iter().any(|t| t.contains("rebuild the old bridge")));
+        assert!(text.iter().any(|t| t.contains("By A. Writer")), "an article's own header stays");
+        assert!(text.iter().any(|t| t.contains("Fog closes")), "live blog entries stay");
+        assert!(text.iter().any(|t| t.contains("forty million")), "closed FAQ answers stay");
+        for gone in ["cookies", "newsletter", "independent news", "Share this", "Ten other", "terrible idea", "cat was elected"] {
+            assert!(!text.iter().any(|t| t.contains(gone)), "{gone} should be left out: {text:?}");
+        }
+    }
+
+    #[test]
+    fn badly_named_wrappers_keep_content() {
+        let u = Url::parse("https://example.org/post").unwrap();
+        let body = "A long paragraph about soil chemistry and how nitrogen moves through farmland over a season. ".repeat(8);
+        let p = parse(&u, &format!(r#"<html><head><title>Soil</title></head><body><div class="post has-comments"><p>{body}</p></div></body></html>"#));
+        assert!(p.passages.iter().any(|x| x.text.contains("nitrogen")));
+        // Wrappers seen on real sites: Drupal's promoted nodes, a metered article, Tailwind layout classes, a page's own header.
+        let lead = "Lead paragraph of the story, with enough words to count as real content on its own. ".repeat(2);
+        for wrapper in ["node node-promoted", "c-news -paywall-parent", "md:grid-cols-contents-right-sidebar-md", "ad-free:xl:max-h-[540px]", "page-header"] {
+            let p = parse(&u, &format!(r#"<html><head><title>Soil</title></head><body><div class="{wrapper}"><p>{lead}</p></div><p>{body}</p></body></html>"#));
+            assert!(p.passages.iter().any(|x| x.text.contains("Lead paragraph")), "{wrapper} lost its content");
+        }
+    }
+
+    #[test]
+    fn repeated_text_is_dropped_per_site() {
+        let mut r = Repeats::default();
+        let footer = "Copyright 2026 Example Corp. All rights reserved. Registered in England.";
+        let mut last = vec![];
+        for i in 0..40 {
+            let mut ps = vec![
+                Passage { kind: Kind::Title, heading: String::new(), text: "Same title".into() },
+                Passage { kind: Kind::Text, heading: String::new(), text: format!("Story number {i} is about something new and different. {}", "x".repeat(i)) },
+                Passage { kind: Kind::Text, heading: String::new(), text: footer.replace("2026", &format!("{}", 2000 + i)) },
+            ];
+            if i % 10 == 9 { ps.push(Passage { kind: Kind::Text, heading: String::new(), text: "A teaser for one big story on a few pages".into() }); }
+            r.sift(&format!("https://example.org/{i}"), &mut ps);
+            last = ps;
+        }
+        let text: Vec<_> = last.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(text.len(), 3, "{text:?}");
+        assert!(text[1].starts_with("Story number 39"));
+        assert!(text.iter().any(|t| t.contains("teaser")), "a teaser on a few pages stays");
+        assert!(!text.iter().any(|t| t.contains("Copyright")));
+    }
 
     #[test]
     fn typed_passages_without_menus() {
