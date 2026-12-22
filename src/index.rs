@@ -34,11 +34,40 @@ CREATE TABLE IF NOT EXISTS sites(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQ
 
 /// The segments of one commit, oldest first. A page counts only in its newest segment.
 #[derive(Default)]
-pub struct Snapshot { seqs: Vec<i64>, segments: Vec<Arc<Segment>>, alive: Vec<Vec<u64>>, living: Vec<u32>, sites: HashMap<u32, (String, u64)> }
+pub struct Snapshot { seqs: Vec<i64>, segments: Vec<Arc<Segment>>, alive: Vec<Vec<u64>>, living: Vec<u32>, sites: Arc<HashMap<u32, (String, u64)>> }
+
+/// Limits on which pages a search may return, applied inside the index so that
+/// a narrow filter still finds every match rather than a few of the best overall.
+#[derive(Default)]
+pub struct Scope {
+    /// Sites allowed, or all.
+    pub sites: Option<HashSet<u32>>,
+    /// Words, or groups of words, that a page must hold, and those it must not.
+    pub must: Vec<Vec<String>>,
+    pub not: Vec<Vec<String>>,
+}
+
+impl Scope {
+    pub fn is_empty(&self) -> bool { self.sites.is_none() && self.must.is_empty() && self.not.is_empty() }
+}
+
+/// Pages of one segment that hold every one of these words, in any field.
+fn holding(seg: &Segment, words: &[String]) -> Vec<u64> {
+    let mut all: Option<Vec<u64>> = None;
+    for w in words {
+        let mut has = vec![0u64; seg.ids.len().div_ceil(64)];
+        for e in seg.find(w) {
+            let mut c = seg.cursor(&e);
+            while c.page() != DONE { let p = c.page() as usize; has[p / 64] |= 1 << (p % 64); c.next(); }
+        }
+        all = Some(match all { None => has, Some(mut a) => { a.iter_mut().zip(&has).for_each(|(x, y)| *x &= y); a } });
+    }
+    all.unwrap_or_default()
+}
 
 impl Snapshot {
     fn new(list: Vec<(i64, Arc<Segment>)>, sites: HashMap<u32, (String, u64)>) -> Self {
-        let mut s = Self { sites, ..Default::default() };
+        let mut s = Self { sites: Arc::new(sites), ..Default::default() };
         for (seq, seg) in list { s.seqs.push(seq); s.segments.push(seg); }
         let mut seen = vec![0u64; s.segments.iter().flat_map(|x| x.ids.iter().chain(&x.removed)).max().map_or(0, |m| *m as usize / 64 + 1)];
         for seg in s.segments.iter().rev() {
@@ -59,6 +88,27 @@ impl Snapshot {
     fn is_alive(&self, seg: usize, page: u32) -> bool { self.alive[seg][page as usize / 64] >> (page % 64) & 1 == 1 }
     pub fn segments(&self) -> &[Arc<Segment>] { &self.segments }
     pub fn site(&self, id: u32) -> Option<&(String, u64)> { self.sites.get(&id) }
+    /// Every site with a page table number: name and trust.
+    pub fn sites(&self) -> impl Iterator<Item = (u32, &(String, u64))> { self.sites.iter().map(|(k, v)| (*k, v)) }
+
+    /// The same pages, less those the scope leaves out.
+    fn narrowed(&self, scope: &Scope) -> Self {
+        let alive = self.segments.par_iter().zip(&self.alive).map(|(seg, alive)| {
+            let mut a = alive.clone();
+            if let Some(ok) = &scope.sites {
+                let runs = seg.site_runs();
+                for (k, &(site, first)) in runs.iter().enumerate() {
+                    if ok.contains(&site) { continue; }
+                    for p in first..runs.get(k + 1).map_or(seg.ids.len() as u32, |x| x.1) { a[p as usize / 64] &= !(1 << (p % 64)); }
+                }
+            }
+            for w in &scope.must { a.iter_mut().zip(holding(seg, w)).for_each(|(x, y)| *x &= y); }
+            for w in &scope.not { if !w.is_empty() { a.iter_mut().zip(holding(seg, w)).for_each(|(x, y)| *x &= !y); } }
+            a
+        }).collect::<Vec<_>>();
+        let living = alive.iter().map(|a| a.iter().map(|w| w.count_ones()).sum()).collect();
+        Self { seqs: self.seqs.clone(), segments: self.segments.clone(), alive, living, sites: self.sites.clone() }
+    }
     pub fn passages(&self) -> u64 {
         self.segments.iter().zip(&self.alive).zip(&self.living).map(|((s, a), n)| {
             if *n as usize == s.ids.len() { return s.passages() as u64; }
@@ -477,24 +527,35 @@ fn together(lists: &mut [Cursor], terms: &[usize], unit: u32) -> u32 {
     starts.len() as u32
 }
 
-/// The passages whose 64-bit code differs least from the query's.
+/// The passages of living pages whose 64-bit code differs least from the query's.
 fn nearest(s: &Snapshot, want: u64, keep: usize) -> Vec<(u32, u32)> {
-    const STEP: usize = 1 << 20;
-    let jobs: Vec<(u32, u32, &[u64])> = s.segments.iter().enumerate().flat_map(|(i, seg)| seg.filter().chunks(STEP).enumerate().map(move |(n, c)| (i as u32, (n * STEP) as u32, c))).collect();
+    const STEP: u32 = 1 << 15;
+    let jobs: Vec<(usize, u32, u32)> = s.segments.iter().enumerate().flat_map(|(i, seg)| {
+        let n = seg.ids.len() as u32;
+        (0..n).step_by(STEP as usize).map(move |a| (i, a, (a + STEP).min(n)))
+    }).collect();
+    // Passages of the living pages in a range, as runs of codes.
+    let runs = |&(i, from, to): &(usize, u32, u32)| {
+        let (seg, codes) = (&s.segments[i], s.segments[i].filter());
+        (from..to).filter(move |&p| s.is_alive(i, p)).map(move |p| {
+            let (a, b) = (seg.starts[p as usize], seg.starts[p as usize + 1]);
+            (a, &codes[a as usize..b as usize])
+        })
+    };
     // Count distances first, then collect only those under the cutoff.
     let counts = jobs.par_iter().map(|j| {
         let mut n = [0usize; 65];
-        for c in j.2 { n[(c ^ want).count_ones() as usize] += 1; }
+        for (_, codes) in runs(j) { for c in codes { n[(c ^ want).count_ones() as usize] += 1; } }
         n
     }).reduce(|| [0; 65], |mut a, b| { a.iter_mut().zip(b).for_each(|(x, y)| *x += y); a });
     let (mut total, mut cutoff) = (0, 64);
     for (d, n) in counts.iter().enumerate() { total += n; if total >= keep { cutoff = d as u32; break; } }
-    let mut near: Vec<(u32, (u32, u32))> = jobs.par_iter().flat_map_iter(|&(i, from, codes)| {
-        let seg = &s.segments[i as usize];
-        codes.iter().enumerate().filter_map(move |(d, c)| {
-            let (x, at) = ((c ^ want).count_ones(), from + d as u32);
-            (x <= cutoff && s.is_alive(i as usize, seg.page_of(at))).then_some((x, (i, at)))
-        }).collect::<Vec<_>>()
+    let mut near: Vec<(u32, (u32, u32))> = jobs.par_iter().flat_map_iter(|j| {
+        let i = j.0 as u32;
+        runs(j).flat_map(move |(a, codes)| codes.iter().enumerate().filter_map(move |(d, c)| {
+            let x = (c ^ want).count_ones();
+            (x <= cutoff).then_some((x, (i, a + d as u32)))
+        })).collect::<Vec<_>>()
     }).collect();
     near.sort_unstable();
     near.truncate(keep);
@@ -506,7 +567,10 @@ fn nearest(s: &Snapshot, want: u64, keep: usize) -> Vec<(u32, u32)> {
 pub struct Group { pub page: u64, pub score: f32, pub hits: Vec<Hit> }
 
 /// Pages in order, best first.
-pub fn search(s: &Snapshot, model: &Embedder, text: &str, mode: Mode, trusted: bool) -> Vec<Group> {
+pub fn search(s: &Snapshot, model: &Embedder, text: &str, mode: Mode, trusted: bool, scope: &Scope) -> Vec<Group> {
+    let narrow;
+    let s = if scope.is_empty() { s } else { narrow = s.narrowed(scope); &narrow };
+    if s.living.iter().all(|n| *n == 0) { return vec![]; }
     let vector = model.embed(text);
     let usable = vector.iter().any(|x| *x != 0.0);
     let query = Query::new(text);

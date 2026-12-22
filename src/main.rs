@@ -6,6 +6,7 @@ mod html;
 mod import;
 mod index;
 mod net;
+mod query;
 mod queue;
 mod rans;
 mod render;
@@ -152,7 +153,7 @@ enum Action {
     },
     /// Load a JSON Lines file with url, title and text
     Import { file: PathBuf },
-    /// Search from the terminal
+    /// Search from the terminal, with the same operators as the search page, such as site:who.int
     Search {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -262,10 +263,13 @@ fn real() -> Result<()> {
     }
     let crawling = matches!(cli.action, None | Some(Action::Crawl));
     let writer = crawling.then(|| store::Writer::open(dir, index.clone(), cli.ram_mb)).transpose()?;
-    let reader = Arc::new(store::Reader::new(dir, index.clone(), model.clone())?);
+    let reader = Arc::new(store::Reader::new(dir, index.clone(), model.clone(), sources.clone())?);
     match &cli.action {
         Some(Action::Search { query, limit }) => {
-            println!("{}", serde_json::to_string_pretty(&reader.search(query, *limit, 0, "", index::Mode::Hybrid, true)?)?);
+            let ask = query::Ask::parse(query).map_err(anyhow::Error::msg)?;
+            let mut found = reader.search(&ask, *limit, 0, index::Mode::Hybrid, true)?;
+            found.query = query.clone();
+            println!("{}", serde_json::to_string_pretty(&found)?);
             return Ok(());
         }
         Some(Action::Export) => {
@@ -319,7 +323,7 @@ fn real() -> Result<()> {
     }
     let mut served = Ok(());
     if !matches!(cli.action, Some(Action::Crawl)) {
-        let app = Arc::new(server::App { reader, progress, counts: Mutex::default(), gate: tokio::sync::Semaphore::new(threads) });
+        let app = Arc::new(server::App { reader, progress, counts: Mutex::default(), pages: Mutex::default(), gate: tokio::sync::Semaphore::new(threads) });
         let f = stop.clone();
         let quit = async move { while !f.load(SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; } };
         served = rt.block_on(server::serve(cli.run.bind, app, quit));

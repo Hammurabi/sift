@@ -1,11 +1,11 @@
 //! Page table, page text, and the single writer that keeps them in step with the index.
 
-use crate::{embed::{code, Embedder}, html::{Kind, Passage}, index::{self, Index, IndexWriter, Mode}, queue, rans, segment::Doc, squeeze::{self, Parts}};
+use crate::{embed::{code, Embedder}, html::{Kind, Passage}, index::{self, Index, IndexWriter, Mode, Scope}, query::{self, Ask, Sort}, queue, rans, segment::Doc, sources::Sources, squeeze::{self, Parts}, words::words};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 pub fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
@@ -82,6 +82,11 @@ impl Stored {
         unreachable!()
     }
     fn address(body: &[u8]) -> Result<String> { Ok(squeeze::model().pick(body, &[0])?.pop().context("empty page record")?.2) }
+    /// The address and date alone, without the title.
+    fn first(body: &[u8]) -> Result<Self> {
+        let (_, published, url) = squeeze::model().pick(body, &[0])?.pop().context("empty page record")?;
+        Ok(Self { url, title: String::new(), published, parts: vec![] })
+    }
 }
 
 fn body(text: &Connection, id: i64) -> Result<Option<Vec<u8>>> {
@@ -197,27 +202,53 @@ impl Writer {
 }
 
 #[derive(Serialize)]
-pub struct Found { pub kind: &'static str, pub text: String }
+pub struct Found { pub kind: &'static str, pub heading: String, pub text: String }
 
 #[derive(Serialize)]
 pub struct Result_ {
-    pub url: String, pub title: String, pub site: String, pub lang: String, pub published: String,
-    pub score: f32, pub trust: u64, pub passages: Vec<Found>,
+    pub rank: usize, pub url: String, pub title: String, pub site: String, pub lang: String, pub published: String,
+    /// Day the page was last read, YYYY-MM-DD.
+    pub fetched: String,
+    /// The published date where there is one, else the fetched date. Date filters and sorting use this.
+    pub date: String,
+    pub score: f32, pub trust: u64, pub categories: Vec<String>, pub passages: Vec<Found>,
 }
 
 #[derive(Serialize)]
-pub struct Answer { pub query: String, pub elapsed_ms: f64, pub more: bool, pub results: Vec<Result_> }
+pub struct Answer {
+    pub query: String, pub elapsed_ms: f64, pub more: bool,
+    /// The words searched for, without the filters.
+    pub searched: String,
+    pub offset: usize, pub limit: usize, pub next_offset: Option<usize>, pub sort: &'static str,
+    pub results: Vec<Result_>,
+}
 
-pub struct Reader { dir: PathBuf, pub index: Arc<Index>, pub model: Arc<Embedder>, idle: Mutex<Vec<(Connection, Connection)>>, checked: Mutex<Instant> }
+/// A whole stored page, as the cached copy shows it.
+#[derive(Serialize)]
+pub struct Page {
+    pub url: String, pub title: String, pub site: String, pub lang: String, pub published: String, pub fetched: String,
+    pub trust: u64, pub categories: Vec<String>, pub passages: Vec<Found>,
+}
+
+/// Candidate pages read for each search, at most.
+const CANDIDATES: usize = 2_000;
+
+pub struct Reader {
+    dir: PathBuf, pub index: Arc<Index>, pub model: Arc<Embedder>, pub sources: Arc<Sources>,
+    idle: Mutex<Vec<(Connection, Connection)>>, checked: Mutex<Instant>,
+}
+
+/// One page that passed every filter, with what sorting and showing it need.
+struct Pick { site: u32, lang: String, fetched: i64, date: String, body: Option<Vec<u8>>, g: index::Group }
 
 impl Reader {
-    pub fn new(dir: &Path, index: Arc<Index>, model: Arc<Embedder>) -> Result<Self> {
+    pub fn new(dir: &Path, index: Arc<Index>, model: Arc<Embedder>, sources: Arc<Sources>) -> Result<Self> {
         let db = connect(dir)?;
         // Skip the write when a crawler already holds the database.
         if db.query_row("SELECT count(*) FROM sqlite_schema WHERE name='visits_next'", [], |r| r.get::<_, i64>(0))? == 0 { prepare(&db)?; }
         let text = connect_text(dir)?;
         index.refresh(&db)?;
-        Ok(Self { dir: dir.to_owned(), index, model, idle: vec![(db, text)].into(), checked: Instant::now().into() })
+        Ok(Self { dir: dir.to_owned(), index, model, sources, idle: vec![(db, text)].into(), checked: Instant::now().into() })
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&Connection, &Connection) -> Result<T>) -> Result<T> {
@@ -229,38 +260,172 @@ impl Reader {
         out
     }
 
-    pub fn search(&self, query: &str, limit: usize, offset: usize, lang: &str, mode: Mode, trusted: bool) -> Result<Answer> {
+    /// Categories of a site in the page table, from the site list. Sites the list
+    /// no longer names, and Wikipedia languages under one entry, are found by host.
+    pub fn categories(&self, name: &str) -> Vec<String> {
+        let src = &self.sources;
+        let at = src.named(name).or_else(|| src.find(&url::Url::parse(&format!("https://{name}/")).ok()?));
+        at.map_or_else(Vec::new, |i| src.sites[i].categories.clone())
+    }
+
+    /// Sites a search may return, or None for all of them, and whether some of
+    /// them are only partly inside the site filters, so each address needs checking.
+    fn allowed(&self, snap: &index::Snapshot, a: &Ask) -> (Option<HashSet<u32>>, bool) {
+        if a.sites.is_empty() && a.not_sites.is_empty() && a.categories.is_empty() && a.min_trust == 0 { return (None, false); }
+        let mut partly = false;
+        let ok = snap.sites().filter(|(_, (name, trust))| {
+            let keep = *trust >= a.min_trust
+                && (a.sites.is_empty() || a.sites.iter().any(|f| query::covers(f, name)))
+                && !a.not_sites.iter().any(|f| query::holds(f, name))
+                && (a.categories.is_empty() || self.categories(name).iter().any(|c| a.categories.contains(c)));
+            if keep && (a.sites.iter().any(|f| query::covers(f, name) && !query::holds(f, name)) || a.not_sites.iter().any(|f| query::covers(f, name))) { partly = true; }
+            keep
+        }).map(|(id, _)| id).collect();
+        (Some(ok), partly)
+    }
+
+    pub fn search(&self, a: &Ask, limit: usize, offset: usize, mode: Mode, trusted: bool) -> Result<Answer> {
         let start = Instant::now();
         self.with(|db, text| {
             // A crawler in another process commits without telling this one.
             let check = { let mut c = self.checked.lock().unwrap(); let old = c.elapsed() > Duration::from_secs(5); if old { *c = Instant::now(); } old };
             if check { self.index.refresh(db)?; }
             let snap = self.index.snapshot();
-            let mut results = Vec::new();
+            let (sites, partly) = self.allowed(&snap, a);
+            let scope = Scope {
+                sites,
+                must: a.must.iter().map(|w| words(w)).filter(|w| !w.is_empty()).collect(),
+                not: a.not.iter().map(|w| words(w)).filter(|w| !w.is_empty()).collect(),
+            };
+            // Filters on part of a site, the title, the address or the date need the page record.
+            // All but the title are in its first part, which reads fastest.
+            let dated = a.after.is_some() || a.before.is_some() || a.sort != Sort::Relevance;
+            let record = partly || dated || !a.in_title.is_empty() || !a.in_url.is_empty();
+            let title_words: Vec<Vec<String>> = a.in_title.iter().map(|t| words(t)).collect();
+            // One large site cannot fill the page while others have answers, unless the search names its sites.
+            let varied = trusted && a.sort == Sort::Relevance && a.sites.is_empty();
+            let want = offset + limit + 1;
+            let mut picks: Vec<Pick> = Vec::new();
             let mut late = Vec::new();
             let mut per_site: HashMap<u32, usize> = HashMap::new();
-            let want = offset + limit + 1;
-            let mut get = db.prepare_cached("SELECT site,lang FROM pages WHERE id=?")?;
-            for g in index::search(&snap, &self.model, query, mode, trusted).into_iter().take(2_000) {
-                if results.len() >= want { break; }
-                let Some((site, l)) = get.query_row([g.page as i64], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))).optional()? else { continue };
-                if !lang.is_empty() && l != lang { continue; }
-                let n = per_site.entry(site).or_default();
-                *n += 1;
-                // One large site cannot fill the page while others have answers.
-                if trusted && *n > 3 { late.push((site, l, g)) } else { results.push((site, l, g)) }
+            let mut get = db.prepare_cached("SELECT site,lang,fetched FROM pages WHERE id=?")?;
+            let groups = if a.searchable() { index::search(&snap, &self.model, &a.text, mode, trusted, &scope) } else { vec![] };
+            // Whether a page passes the filters that need its record, and its date.
+            let check = |mut p: Pick| -> Result<Option<Pick>> {
+                let Some(b) = &p.body else { return Ok(Some(p)) };
+                let s = if a.in_title.is_empty() { Stored::first(b)? } else { Stored::pick(b, &[])? };
+                p.date = query::calendar(&s.published).unwrap_or_else(|| query::day(p.fetched / 86_400));
+                if a.after.as_ref().is_some_and(|x| p.date < *x) || a.before.as_ref().is_some_and(|x| p.date >= *x) { return Ok(None); }
+                let url = s.url.to_lowercase();
+                if !a.in_url.iter().all(|x| url.contains(x.as_str())) { return Ok(None); }
+                if !title_words.is_empty() {
+                    let t: HashSet<String> = words(&s.title).into_iter().collect();
+                    if !title_words.iter().all(|w| w.iter().all(|x| t.contains(x))) { return Ok(None); }
+                }
+                if partly && (!a.sites.is_empty() && !a.sites.iter().any(|f| query::has_url(f, &s.url)) || a.not_sites.iter().any(|f| query::has_url(f, &s.url))) { return Ok(None); }
+                Ok(Some(p))
+            };
+            let mut groups = groups.into_iter().take(CANDIDATES).peekable();
+            while groups.peek().is_some() {
+                if a.sort == Sort::Relevance && picks.len() >= want { break; }
+                // Records are read in batches and opened in parallel. Without them, one page at a time.
+                let batch = if !record { 1 } else if a.sort == Sort::Relevance { ((want - picks.len()) * 2).clamp(16, 256) } else { 256 };
+                let mut rows = Vec::new();
+                for g in groups.by_ref() {
+                    let Some((site, lang, fetched)) = get.query_row([g.page as i64], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).optional()? else { continue };
+                    if !a.langs.is_empty() && !a.langs.contains(&lang) { continue; }
+                    let kept = if record { match body(text, g.page as i64)? { Some(b) => Some(b), None => continue } } else { None };
+                    rows.push(Pick { site, lang, fetched, date: String::new(), body: kept, g });
+                    if rows.len() >= batch { break; }
+                }
+                let passed: Vec<Option<Pick>> = if record { rows.into_par_iter().map(check).collect::<Result<_>>()? } else { rows.into_iter().map(Some).collect() };
+                for p in passed.into_iter().flatten() {
+                    let n = per_site.entry(p.site).or_default();
+                    *n += 1;
+                    if varied && *n > 3 { late.push(p) } else { picks.push(p) }
+                }
             }
-            results.extend(late);
-            let more = results.len() > offset + limit;
-            let chosen = results.into_iter().skip(offset).take(limit).map(|(site, lang, g)| Ok((site, lang, body(text, g.page as i64)?, g))).collect::<Result<Vec<_>>>()?;
-            let results = chosen.into_par_iter().filter_map(|(site, lang, body, g)| {
-                let show: Vec<usize> = g.hits.iter().filter(|h| h.kind != 0).take(2).map(|h| h.part as usize).collect();
-                let s = match Stored::pick(&body?, &show) { Ok(s) => s, Err(e) => return Some(Err(e)) };
-                let passages = s.parts.into_iter().map(|p| Found { kind: Kind::name(p.0), text: p.2 }).collect();
-                let site = snap.site(site).map_or(String::new(), |s| s.0.clone());
-                Some(Ok(Result_ { url: s.url, title: s.title, site, lang, published: s.published, score: g.score, trust: g.hits[0].trust, passages }))
+            picks.extend(late);
+            match a.sort {
+                Sort::Relevance => {}
+                Sort::Newest => picks.sort_by(|x, y| y.date.cmp(&x.date)),
+                Sort::Oldest => picks.sort_by(|x, y| x.date.cmp(&y.date)),
+            }
+            let more = picks.len() > offset + limit;
+            let chosen = picks.into_iter().skip(offset).take(limit).map(|p| Ok(match p.body { Some(_) => p, None => Pick { body: body(text, p.g.page as i64)?, ..p } })).collect::<Result<Vec<_>>>()?;
+            let results = chosen.into_par_iter().enumerate().filter_map(|(i, p)| {
+                let show: Vec<usize> = p.g.hits.iter().filter(|h| h.kind != 0).take(2).map(|h| h.part as usize).collect();
+                let s = match Stored::pick(&p.body?, &show) { Ok(s) => s, Err(e) => return Some(Err(e)) };
+                let passages = s.parts.into_iter().map(|x| Found { kind: Kind::name(x.0), heading: x.1, text: x.2 }).collect();
+                let site = snap.site(p.site).map_or(String::new(), |s| s.0.clone());
+                let fetched = query::day(p.fetched / 86_400);
+                let date = query::calendar(&s.published).unwrap_or_else(|| fetched.clone());
+                Some(Ok(Result_ {
+                    rank: offset + i + 1, url: s.url, title: s.title, categories: self.categories(&site), site, lang: p.lang, published: s.published,
+                    fetched, date, score: p.g.score, trust: p.g.hits[0].trust, passages,
+                }))
             }).collect::<Result<Vec<_>>>()?;
-            Ok(Answer { query: query.to_owned(), elapsed_ms: start.elapsed().as_secs_f64() * 1e3, more, results })
+            Ok(Answer {
+                query: String::new(), searched: a.text.clone(), elapsed_ms: start.elapsed().as_secs_f64() * 1e3, more,
+                offset, limit, next_offset: more.then_some(offset + results.len()), sort: a.sort.name(), results,
+            })
+        })
+    }
+
+    /// Ways of writing the same address: with or without `www.`, `https`, and a final slash.
+    fn spellings(url: &str) -> Vec<String> {
+        let mut out = vec![url.trim().to_owned()];
+        let Ok(u) = url::Url::parse(url.trim()) else { return out };
+        let Some(host) = u.host_str() else { return out };
+        let bare = host.strip_prefix("www.").unwrap_or(host);
+        let path = u.path();
+        let paths = if path == "/" { vec![path.to_owned()] } else if let Some(p) = path.strip_suffix('/') { vec![path.to_owned(), p.to_owned()] } else { vec![path.to_owned(), format!("{path}/")] };
+        let tail = u.query().map_or(String::new(), |q| format!("?{q}"));
+        for scheme in ["https", "http"] {
+            for h in [bare.to_owned(), format!("www.{bare}")] {
+                for p in &paths { out.push(format!("{scheme}://{h}{p}{tail}")); }
+            }
+        }
+        out.dedup();
+        let mut seen = HashSet::new();
+        out.retain(|x| seen.insert(x.clone()));
+        out
+    }
+
+    /// The stored copy of one address, every passage of it.
+    pub fn page(&self, url: &str) -> Result<Option<Page>> {
+        let spellings = Self::spellings(url);
+        self.with(|db, text| {
+            let mut rows = db.prepare_cached("SELECT id,site,lang,fetched FROM pages WHERE url=?")?;
+            let mut found: Vec<(i64, u32, String, i64)> = Vec::new();
+            for s in &spellings { found.extend(rows.query_map([short(s)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?); }
+            // The address as given wins over another way of writing it.
+            let mut best: Option<(usize, Stored, u32, String, i64)> = None;
+            for (id, site, lang, fetched) in found {
+                let Some(b) = body(text, id)? else { continue };
+                let s = Stored::unpack(&b)?;
+                let Some(rank) = spellings.iter().position(|x| *x == s.url) else { continue };
+                if best.as_ref().is_none_or(|b| rank < b.0) { best = Some((rank, s, site, lang, fetched)); }
+            }
+            if let Some((_, s, site, lang, fetched)) = best {
+                let snap = self.index.snapshot();
+                let (name, trust) = snap.site(site).cloned().unwrap_or_default();
+                return Ok(Some(Page {
+                    url: s.url, title: s.title, categories: self.categories(&name), site: name, lang, published: s.published,
+                    fetched: query::day(fetched / 86_400), trust,
+                    passages: s.parts.into_iter().map(|x| Found { kind: Kind::name(x.0), heading: x.1, text: x.2 }).collect(),
+                }));
+            }
+            Ok(None)
+        })
+    }
+
+    /// Pages stored for each site.
+    pub fn site_pages(&self) -> Result<HashMap<String, i64>> {
+        self.with(|db, _| {
+            let mut q = db.prepare("SELECT s.name,count(*) FROM pages p JOIN sites s ON s.id=p.site GROUP BY p.site")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
         })
     }
 
@@ -297,6 +462,15 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ways_of_writing_an_address() {
+        let s = Reader::spellings("https://huggingface.co");
+        assert_eq!(s[0], "https://huggingface.co");
+        assert!(s.contains(&"https://huggingface.co/".to_owned()) && s.contains(&"https://www.huggingface.co/".to_owned()) && s.contains(&"http://huggingface.co/".to_owned()));
+        let s = Reader::spellings("http://www.who.int/news/?a=1");
+        assert!(s.contains(&"https://who.int/news?a=1".to_owned()) && s.contains(&"https://www.who.int/news/?a=1".to_owned()));
+        assert_eq!(Reader::spellings("not an address"), ["not an address"]);
+    }
     #[test]
     fn records_give_back_address_title_and_passages() {
         let p = |kind, heading: &str, text: &str| Passage { kind, heading: heading.into(), text: text.into() };

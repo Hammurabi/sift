@@ -1,55 +1,142 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SIFT</title>
+<link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="SIFT">
 <style>
-:root{color-scheme:light dark;--ink:light-dark(#17212b,#e6ebf0);--soft:light-dark(#5b6875,#97a4b1);--line:light-dark(#d6dde3,#313c47);--bg:light-dark(#fff,#12181e);--link:light-dark(#0b57a4,#7db7f0)}
+:root{color-scheme:light dark;--ink:light-dark(#17212b,#e6ebf0);--soft:light-dark(#5b6875,#97a4b1);--line:light-dark(#d6dde3,#313c47);--bg:light-dark(#fff,#12181e);--link:light-dark(#0b57a4,#7db7f0);--tint:light-dark(#f2f5f8,#1a222a)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",Tahoma,sans-serif}
 main{max-width:46rem;margin:0 auto;padding:1.5rem 1rem 4rem}form{display:flex;gap:.5rem}
-input{flex:1;min-width:0;font:inherit;padding:.65rem .8rem;border:1px solid var(--soft);border-radius:6px;background:var(--bg);color:inherit}
+input,select{font:inherit;border:1px solid var(--soft);border-radius:6px;background:var(--bg);color:inherit}
+input{flex:1;min-width:0;padding:.65rem .8rem}
 button{font:inherit;padding:.65rem 1.1rem;border:1px solid var(--link);border-radius:6px;background:var(--link);color:var(--bg);cursor:pointer}
-:focus-visible{outline:3px solid var(--link);outline-offset:2px}h1{font-size:1.1rem;margin:0 0 .75rem}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}h1{font-size:1.1rem;margin:0 0 .75rem}h1 a{color:inherit}
+#tools{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0 0}#tools select{font-size:.875rem;padding:.3rem .4rem;border-color:var(--line)}
+#tools select.on{border-color:var(--link);color:var(--link)}
 #note{color:var(--soft);margin:.8rem 0 0;min-height:1.5em}article{padding:1.1rem 0;border-bottom:1px solid var(--line)}
 h2{font-size:1.12rem;line-height:1.35;margin:.1rem 0 .3rem}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 .where{color:var(--soft);font-size:.875rem;overflow-wrap:anywhere}p{margin:.35rem 0;white-space:pre-line;overflow-wrap:anywhere}mark{background:none;color:inherit;font-weight:650}
+.acts{display:flex;flex-wrap:wrap;gap:.9rem;font-size:.8125rem;margin-top:.35rem}.acts a{color:var(--soft)}.acts a:hover{color:var(--link)}
+.tag{font-size:.75rem;padding:0 .4rem;border-radius:4px;background:var(--tint);color:var(--soft);margin-left:.35rem;white-space:nowrap}
 #more{margin-top:1.2rem;background:none;color:var(--link)}
-</style></head><body><main><h1>SIFT</h1>
+details{margin-top:2rem;color:var(--soft);font-size:.875rem}summary{cursor:pointer}details code{color:var(--ink);background:var(--tint);padding:0 .25rem;border-radius:3px}
+details dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin:.6rem 0}details dd{margin:0}
+.cached h3{font-size:1rem;margin:1.2rem 0 .2rem}.cached .meta{color:var(--soft);font-size:.875rem;margin:.2rem 0 1rem;overflow-wrap:anywhere}
+</style></head><body><main><h1><a href="/">SIFT</a></h1>
 <form role="search"><input name="q" type="search" aria-label="Search" dir="auto" autofocus autocomplete="off" maxlength="1000"><button>Search</button></form>
-<div id="note" role="status"></div><div id="out"></div><button id="more" hidden>More results</button></main>
+<div id="tools" role="group" aria-label="Filters">
+<select name="lang" aria-label="Language"><option value="">Any language</option><option value="en">English</option><option value="ar">Arabic</option><option value="ckb">Kurdish (Sorani)</option><option value="ku">Kurdish (Kurmanji)</option><option value="arz">Egyptian Arabic</option></select>
+<select name="after" aria-label="Date"><option value="">Any time</option><option value="1d">Past day</option><option value="7d">Past week</option><option value="30d">Past month</option><option value="1y">Past year</option><option value="5y">Past 5 years</option></select>
+<select name="category" aria-label="Category"><option value="">Any category</option></select>
+<select name="min_trust" aria-label="Trust"><option value="">Any source</option><option value="45">Trust 45 and up</option><option value="75">Trust 75 and up</option><option value="90">Trust 90 and up</option></select>
+<select name="sort" aria-label="Order"><option value="">Most relevant</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+</div>
+<div id="note" role="status"></div><div id="out"></div><button id="more" hidden>More results</button>
+<details><summary>Search tips</summary><dl>
+<dt><code>"heat stroke"</code></dt><dd>These words together, in this order</dd>
+<dt><code>-rumour</code> <code>-"fake news"</code></dt><dd>Leave out pages with these words</dd>
+<dt><code>+symptoms</code></dt><dd>Only pages with this word</dd>
+<dt><code>site:who.int</code></dt><dd>Only this site and its subdomains. Also <code>site:github.com/rust-lang</code></dd>
+<dt><code>-site:reddit.com</code></dt><dd>Never this site</dd>
+<dt><code>lang:ar</code> <code>category:news</code> <code>trust:75</code></dt><dd>Language, kind of source, lowest trust</dd>
+<dt><code>after:2024-01-01</code> <code>before:2025</code></dt><dd>Dates. Also <code>after:30d</code> for the last 30 days</dd>
+<dt><code>intitle:guide</code> <code>inurl:news</code></dt><dd>In the title, in the address</dd>
+<dt><code>sort:newest</code></dt><dd>Newest first</dd>
+</dl>Programs can use the same search at <a href="/api">/api</a>.</details>
+</main>
 <script>
-const $=s=>document.querySelector(s),form=$('form'),out=$('#out'),note=$('#note'),more=$('#more');
-let turn=0,offset=0,query='';
-const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x)e.textContent=x;return e};
-function marked(p,text,q){
-  const words=new Set(q.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[]);
-  if(text.length>420)text=text.slice(0,420).replace(/\s+\S*$/,'')+'…';
-  for(const part of text.split(/([\p{L}\p{N}]+)/u))p.append(words.has(part.toLowerCase())?el('mark','',part):part);
+const $=s=>document.querySelector(s),form=$('form'),out=$('#out'),note=$('#note'),more=$('#more'),tools=[...document.querySelectorAll('#tools select')];
+let turn=0,offset=0,query='',words='';
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const link=(text,href)=>{const a=el('a','',text);a.href=href;return a};
+const nice=c=>c.replace(/_/g,' ');
+function marked(p,text,q,cut=420){
+  const w=new Set(q.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[]);
+  if(cut&&text.length>cut)text=text.slice(0,cut).replace(/\s+\S*$/,'')+'…';
+  for(const part of text.split(/([\p{L}\p{N}]+)/u))p.append(w.has(part.toLowerCase())?el('mark','',part):part);
+}
+function host(url){try{return new URL(url).host.replace(/^www\./,'')}catch{return''}}
+function params(){
+  const u=new URLSearchParams(location.search),p=new URLSearchParams();
+  for(const s of tools)if(u.get(s.name))p.set(s.name,u.get(s.name));
+  return p;
+}
+function go(q,extra){
+  const p=params();if(q)p.set('q',q);
+  for(const s of tools){if(s.value)p.set(s.name,s.value);else p.delete(s.name)}
+  if(extra)for(const[k,v]of Object.entries(extra))p.set(k,v);
+  history.pushState(null,'','?'+p);load();
 }
 function show(r){
   const a=el('article'),h=el('h2'),l=el('a','',r.title||r.url);
   h.dir='auto';if(/^https?:/.test(r.url))l.href=r.url;h.append(l);
   let place=r.url;try{const u=new URL(r.url);place=u.host+decodeURI(u.pathname)}catch{}
-  a.append(el('div','where',place.slice(0,120)+(r.published?' · '+r.published:'')),h);
-  for(const x of r.passages){const p=el('p');p.dir='auto';marked(p,x.text,query);a.append(p)}
-  out.append(a);
+  const where=el('div','where',place.slice(0,120)+(r.date?' · '+r.date:''));
+  for(const c of r.categories||[])where.append(el('span','tag',nice(c)));
+  a.append(where,h);
+  for(const x of r.passages){const p=el('p');p.dir='auto';marked(p,x.text,words);a.append(p)}
+  const acts=el('div','acts'),site=host(r.url)||r.site;
+  acts.append(link('Cached','?view='+encodeURIComponent(r.url)));
+  if(site){
+    const more=link('More from '+site,'#'),hide=link('Hide '+site,'#');
+    more.onclick=e=>{e.preventDefault();go(words+' site:'+site)};
+    hide.onclick=e=>{e.preventDefault();go(query+' -site:'+site)};
+    acts.append(more,hide);
+  }
+  a.append(acts);out.append(a);
 }
 async function run(q,at){
   const me=++turn;query=q;more.hidden=true;
   if(!at){out.replaceChildren();note.textContent='Searching…'}
+  const p=params();p.set('q',q);p.set('limit','10');p.set('offset',at);
   try{
-    const r=await fetch('/api/search?limit=10&offset='+at+'&q='+encodeURIComponent(q)),d=await r.json();
+    const r=await fetch('/api/search?'+p),d=await r.json();
     if(me!=turn)return;if(!r.ok)throw Error(d.error);
+    words=d.searched||q;
     d.results.forEach(show);offset=at+d.results.length;more.hidden=!d.more;
-    note.textContent=offset?d.elapsed_ms.toFixed(0)+' ms':'No results. Try other words.';
+    note.textContent=offset?'Results 1–'+offset+' · '+d.elapsed_ms.toFixed(0)+' ms':'No results. Try other words, or fewer filters.';
   }catch(e){if(me==turn)note.textContent='Search failed: '+e.message}
+}
+async function view(url){
+  const me=++turn;more.hidden=true;out.replaceChildren();note.textContent='Opening the stored copy…';
+  try{
+    const r=await fetch('/api/page?url='+encodeURIComponent(url)),d=await r.json();
+    if(me!=turn)return;if(!r.ok)throw Error(d.error);
+    note.textContent='The text SIFT stored for this page, read on '+d.fetched+'.';
+    const c=el('article','cached'),h=el('h2'),l=link(d.title||d.url,d.url);
+    h.dir='auto';h.append(l);
+    c.append(h,el('div','meta',d.url+' · '+d.site+' · trust '+d.trust+(d.published?' · published '+d.published:'')+(d.lang?' · '+d.lang:'')));
+    let head='';
+    for(const x of d.passages){
+      if(x.heading&&x.heading!=head){head=x.heading;const t=el('h3','',head);t.dir='auto';c.append(t)}
+      if(x.kind=='title'&&x.text==d.title)continue;
+      const p=el('p');p.dir='auto';marked(p,x.text,'',0);c.append(p);
+    }
+    out.append(c);document.title=(d.title||d.url)+' - SIFT';
+  }catch(e){
+    if(me!=turn)return;
+    note.textContent='Could not open it: '+e.message+'.';
+    const h=host(url);
+    if(h){note.append(' SIFT may have other pages from this site: ');const a=link('search site:'+h,'#');a.onclick=x=>{x.preventDefault();form.q.value='site:'+h+' ';form.q.focus()};note.append(a)}
+  }
 }
 async function stats(){
   try{const d=await(await fetch('/api/stats')).json(),n=x=>x.toLocaleString();
     if(!query)note.textContent=n(d.pages)+' pages, '+n(d.passages)+' passages'+(d.crawl.state=='running'?', crawling':'')}catch{}
 }
+async function categories(){
+  try{const d=await(await fetch('/api/categories')).json(),s=$('#tools [name=category]'),want=new URLSearchParams(location.search).get('category');
+    for(const c of d.categories){const o=el('option','',nice(c.name)[0].toUpperCase()+nice(c.name).slice(1));o.value=c.name;s.append(o)}
+    if(want)s.value=want;mark()}catch{}
+}
+function mark(){for(const s of tools)s.classList.toggle('on',!!s.value)}
 function load(){
-  const q=new URLSearchParams(location.search).get('q')||'';
-  form.q.value=q;document.title=q?q+' - SIFT':'SIFT';
+  const u=new URLSearchParams(location.search),q=u.get('q')||'',v=u.get('view');
+  form.q.value=q;for(const s of tools)s.value=u.get(s.name)||'';mark();
+  if(v){view(v);return}
+  document.title=q?q+' - SIFT':'SIFT';
   if(q)run(q,0);else{turn++;query='';out.replaceChildren();more.hidden=true;stats()}
 }
-form.onsubmit=e=>{e.preventDefault();const q=form.q.value.trim();history.pushState(null,'',q?'?q='+encodeURIComponent(q):'/');load()};
-more.onclick=()=>run(query,offset);onpopstate=load;load();
+form.onsubmit=e=>{e.preventDefault();const q=form.q.value.trim();if(q)go(q);else{history.pushState(null,'','/');load()}};
+for(const s of tools)s.onchange=()=>{const q=form.q.value.trim();if(q)go(q);else mark()};
+addEventListener('keydown',e=>{if(e.key=='/'&&document.activeElement!=form.q&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();form.q.focus()}});
+more.onclick=()=>run(query,offset);onpopstate=load;categories();load();
 </script></body></html>

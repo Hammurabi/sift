@@ -27,6 +27,8 @@ pub struct Site {
     pub lang: String,
     /// Feeds named in the list, read along with those the home page links to.
     pub feeds: Vec<String>,
+    /// Top-level categories the lists put it in, for search filters.
+    pub categories: Vec<String>,
 }
 
 /// A site of the Stack Exchange network, which publishes its posts as data dumps.
@@ -98,8 +100,8 @@ impl Sources {
     /// The site list built into SIFT: the main list, threat sources and shops.
     pub fn bundled() -> Result<Self> {
         let (mut all, mut blocked) = (HashMap::new(), HashSet::new());
-        add_json(&mut all, &mut blocked, DEFAULT)?;
-        add_json(&mut all, &mut blocked, THREATS)?;
+        add_json(&mut all, &mut blocked, DEFAULT, None)?;
+        add_json(&mut all, &mut blocked, THREATS, Some("security"))?;
         add_csv(&mut all, COMMERCE)?;
         Ok(Self::build(all, &blocked))
     }
@@ -107,7 +109,7 @@ impl Sources {
     /// One or more lists: JSON in either layout, or CSV with a `domain` column.
     pub fn read(texts: &[(bool, String)]) -> Result<Self> {
         let (mut all, mut blocked) = (HashMap::new(), HashSet::new());
-        for (csv, t) in texts { if *csv { add_csv(&mut all, t)? } else { add_json(&mut all, &mut blocked, t)? } }
+        for (csv, t) in texts { if *csv { add_csv(&mut all, t)? } else { add_json(&mut all, &mut blocked, t, None)? } }
         Ok(Self::build(all, &blocked))
     }
 
@@ -118,6 +120,11 @@ impl Sources {
         let mut by_host: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, s) in sites.iter().enumerate() { by_host.entry(s.host.clone()).or_default().push(i); }
         Self { sites, by_host }
+    }
+
+    /// The site with this name in the page table.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        self.by_host.get(name.split('/').next()?)?.iter().copied().find(|&i| self.sites[i].name == name)
     }
 
     /// The most specific approved site containing this URL.
@@ -150,6 +157,7 @@ fn merge(all: &mut HashMap<String, Site>, site: Site) {
         }
         for f in &site.feeds { if !old.feeds.contains(f) { old.feeds.push(f.clone()); } }
         if old.lang.is_empty() { old.lang = site.lang.clone(); }
+        for c in &site.categories { if !old.categories.contains(c) { old.categories.push(c.clone()); } }
     }).or_insert(site);
 }
 
@@ -164,8 +172,9 @@ fn scope(at: &str) -> Option<(String, String)> {
 /// `url` and below, so one repository does not bring in the whole host.
 const SHARED_HOSTS: [&str; 12] = ["github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "medium.com", "sourceforge.net", "youtube.com", "x.com", "reddit.com", "linkedin.com", "facebook.com", "t.me"];
 
-/// Every object with a `domain` under `categories`.
-fn add_json(all: &mut HashMap<String, Site>, blocked: &mut HashSet<String>, text: &str) -> Result<()> {
+/// Every object with a `domain` under `categories`. `top` names the category of
+/// every entry, for lists that are one subject throughout.
+fn add_json(all: &mut HashMap<String, Site>, blocked: &mut HashSet<String>, text: &str, top: Option<&str>) -> Result<()> {
     let root: Value = serde_json::from_str(text).context("sources file is not valid JSON")?;
     let mut stack = vec![(String::new(), root.get("categories").context("sources file has no categories")?)];
     while let Some((path, v)) = stack.pop() {
@@ -198,6 +207,7 @@ fn add_json(all: &mut HashMap<String, Site>, blocked: &mut HashSet<String>, text
                         method: text("crawl_method", if feed.is_some() { "rss" } else { "html" }),
                         lang: if lang == "multi" { String::new() } else { lang },
                         feeds: feed.map(str::to_owned).into_iter().collect(),
+                        categories: vec![top.unwrap_or_else(|| path.split('/').next().unwrap_or("")).to_owned()].into_iter().filter(|c| !c.is_empty()).collect(),
                     };
                     merge(all, site);
                 }
@@ -224,7 +234,7 @@ fn add_csv(all: &mut HashMap<String, Site>, text: &str) -> Result<()> {
         let c: Vec<&str> = l.split(',').map(str::trim).collect();
         if doubtful.is_some_and(|d| c.get(d) == Some(&"yes")) { continue; }
         let Some((host, path)) = c.get(domain).and_then(|d| scope(d)) else { continue };
-        merge(all, Site { name: format!("{host}{path}"), host, path, trust: tier("E").unwrap(), priority: 3, method: "html".into(), max_pages: 2_000, lang: String::new(), feeds: vec![] });
+        merge(all, Site { name: format!("{host}{path}"), host, path, trust: tier("E").unwrap(), priority: 3, method: "html".into(), max_pages: 2_000, lang: String::new(), feeds: vec![], categories: vec!["shopping".into()] });
     }
     Ok(())
 }
@@ -271,5 +281,9 @@ mod tests {
         assert_eq!(of("usembassy.gov").trust, 100);
         assert_eq!(at(&s, "https://iq.usembassy.gov/news/").as_deref(), Some("iq.usembassy.gov"));
         assert!(of("ign.com").trust < of("rtings.com").trust && of("amazon.com").trust < of("ign.com").trust);
+        assert!(of("reuters.com").categories.iter().any(|c| c == "news"));
+        assert!(of("jvn.jp").categories.iter().any(|c| c == "security"));
+        assert_eq!(of("globe.al").categories, ["shopping"]);
+        assert!(s.sites.iter().all(|x| x.categories.iter().all(|c| !c.is_empty() && !c.contains('/'))));
     }
 }

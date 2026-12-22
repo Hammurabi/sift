@@ -48,7 +48,7 @@ To share the search page on your network, add the machine's own address, for exa
 | `openalex --min-citations 10 --limit 1000000` | Load research papers from the OpenAlex snapshot |
 | `arxiv`, `pubmed`, `stackexchange`, `gutenberg` | Load one of these on its own. Each takes `--limit` |
 | `import file.jsonl` | Load records with `url`, `title` and `text`, or a file made by `export` |
-| `search "words"` | Search from the terminal |
+| `search "words"` | Search from the terminal, with the operators below |
 | `page URL` | Show what the crawler reads from one page, with and without JavaScript |
 | `export` | Print every stored page as JSON Lines, exactly as saved |
 | `stats` | Count pages and passages, and show the size of each part |
@@ -71,6 +71,46 @@ Only one process can write to a folder. Stop the crawler before loading or impor
 | `--max-storage` | 100GB | Crawling and loading pause when the data folder reaches this size |
 | `--min-disk-free` | 20GB | Crawling and loading pause when the disk has less free space than this |
 | `--sources` | the built-in lists | Use these lists instead: JSON with `categories`, or CSV with a `domain` column. Repeat to combine |
+
+## Search and the API
+
+The search page and the API take the same operators in the query:
+
+| Operator | What it does |
+|---|---|
+| `"heat stroke"` | These words together, in this order |
+| `-rumour`, `-"fake news"` | Leave out pages that hold these words |
+| `+symptoms` | Only pages that hold this word |
+| `site:who.int`, `site:github.com/rust-lang` | Only this site, its subdomains, or a path inside it. Repeat for more sites |
+| `-site:reddit.com` | Never this site |
+| `lang:ar` | Only this language |
+| `category:news` | Only sites in this category of the lists. `GET /api/categories` names them |
+| `trust:75` | Only sites with at least this trust |
+| `after:2024-01-01`, `before:2025` | Dates. Also `after:30d`, `2w`, `6m` or `1y` back from today |
+| `intitle:guide`, `inurl:news` | In the title, in the address |
+| `sort:newest`, `sort:oldest` | Order by date instead of relevance |
+
+A page's date is the date it states as published, or else the day SIFT read it. Site, category and trust filters, and words required or left out, are applied inside the index, so a narrow filter still finds every match. Sorting by date orders the 2,000 most relevant matches. The search page has controls for language, date, category, trust and order. Each result links to its stored copy and to more results from its site, or none. Browsers can add SIFT as a search engine from the page.
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /api/search?q=` | Results. Settings below |
+| `POST /api/search` | The same, with the settings as a JSON object. Lists can be arrays |
+| `GET /api/page?url=` | The stored copy of one address, with every passage and its heading |
+| `GET /api/sites` | The approved sites, with trust, categories, schedule and stored pages. Takes `q`, `category`, `min_trust`, `limit` and `offset` |
+| `GET /api/categories` | Categories and how many sites each has |
+| `GET /api/stats` | Pages, passages and crawl progress |
+| `GET /api` | Every endpoint and setting |
+| `GET /health` | `{"ok": true}` |
+
+Search settings, beside the operators in `q`: `limit` (1 to 50, default 10), `offset` (up to 500) or `page` (from 1), `site` and `exclude_site` (repeat them or separate with commas), `lang`, `category`, `min_trust`, `after`, `before`, `sort`, `require` and `exclude` (one word or phrase each, repeatable), `intitle`, `inurl`, and `mode` (`hybrid`, `keywords`, `vectors` or `filter`, to compare ranking methods).
+
+```bash
+curl 'http://127.0.0.1:8787/api/search?q=heat+stroke&site=who.int,cdc.gov&after=2y&sort=newest'
+curl -X POST http://127.0.0.1:8787/api/search -d '{"q": "heat stroke", "lang": ["en", "ar"], "exclude": ["myth"], "limit": 20}'
+```
+
+Each result has `rank`, `url`, `title`, `site`, `lang`, `categories`, `trust`, `score`, `published` (as the page states it, often empty), `fetched`, `date` and up to two `passages`, each with `kind`, `heading` and `text`. The answer also gives `searched` (the words without operators), `filters` as understood, `more`, `next_offset`, `offset`, `limit`, `sort` and `elapsed_ms`. A bad setting returns status 400 with `{"error": "..."}`.
 
 ## How it stores pages
 
@@ -167,7 +207,7 @@ cargo run --release -- lists ../model/lists.bin /data/sift27/model pages.jsonl
 3. Both groups are scored on words and on the full 256-bit code, half each.
 4. A page scores by its best passage, plus a small share of its next three. Source trust then scales the score between 70% and 100%.
 
-Put words in double quotes to require an exact phrase.
+Filters are described under [Search and the API](#search-and-the-api).
 
 ## Measured quality
 

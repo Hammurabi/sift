@@ -683,6 +683,8 @@ impl Segment {
     /// A page without passages shares its start with the next one, which is the owner.
     pub fn page_of(&self, x: u32) -> u32 { self.starts.partition_point(|&s| s <= x) as u32 - 1 }
     pub fn site(&self, page: u32) -> u32 { self.sites[self.sites.partition_point(|s| s.1 <= page) - 1].0 }
+    /// Sites in page order, each with its first page.
+    pub fn site_runs(&self) -> &[(u32, u32)] { &self.sites }
 
     fn blocks(&self) -> usize { self.section(JUMPS).len() / 4 }
     fn block(&self, i: usize) -> (&[u8], usize, usize) {
