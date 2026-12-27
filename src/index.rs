@@ -20,6 +20,8 @@ pub struct Hit {
 
 const SHORTLIST: usize = 4_000;
 const KEYWORDS: usize = 1_000;
+/// The best word matches that set how close in meaning the other passages must be.
+const FLOOR_FROM: usize = 50;
 /// Share of the hybrid score that comes from matching words.
 pub const WORDS: f32 = 0.5;
 /// Weight of a match in each field, and the share that weaker fields still add.
@@ -583,25 +585,44 @@ pub fn search(s: &Snapshot, model: &Embedder, text: &str, mode: Mode, trusted: b
         let best = found.first().map_or(1e-9, |x| x.0.max(1e-9));
         scores.extend(found.into_iter().map(|(v, at)| (at, v / best)));
     }
-    // Quoted phrases are a requirement, so only exact matches qualify.
-    if usable && mode != Mode::Keywords && !exact {
+    // Quoted phrases are a requirement, so only exact matches qualify. A search none of whose
+    // words occur anywhere, such as `xqzvbnmpl`, has no answer here: the passages nearest
+    // in meaning to nonsense are only the least far away.
+    let unknown = mode == Mode::Hybrid && scores.is_empty();
+    if usable && mode != Mode::Keywords && !exact && !unknown {
         for at in nearest(s, code(&vector)[0], SHORTLIST) { scores.entry(at).or_insert(0.0); }
     }
     let scorer = Scorer::new(&vector);
     let want = code(&vector)[0];
     let mut found: Vec<((u32, u32), f32)> = scores.into_iter().collect();
     found.sort_unstable_by_key(|x| x.0);
-    let mut hits: Vec<Hit> = found.par_chunks(128).flat_map_iter(|part| part.chunk_by(|a, b| a.0.0 == b.0.0).flat_map(|same| {
+    let scored: Vec<(Hit, f32, f32)> = found.par_chunks(128).flat_map_iter(|part| part.chunk_by(|a, b| a.0.0 == b.0.0).flat_map(|same| {
         let seg = &s.segments[same[0].0.0 as usize];
         let mut codes = seg.codes();
         same.iter().map(|&(at, words)| {
             let p = seg.page_of(at.1);
             let meaning = match mode { Mode::Keywords => 0.0, Mode::Filter => 1.0 - (seg.filter()[at.1 as usize] ^ want).count_ones() as f32 / 64.0, _ => scorer.score(&codes.get(at.1)) };
-            Hit { at, page: seg.ids[p as usize] as u64, part: at.1 - seg.starts[p as usize], kind: seg.kind(at.1), trust: s.site(seg.site(p)).map_or(50, |x| x.1), score: blend(mode, words, meaning) }
+            (Hit { at, page: seg.ids[p as usize] as u64, part: at.1 - seg.starts[p as usize], kind: seg.kind(at.1), trust: s.site(seg.site(p)).map_or(50, |x| x.1), score: blend(mode, words, meaning) }, words, meaning)
         }).collect::<Vec<_>>()
     }).collect::<Vec<_>>()).collect();
+    let floor = if mode == Mode::Hybrid { meaning_floor(&scored) } else { f32::MIN };
+    let mut hits: Vec<Hit> = scored.into_iter().filter(|(_, words, meaning)| *words > 0.0 || *meaning >= floor).map(|x| x.0).collect();
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.at.cmp(&b.at)));
     group(hits, trusted)
+}
+
+/// How close in meaning a passage that holds none of the words must be to be shown: as close
+/// as all but the weakest tenth of the best word matches. Real paraphrases, such as photosynthesis
+/// for "how plants make food", clear it; the nearest passages to a search the index barely
+/// knows do not, because only the passages that hold its words are about it. On judged
+/// questions (BEIR SciFact) a stricter floor, such as the median, began to lose answers.
+fn meaning_floor(scored: &[(Hit, f32, f32)]) -> f32 {
+    let mut by_words: Vec<(f32, f32)> = scored.iter().filter(|x| x.1 > 0.0).map(|x| (x.1, x.2)).collect();
+    if by_words.is_empty() { return f32::MIN; }
+    by_words.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut top: Vec<f32> = by_words.into_iter().take(FLOOR_FROM).map(|x| x.1).collect();
+    top.sort_unstable_by(f32::total_cmp);
+    top[(top.len() - 1) / 10]
 }
 
 fn blend(mode: Mode, words: f32, meaning: f32) -> f32 {
@@ -624,6 +645,20 @@ fn group(hits: Vec<Hit>, trusted: bool) -> Vec<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn meaning_alone_must_be_as_close_as_the_word_matches() {
+        let hit = || Hit { at: (0, 0), page: 0, part: 0, kind: 3, trust: 50, score: 0.0 };
+        // Fifty word matches with meaning 0.02 to 1.0: the weakest tenth sets the floor.
+        let mut scored: Vec<(Hit, f32, f32)> = (1..=50).map(|i| (hit(), i as f32, i as f32 / 50.0)).collect();
+        scored.push((hit(), 0.0, 0.05));
+        assert_eq!(meaning_floor(&scored), 0.1);
+        // Only the best word matches count, however many weak ones follow.
+        scored.extend((0..500).map(|_| (hit(), 0.001, -0.5)));
+        assert_eq!(meaning_floor(&scored), 0.1);
+        // With no word match there is no floor to set: such searches find nothing by meaning at all.
+        assert_eq!(meaning_floor(&[(hit(), 0.0, 0.9)]), f32::MIN);
+    }
+
     #[test]
     fn neighbours_of_similar_size_merge() {
         let all = |n: &[u32]| n.iter().map(|x| (*x, *x)).collect::<Vec<_>>();

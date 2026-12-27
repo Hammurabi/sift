@@ -98,8 +98,12 @@ pub struct Ready { pub url: String, site: String, lang: String, trust: u64, pub 
 
 impl Ready {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(model: &Embedder, url: String, title: String, site: String, lang: String, published: String, trust: u64, passages: Vec<Passage>) -> Self {
+    pub fn new(model: &Embedder, url: String, title: String, site: String, lang: String, published: String, trust: u64, mut passages: Vec<Passage>) -> Self {
         use sha2::{Digest, Sha256};
+        // Markup that a site or a dump left in its text is not stored or searched.
+        let title = crate::html::finish(&title, Kind::Title);
+        for p in &mut passages { p.text = crate::html::finish(&p.text, p.kind); p.heading = crate::html::finish(&p.heading, Kind::Heading); }
+        passages.retain(|p| !p.text.trim().is_empty());
         let mut h = Sha256::new();
         for p in &passages { h.update(p.heading.as_bytes()); h.update([0]); h.update(p.text.as_bytes()); h.update([1]); }
         let hash = i64::from_le_bytes(h.finalize()[..8].try_into().unwrap());
@@ -203,6 +207,14 @@ impl Writer {
 
 #[derive(Serialize)]
 pub struct Found { pub kind: &'static str, pub heading: String, pub text: String }
+
+impl From<(u64, String, String)> for Found {
+    /// A stored passage as it is shown. Pages stored before markup was cleaned on the way in are cleaned here.
+    fn from((kind, heading, text): (u64, String, String)) -> Self {
+        let k = Kind::from(kind);
+        Found { kind: Kind::name(kind), heading: crate::html::plain(&heading, Kind::Heading), text: crate::html::plain(&text, k) }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Result_ {
@@ -356,12 +368,12 @@ impl Reader {
             let results = chosen.into_par_iter().enumerate().filter_map(|(i, p)| {
                 let show: Vec<usize> = p.g.hits.iter().filter(|h| h.kind != 0).take(2).map(|h| h.part as usize).collect();
                 let s = match Stored::pick(&p.body?, &show) { Ok(s) => s, Err(e) => return Some(Err(e)) };
-                let passages = s.parts.into_iter().map(|x| Found { kind: Kind::name(x.0), heading: x.1, text: x.2 }).collect();
+                let passages = s.parts.into_iter().map(|x| Found::from(x)).collect();
                 let site = snap.site(p.site).map_or(String::new(), |s| s.0.clone());
                 let fetched = query::day(p.fetched / 86_400);
                 let date = query::calendar(&s.published).unwrap_or_else(|| fetched.clone());
                 Some(Ok(Result_ {
-                    rank: offset + i + 1, url: s.url, title: s.title, categories: self.categories(&site), site, lang: p.lang, published: s.published,
+                    rank: offset + i + 1, url: s.url, title: crate::html::plain(&s.title, Kind::Title), categories: self.categories(&site), site, lang: p.lang, published: s.published,
                     fetched, date, score: p.g.score, trust: p.g.hits[0].trust, passages,
                 }))
             }).collect::<Result<Vec<_>>>()?;
@@ -411,9 +423,9 @@ impl Reader {
                 let snap = self.index.snapshot();
                 let (name, trust) = snap.site(site).cloned().unwrap_or_default();
                 return Ok(Some(Page {
-                    url: s.url, title: s.title, categories: self.categories(&name), site: name, lang, published: s.published,
+                    url: s.url, title: crate::html::plain(&s.title, Kind::Title), categories: self.categories(&name), site: name, lang, published: s.published,
                     fetched: query::day(fetched / 86_400), trust,
-                    passages: s.parts.into_iter().map(|x| Found { kind: Kind::name(x.0), heading: x.1, text: x.2 }).collect(),
+                    passages: s.parts.into_iter().map(|x| Found::from(x)).collect(),
                 }));
             }
             Ok(None)

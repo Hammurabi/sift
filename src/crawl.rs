@@ -189,7 +189,7 @@ impl Net {
         }
         let kind = kind.to_ascii_lowercase();
         if !(kind.is_empty() || kind.contains("html") || kind.contains("text/plain")) { return (Outcome::Links(vec![]), false); }
-        let mut page = html::parse(&u, text);
+        let mut page = html::read_any(&u, text, &kind);
         let script = !rendered && kind.contains("html") && needs_script(text, &page);
         let mut links: Vec<Link> = Vec::new();
         if job.kind == HOME {
@@ -244,12 +244,13 @@ pub async fn show(agent: &str, sources: Arc<Sources>, model: Arc<Embedder>, brow
     let b = net::get(&net.client, &u, None, None).await?;
     println!("answer     {} in {} ms, {} bytes", b.status, began.elapsed().as_millis(), b.data.len());
     if b.status != 200 { return Ok(()); }
+    let kind = b.kind.clone();
     let html = text(b).map_err(|e| anyhow::anyhow!(e))?;
-    let page = html::parse(&u, &html);
+    let page = html::read_any(&u, &html, &kind);
     let size = |p: &html::Page| p.passages.iter().skip(1).map(|x| x.text.len()).sum::<usize>();
     println!("as fetched {} passages, {} bytes of text, {} links", page.passages.len(), size(&page), page.links.len());
     let mut best = page;
-    if needs_script(&html, &best) {
+    if kind.contains("html") && needs_script(&html, &best) {
         match &browser {
             None => println!("JavaScript the page seems to need it, but no browser is running"),
             Some(b) => {
@@ -265,8 +266,8 @@ pub async fn show(agent: &str, sources: Arc<Sources>, model: Arc<Embedder>, brow
             }
         }
     } else { println!("JavaScript not needed"); }
-    println!("title      {}", best.title);
-    for p in best.passages.iter().skip(1).take(5) { println!("  [{}] {}", html::Kind::name(p.kind as u64), p.text.chars().take(160).collect::<String>()); }
+    println!("title      {}", html::finish(&best.title, html::Kind::Title));
+    for p in best.passages.iter().skip(1).take(5) { println!("  [{}] {}", html::Kind::name(p.kind as u64), html::finish(&p.text, p.kind).chars().take(160).collect::<String>()); }
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! arXiv, PubMed, Stack Exchange and Project Gutenberg, loaded from the bulk
 //! downloads each offers for this purpose, so their sites are never crawled.
 
-use crate::{embed::Embedder, html::{fragment, passages, Kind, Passage}, import::{http, web, Loader, Sink, BATCH}, sources::{Sources, RESEARCH}, store::Ready};
+use crate::{embed::Embedder, html::{fragment, passages, unescape, Kind, Passage}, import::{http, web, Loader, Sink, BATCH}, sources::{Sources, RESEARCH}, store::Ready};
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -454,28 +454,6 @@ fn text(s: &str) -> String {
         match c { '<' => inside = true, '>' if inside => inside = false, _ if !inside => out.push(c), _ => {} }
     }
     unescape(&out).split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn unescape(s: &str) -> String {
-    if !s.contains('&') { return s.to_owned(); }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = rest.bytes().take(12).position(|b| b == b';');
-        let c = end.and_then(|e| match &rest[1..e] {
-            "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some('\u{a0}'),
-            e => e.strip_prefix("#x").or_else(|| e.strip_prefix("#X")).map(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| e.strip_prefix('#').map(|d| d.parse().ok())).flatten().and_then(char::from_u32),
-        });
-        match (c, end) {
-            (Some(c), Some(e)) => { out.push(c); rest = &rest[e + 1..]; }
-            _ => { out.push('&'); rest = &rest[1..]; }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 pub fn arxiv_record(r: &str, trust: u64) -> Option<Item> {
